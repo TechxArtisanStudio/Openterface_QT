@@ -82,7 +82,7 @@ bool SerialCommandCoordinator::sendAsyncCommand(QSerialPort* serialPort, const Q
     {
         QString portName = serialPort ? serialPort->portName() : QString();
         int baudrate = serialPort ? serialPort->baudRate() : 0;
-        qCInfo(log_core_serial).nospace().noquote() << "TX (" << portName << "@" << baudrate << "bps): " << data.toHex(' ');
+        qCDebug(log_core_serial).nospace().noquote() << "TX (" << portName << "@" << baudrate << "bps): " << data.toHex(' ');
         // Also log to diagnostics file if enabled
         if (SerialPortManager::getInstance().getSerialLogFilePath().contains("serial_log_diagnostics")) {
             SerialPortManager::getInstance().log(QString("TX (%1@%2bps): %3").arg(portName).arg(baudrate).arg(QString(data.toHex(' '))));
