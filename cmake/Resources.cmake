@@ -15,6 +15,7 @@ set(mainwindow_resource_files
     "ui/../images/keyboard-pressed.svg"
     "ui/../images/keyboard-up.svg"
     "ui/../images/keyboard.svg"
+    "ui/../images/magic_wand.svg"
     "ui/../images/mouse-default.svg"
     "ui/../images/mouse-left-button.svg"
     "ui/../images/mouse-middle-button.svg"
