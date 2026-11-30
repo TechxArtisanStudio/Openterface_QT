@@ -49,6 +49,26 @@
     </screenshots>
 
     <releases>
+        <release version="0.5.34" date="2026-11-30">
+            <description>
+                <p>Major improvements to keyboard support, firmware handling, and stability:</p>
+                <ul>
+                    <li>Added multi-language keyboard support: Italian, Norwegian, Finnish, Swiss German (QWERTZ), and Swiss French (AZERTY) layouts</li>
+                    <li>Fixed keyboard layout persistence across restarts using QSignalBlocker</li>
+                    <li>Improved firmware update process with better stability and user experience</li>
+                    <li>Added portrait mode controls and floating window for small screens</li>
+                    <li>Fixed Swiss German QWERTZ keyboard layout mappings (including Euro sign)</li>
+                    <li>Improved HDMI input handling and EDID reading</li>
+                    <li>Fixed device connection issues: auto-reconnect after USB disconnect, CH9329 baudrate recovery</li>
+                    <li>Fixed HID issues: GPIO0 reads no longer undo USB switch, app no longer freezes without device</li>
+                    <li>Added GStreamer plugin scanner bundling to prevent gst_init deadlock</li>
+                    <li>Fixed mouse mapping to exclude letterbox bars from absolute positioning</li>
+                    <li>Added AI Chat improvements with tools tree structure and magic wand toolbar button</li>
+                    <li>Added frame timeout detection with camera permission warning</li>
+                    <li>Multiple CI/CD improvements for Windows, Linux, and ARM64 builds</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.5.27" date="2026-08-14">
             <description>
                 <p>Improve preference dialog and input handling:</p>

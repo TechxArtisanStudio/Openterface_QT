@@ -1,6 +1,6 @@
 # Maintainer: TechxArtisan <info@techxartisan.com>
 pkgname=openterfaceqt
-pkgver=0.5.28.230
+pkgver=0.5.34
 pkgrel=1
 pkgdesc="Openterface Mini-KVM — control a target computer remotely via USB (Qt6 frontend)"
 arch=('x86_64' 'aarch64')

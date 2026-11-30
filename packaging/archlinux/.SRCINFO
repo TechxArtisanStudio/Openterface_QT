@@ -1,7 +1,7 @@
 generated-by = openterfaceqt maintainers
 pkgbase = openterfaceqt
 	pkgdesc = Openterface Mini-KVM — control a target computer remotely via USB (Qt6 frontend)
-	pkgver = 0.5.28.230
+	pkgver = 0.5.34
 	pkgrel = 1
 	url = https://github.com/TechxArtisanStudio/Openterface_QT
 	install = openterfaceqt.install
@@ -34,7 +34,7 @@ pkgbase = openterfaceqt
 	depends = libx11
 	optdepends = libva: VA-API hardware-accelerated video decode
 	optdepends = libvdpau: VDPAU hardware-accelerated video decode
-	source = openterfaceqt-0.5.28.230.tar.gz::https://github.com/TechxArtisanStudio/Openterface_QT/archive/refs/tags/v0.5.28.230.tar.gz
+	source = openterfaceqt-0.5.34.tar.gz::https://github.com/TechxArtisanStudio/Openterface_QT/archive/refs/tags/v0.5.34.tar.gz
 	source = openterfaceqt-udev.rules
 	sha256sums = SKIP
 	sha256sums = SKIP
