@@ -19,7 +19,8 @@ on:
       - '**/*.ui'
       - '**/*.ts'
       - '**/*.qrc'
-      - 'packaging/archlinux/**'
+      - 'build-script/docker-build-*.sh'
+      - 'packaging/**'
   pull_request:
     branches: ["main", "dev"]
     paths:
@@ -34,7 +35,8 @@ on:
       - '**/*.ui'
       - '**/*.ts'
       - '**/*.qrc'
-      - 'packaging/archlinux/**'
+      - 'build-script/docker-build-*.sh'
+      - 'packaging/**'
   workflow_dispatch:
     inputs:
       build_type:

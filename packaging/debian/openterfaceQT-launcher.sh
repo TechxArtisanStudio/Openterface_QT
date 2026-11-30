@@ -78,10 +78,15 @@ QT6_MODULE_LIBS=(
     "libQt6Concurrent"
     "libQt6DBus"
     "libQt6Svg"
+    "libQt6SvgWidgets"
     "libQt6Quick"
     "libQt6Qml"
     "libQt6QuickWidgets"
     "libQt6PrintSupport"
+    "libQt6QmlModels"
+    "libQt6QmlWorkerScript"
+    "libQt6XcbQpa"
+    "libQt6WaylandClient"
 )
 
 # Helper function to find library with any version suffix
