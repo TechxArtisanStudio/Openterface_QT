@@ -381,6 +381,31 @@ if [ -n "${GST_MISSING}" ]; then
 fi
 echo "✅ Verified videoconvert/videoscale/videotestsrc plugins in DEB bundle"
 
+echo "🔍 Looking for gst-plugin-scanner on build host/container..."
+SCANNER_CANDIDATES=(
+    "/opt/gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner"
+    "/opt/gstreamer/lib/${UNAME_M}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/lib/${UNAME_M}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/lib/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/bin/gst-plugin-scanner"
+)
+SCANNER_FOUND=""
+for candidate in "${SCANNER_CANDIDATES[@]}"; do
+    if [ -x "$candidate" ]; then
+        install -Dm0755 "$candidate" "${PKG_ROOT}/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner"
+        SCANNER_FOUND="$candidate"
+        break
+    fi
+done
+if [ -z "$SCANNER_FOUND" ]; then
+    echo "   ❌ ERROR: No gst-plugin-scanner found in common locations."
+    echo "   Build GStreamer core with -Dtools=enabled (see docker/Dockerfile.qt-gstreamer)."
+    exit 1
+fi
+echo "   ✅ gst-plugin-scanner bundled from: ${SCANNER_FOUND}"
+
 echo "📋 DEB: Final library contents in ${PKG_ROOT}/usr/lib/openterfaceqt:"
 find "${PKG_ROOT}/usr/lib/openterfaceqt" -type f -name "*.so*" | sort | head -30
 echo "   Total .so files in ${PKG_ROOT}/usr/lib/openterfaceqt:"

@@ -313,6 +313,12 @@ if [ -z "$GST_PLUGIN_PATH" ]; then
     export GST_PLUGIN_PATH="${GST_PLUGIN_PATH}"
 fi
 
+# Use the bundled scanner so plugins are scanned out-of-process even on systems
+# without a GStreamer installation (in-process scanning deadlocks on GType races).
+if [ -x "/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner" ]; then
+    export GST_PLUGIN_SCANNER="/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner"
+fi
+
 # ============================================
 # Debug Mode
 # ============================================
@@ -345,6 +351,8 @@ cleanup_handler() {
     unset QT_QPA_PLATFORM_PLUGIN_PATH
     unset QML2_IMPORT_PATH
     unset GST_PLUGIN_PATH
+    unset GST_PLUGIN_SYSTEM_PATH_1_0
+    unset GST_PLUGIN_SCANNER
     
     # Use absolute paths and clean environment for all system commands
     /usr/bin/printf "\n=== Cleanup Handler Triggered ===\nApp PID: %s\nExit Code: %s\nTime: %s\n" "$APP_PID" "$exit_code" "$(/bin/date)" >> "$LAUNCHER_LOG" 2>/dev/null || true
@@ -443,6 +451,8 @@ env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
     QT_QPA_PLATFORM_PLUGIN_PATH="$QT_QPA_PLATFORM_PLUGIN_PATH" \
     QML2_IMPORT_PATH="$QML2_IMPORT_PATH" \
     GST_PLUGIN_PATH="$GST_PLUGIN_PATH" \
+    GST_PLUGIN_SYSTEM_PATH_1_0="$GST_PLUGIN_SYSTEM_PATH_1_0" \
+    GST_PLUGIN_SCANNER="$GST_PLUGIN_SCANNER" \
     "$OPENTERFACE_BIN" "$@" >> "$APP_LOG" 2>&1 &
 APP_PID=$!
 
@@ -455,6 +465,7 @@ unset QT_QPA_PLATFORM_PLUGIN_PATH
 unset QML2_IMPORT_PATH
 unset GST_PLUGIN_PATH
 unset GST_PLUGIN_SYSTEM_PATH_1_0
+unset GST_PLUGIN_SCANNER
 
 # Use clean environment for logging to prevent libpostproc.so.57 errors
 /usr/bin/printf "Application started with PID: %s\nApplication log: %s\n" "$APP_PID" "$APP_LOG" >> "$LAUNCHER_LOG" 2>/dev/null || true

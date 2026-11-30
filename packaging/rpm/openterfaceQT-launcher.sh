@@ -464,6 +464,12 @@ export GST_PLUGIN_PATH="${GST_PLUGIN_PATH}"
 # bundled 1.26 set and deadlock gst_init on duplicate element GTypes.
 export GST_PLUGIN_SYSTEM_PATH_1_0="${GST_PLUGIN_PATH}"
 
+# Use the bundled scanner so plugins are scanned out-of-process even on systems
+# without a GStreamer installation (in-process scanning deadlocks on GType races).
+if [ -x "/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner" ]; then
+    export GST_PLUGIN_SCANNER="/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner"
+fi
+
 # ============================================
 # Qt Platform Hints - Fedora Optimized
 # ============================================
