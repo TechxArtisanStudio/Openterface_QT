@@ -57,6 +57,13 @@ QAudioDevice AudioManager::findSystemAudioOuptutDevice(QString deviceName) {
 
 void AudioManager::initializeAudio() {
     qCDebug(log_core_host_audio) << "Initializing audio...";
+
+    // Capture may already be running, for example when the device switch
+    // started it first. A second thread would play the same audio twice.
+    if (m_audioThread) {
+        qCDebug(log_core_host_audio) << "Audio capture is already running";
+        return;
+    }
     
     QAudioDevice inputDevice;
     
