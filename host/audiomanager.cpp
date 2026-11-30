@@ -90,9 +90,9 @@ void AudioManager::initializeAudio() {
     
     // Fall back to finding by device name (legacy behavior) - only for Openterface devices
     if (inputDevice.isNull()) {
-        inputDevice = findUvcCameraAudioDevice("OpenterfaceA");
+        inputDevice = findUvcCameraAudioDevice("Openterface");
         if (!inputDevice.isNull()) {
-            qCDebug(log_core_host_audio) << "Using audio device found by name: OpenterfaceA";
+            qCDebug(log_core_host_audio) << "Using audio device found by name: Openterface";
         }
     }
     
