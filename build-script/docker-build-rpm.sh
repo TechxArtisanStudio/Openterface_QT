@@ -416,6 +416,17 @@ done
 # (the QImage fallback branch needs videoconvert too). Fail packaging instead of
 # silently shipping an rpm that shows a black video pane.
 GST_BUNDLE_DIR="${RPMTOP}/SOURCES/gstreamer/gstreamer-1.0"
+
+# GStreamer >= 1.24 ships videoconvert/videoscale inside libgstvideoconvertscale.so.
+# Bundling the legacy libgstvideoconvert.so/libgstvideoscale.so alongside it (e.g.
+# picked up from an older system GStreamer in the build container) registers
+# duplicate GTypes in-process, which corrupts g_once_init and freezes the UI at
+# startup. Keep only one set.
+if [ -e "${GST_BUNDLE_DIR}/libgstvideoconvertscale.so" ]; then
+    rm -f "${GST_BUNDLE_DIR}/libgstvideoconvert.so" "${GST_BUNDLE_DIR}/libgstvideoscale.so"
+    echo "✅ Removed legacy videoconvert/videoscale plugins (superseded by videoconvertscale)"
+fi
+
 GST_MISSING=""
 if [ ! -e "${GST_BUNDLE_DIR}/libgstvideoconvert.so" ] && [ ! -e "${GST_BUNDLE_DIR}/libgstvideoconvertscale.so" ]; then
     GST_MISSING="${GST_MISSING} videoconvert"

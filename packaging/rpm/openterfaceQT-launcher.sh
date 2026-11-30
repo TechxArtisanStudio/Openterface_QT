@@ -459,7 +459,10 @@ fi
 # Join with colons (do NOT add system plugins - they cause version conflicts)
 GST_PLUGIN_PATH=$(printf '%s:' "${GST_PLUGIN_PATHS[@]}" | sed 's/:$//')
 export GST_PLUGIN_PATH="${GST_PLUGIN_PATH}"
-export GST_PLUGIN_SYSTEM_PATH="${GST_PLUGIN_PATH}"
+# GStreamer 1.24+ only honours the versioned variable; the old
+# GST_PLUGIN_SYSTEM_PATH is ignored, which let host plugins mix with the
+# bundled 1.26 set and deadlock gst_init on duplicate element GTypes.
+export GST_PLUGIN_SYSTEM_PATH_1_0="${GST_PLUGIN_PATH}"
 
 # ============================================
 # Qt Platform Hints - Fedora Optimized

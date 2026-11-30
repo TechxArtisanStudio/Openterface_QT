@@ -297,10 +297,14 @@ if [ -z "$GST_PLUGIN_PATH" ]; then
     # Bundled GStreamer plugins (PRIMARY)
     if [ -d "/usr/lib/openterfaceqt/gstreamer/gstreamer-1.0" ]; then
         GST_PLUGIN_PATHS+=("/usr/lib/openterfaceqt/gstreamer/gstreamer-1.0")
+        # Replace the system plugin search path with the bundled one so host plugins
+        # (possibly an older or newer GStreamer with conflicting element GTypes) are
+        # never mixed with the bundled plugins, which deadlocks gst_init at startup.
+        export GST_PLUGIN_SYSTEM_PATH_1_0="/usr/lib/openterfaceqt/gstreamer/gstreamer-1.0"
     fi
     
-    # System GStreamer plugins (secondary)
-    if [ -d "/usr/lib/gstreamer-1.0" ]; then
+    # System GStreamer plugins (fallback only when nothing is bundled)
+    if [ ${#GST_PLUGIN_PATHS[@]} -eq 0 ] && [ -d "/usr/lib/gstreamer-1.0" ]; then
         GST_PLUGIN_PATHS+=("/usr/lib/gstreamer-1.0")
     fi
     
@@ -450,6 +454,7 @@ unset QT_PLUGIN_PATH
 unset QT_QPA_PLATFORM_PLUGIN_PATH
 unset QML2_IMPORT_PATH
 unset GST_PLUGIN_PATH
+unset GST_PLUGIN_SYSTEM_PATH_1_0
 
 # Use clean environment for logging to prevent libpostproc.so.57 errors
 /usr/bin/printf "Application started with PID: %s\nApplication log: %s\n" "$APP_PID" "$APP_LOG" >> "$LAUNCHER_LOG" 2>/dev/null || true
