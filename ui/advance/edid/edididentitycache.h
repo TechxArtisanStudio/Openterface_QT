@@ -73,6 +73,7 @@ signals:
 
 private slots:
     void onHidDeviceConnected(const QString &devicePath);
+    void onDeviceListChanged();
     void startRead();
     void onIdentityRead(bool ok, const edid::EdidIdentity &identity, const QString &error);
 
@@ -80,9 +81,14 @@ private:
     explicit EdidIdentityCache(QObject *parent = nullptr);
     Q_DISABLE_COPY(EdidIdentityCache)
 
+    // True when the last device scan saw a unit with a HID interface. Reads
+    // are pointless (and slow: every open runs a USB scan and retries) when
+    // nothing is attached, so they are skipped until a unit shows up.
+    static bool unitAttached();
+
     static constexpr int kInitialDelayMs = 3000;   // let start-up HID traffic finish first
     static constexpr int kRetryDelayMs   = 10000;
-    static constexpr int kMaxAttempts    = 2;
+    static constexpr int kMaxAttempts    = 3;
 
     EdidSettingsManager *m_manager = nullptr;
     QTimer m_timer;
@@ -91,6 +97,7 @@ private:
     QString m_pendingPortChain;
     QString m_pendingDevicePath;   // VideoHid device path when the read started
     bool m_readInFlight = false;   // a manager read we started is running
+    bool m_skippedForAbsence = false; // last startRead found no unit attached
     int m_attempt = 0;
 };
 
