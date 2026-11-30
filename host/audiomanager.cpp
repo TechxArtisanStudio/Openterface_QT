@@ -686,10 +686,9 @@ void AudioManager::initializeAudioWithDevice(const QAudioDevice& inputDevice)
             QString altDeviceId = QString::fromUtf8(device.id());
             qCDebug(log_core_host_audio) << "Available device:" << device.description() << "ID:" << altDeviceId;
             
-            // Look for hw:3,0 or card3 references, or different naming for same hardware
-            if (altDeviceId.contains("hw:3") || altDeviceId.contains("card3") || 
-                (altDeviceId.contains("3") && (altDeviceId.contains("hw") || altDeviceId.contains("USB Audio"))) ||
-                (device.description().contains("MS2109") || device.description().contains("USB Audio"))) {
+            // Look for a different name of the same hardware: ALSA lists the
+            // card by the name of its chip, MS2109
+            if (altDeviceId.contains("MS2109") || device.description().contains("MS2109")) {
                 qCDebug(log_core_host_audio) << "Found potential alternative ALSA device:" << device.description();
                 alsaDevice = device;
                 foundAlsaDevice = true;
