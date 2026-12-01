@@ -21,6 +21,7 @@ project(openterfaceQT VERSION 1.0 LANGUAGES C CXX)
 # Option to control static vs dynamic linking
 option(OPENTERFACE_BUILD_STATIC "Link libraries statically where possible" ON)
 option(OPENTERFACE_BUILD_UNIT_TESTS "Build the unit tests in tests/unit (needs Qt6::Test)" OFF)
+option(OPENTERFACE_UPDATE_CHECK "Check GitHub for new releases at startup and from the Help menu" ON)
 message(STATUS "OPENTERFACE_BUILD_STATIC: ${OPENTERFACE_BUILD_STATIC}")
 
 # If we want a static build on Windows prefer .a libraries when CMake searches (set early so find_package uses it)
@@ -155,6 +156,12 @@ setup_translations(openterfaceQT)
 target_include_directories(openterfaceQT PRIVATE
     ${PROJECT_SOURCE_DIR}
 )
+
+# Builds that are updated by a package manager can leave out the check for
+# new releases
+if(NOT OPENTERFACE_UPDATE_CHECK)
+    target_compile_definitions(openterfaceQT PRIVATE OPENTERFACE_NO_UPDATE_CHECK)
+endif()
 
 if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # Compile MOC output separately so the combined source cannot exhaust MinGW's memory.

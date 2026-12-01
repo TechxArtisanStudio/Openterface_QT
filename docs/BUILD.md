@@ -459,6 +459,8 @@ cmake .. \
 > - `-DENABLE_QT_DEPLOY=OFF` — prevent bundling Qt6 libraries (keeps package small)
 > - `-DGSTREAMER_PREFIX=/usr` — use system GStreamer
 
+> **Distribution packages:** add `-DOPENTERFACE_UPDATE_CHECK=OFF` to build without the check for new releases, both the one at startup and the **Update** entry in the Help menu, when updates are delivered by a package manager.
+
 **For ARM64 (Raspberry Pi, etc.):**
 ```bash
 cmake .. \

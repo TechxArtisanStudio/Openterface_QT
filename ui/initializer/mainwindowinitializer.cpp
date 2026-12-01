@@ -915,6 +915,7 @@ void MainWindowInitializer::finalize()
     GlobalVar::instance().setMouseAutoHide(GlobalSetting::instance().getMouseAutoHideEnable());
     m_mainWindow->initializeKeyboardLayouts();
     
+#ifndef OPENTERFACE_NO_UPDATE_CHECK
     // Perform a non-forced update check after initialization completes.
     // Delay execution to ensure any waiting/splash window has closed.
     QTimer::singleShot(500, m_mainWindow, [this]() {
@@ -925,6 +926,7 @@ void MainWindowInitializer::finalize()
         qCDebug(log_ui_mainwindowinitializer) << "Startup: invoking VersionInfoManager::checkForUpdates after initialization";
         m_mainWindow->m_versionInfoManager->checkForUpdates(false);
     });
+#endif
 
     // Show floating window at startup if enabled in settings
     QTimer::singleShot(200, m_mainWindow, [this]() {
