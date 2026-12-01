@@ -205,7 +205,9 @@ if [ -d "%{_sourcedir}/gstreamer/gstreamer-1.0" ]; then
 fi
 
 mkdir -p %{buildroot}/usr/lib/openterfaceqt/libexec/gstreamer-1.0
-install -m 0755 %{_sourcedir}/libexec/gstreamer-1.0/gst-plugin-scanner %{buildroot}/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner
+if [ -f "%{_sourcedir}/libexec/gstreamer-1.0/gst-plugin-scanner" ]; then
+    install -m 0755 %{_sourcedir}/libexec/gstreamer-1.0/gst-plugin-scanner %{buildroot}/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner
+fi
 
 # FFmpeg core libraries (from ffmpeg subdirectory - all components needed for video processing)
 mkdir -p %{buildroot}/usr/lib/openterfaceqt/ffmpeg

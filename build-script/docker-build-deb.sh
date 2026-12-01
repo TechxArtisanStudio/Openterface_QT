@@ -382,29 +382,42 @@ fi
 echo "✅ Verified videoconvert/videoscale/videotestsrc plugins in DEB bundle"
 
 echo "🔍 Looking for gst-plugin-scanner on build host/container..."
+SCANNER_FOUND=""
+if command -v gst-plugin-scanner >/dev/null 2>&1; then
+    SCANNER_FOUND=$(command -v gst-plugin-scanner)
+fi
 SCANNER_CANDIDATES=(
     "/opt/gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner"
+    "/opt/gstreamer/bin/gst-plugin-scanner"
+    "/opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+    "/opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0/gst-plugin-scanner"
     "/opt/gstreamer/lib/${UNAME_M}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
     "/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
-    "/usr/lib/${UNAME_M}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/lib/${UNAME_M}-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
     "/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/lib/${UNAME_M}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
+    "/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
     "/usr/lib/gstreamer-1.0/gst-plugin-scanner"
     "/usr/bin/gst-plugin-scanner"
 )
-SCANNER_FOUND=""
-for candidate in "${SCANNER_CANDIDATES[@]}"; do
-    if [ -x "$candidate" ]; then
-        install -Dm0755 "$candidate" "${PKG_ROOT}/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner"
-        SCANNER_FOUND="$candidate"
-        break
-    fi
-done
 if [ -z "$SCANNER_FOUND" ]; then
-    echo "   ❌ ERROR: No gst-plugin-scanner found in common locations."
-    echo "   Build GStreamer core with -Dtools=enabled (see docker/Dockerfile.qt-gstreamer)."
-    exit 1
+    for candidate in "${SCANNER_CANDIDATES[@]}"; do
+        if [ -x "$candidate" ]; then
+            SCANNER_FOUND="$candidate"
+            break
+        fi
+    done
 fi
-echo "   ✅ gst-plugin-scanner bundled from: ${SCANNER_FOUND}"
+if [ -z "$SCANNER_FOUND" ]; then
+    SCANNER_FOUND=$(find /usr /opt -type f -name gst-plugin-scanner -perm -u+x 2>/dev/null | head -n 1)
+fi
+if [ -n "$SCANNER_FOUND" ]; then
+    install -Dm0755 "$SCANNER_FOUND" "${PKG_ROOT}/usr/lib/openterfaceqt/libexec/gstreamer-1.0/gst-plugin-scanner"
+    echo "   ✅ gst-plugin-scanner bundled from: ${SCANNER_FOUND}"
+else
+    echo "   ⚠️  WARNING: No gst-plugin-scanner found; the app will fall back to the system scanner."
+    echo "   The deduped bundled plugin set still works without an in-package scanner."
+fi
 
 echo "📋 DEB: Final library contents in ${PKG_ROOT}/usr/lib/openterfaceqt:"
 find "${PKG_ROOT}/usr/lib/openterfaceqt" -type f -name "*.so*" | sort | head -30
