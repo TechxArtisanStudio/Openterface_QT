@@ -21,6 +21,9 @@
 */
 
 #include "SerialCommandCoordinator.h"
+#ifdef USE_OPENTERFACE_CORE
+#include "ProtocolAdapter.h"
+#endif
 #include "SerialStatistics.h"
 #include "SerialPortManager.h"
 #include <QTimer>
@@ -271,11 +274,20 @@ qint64 SerialCommandCoordinator::getStatsElapsedMs() const
 
 quint8 SerialCommandCoordinator::calculateChecksum(const QByteArray &data)
 {
+#ifdef USE_OPENTERFACE_CORE
+    return static_cast<quint8>(ProtocolAdapter::checksum(data));
+#else
     quint32 sum = 0;
     for (auto byte : data) {
         sum += static_cast<quint8>(byte);
     }
     return sum % 256;
+#endif
+}
+
+void SerialCommandCoordinator::setWriteDelegate(std::function<bool(const QByteArray&)> delegate)
+{
+    m_writeDelegate = std::move(delegate);
 }
 
 void SerialCommandCoordinator::clearCommandQueue()
@@ -351,6 +363,16 @@ QByteArray SerialCommandCoordinator::collectSyncResponse(QSerialPort* serialPort
 
 bool SerialCommandCoordinator::executeCommand(QSerialPort* serialPort, const QByteArray &command)
 {
+    if (m_writeDelegate) {
+        if (m_writeDelegate(command)) {
+            return true;
+        }
+        // Do not let a transport hiccup silence the link; fall back to the
+        // direct port write below.
+        qCWarning(log_core_serial) << "Transport write failed, falling back to direct port write,"
+                                   << "size:" << command.size();
+    }
+
     if (!serialPort || !serialPort->isOpen()) {
         qCWarning(log_core_serial) << "Cannot execute command: port not available";
         return false;

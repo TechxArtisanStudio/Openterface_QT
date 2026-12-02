@@ -11,7 +11,7 @@ if(NOT PROJECT_NAME)
 endif()
 get_filename_component(OPF_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Test SerialPort)
 
 add_executable(tst_edididentity
     tst_edididentity.cpp
@@ -52,3 +52,122 @@ target_include_directories(test_aspect_ratio_logic PRIVATE ${OPF_REPO_ROOT})
 target_link_libraries(test_aspect_ratio_logic PRIVATE Qt6::Core Qt6::Test)
 set_target_properties(test_aspect_ratio_logic PROPERTIES AUTOMOC ON)
 add_test(NAME aspect_ratio_logic COMMAND test_aspect_ratio_logic)
+
+# ── Openterface_Core integration tests ─────────────────────────────────────
+if(TARGET openterface_core)
+    add_executable(tst_core_link
+        ../core_integration/tst_core_link.cpp
+    )
+    target_include_directories(tst_core_link PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_core_link PRIVATE Qt6::Core Qt6::Test openterface_core)
+    set_target_properties(tst_core_link PROPERTIES AUTOMOC ON)
+    add_test(NAME core_link COMMAND tst_core_link)
+
+    add_executable(tst_platform_backend
+        ../core_integration/tst_platform_backend.cpp
+        ../core_integration/mock/MockHidIo.h
+        ../core_integration/mock/MockSerialIo.h
+        ${OPF_REPO_ROOT}/core/qt_platform_backend.cpp
+        ${OPF_REPO_ROOT}/core/qt_hid_context.cpp
+        ${OPF_REPO_ROOT}/core/qt_serial_context.cpp
+    )
+    target_include_directories(tst_platform_backend PRIVATE
+        ${OPF_REPO_ROOT}
+        ${OPF_REPO_ROOT}/tests/core_integration
+    )
+    target_link_libraries(tst_platform_backend PRIVATE
+        Qt6::Core Qt6::Test Qt6::SerialPort openterface_core)
+    if(WIN32)
+        target_link_libraries(tst_platform_backend PRIVATE hid)
+    endif()
+    set_target_properties(tst_platform_backend PROPERTIES AUTOMOC ON)
+    add_test(NAME platform_backend COMMAND tst_platform_backend)
+
+    add_executable(tst_input_adapter
+        ../core_integration/tst_input_adapter.cpp
+        ${OPF_REPO_ROOT}/target/InputAdapter.cpp
+    )
+    target_include_directories(tst_input_adapter PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_input_adapter PRIVATE Qt6::Core Qt6::Test openterface_core)
+    set_target_properties(tst_input_adapter PROPERTIES AUTOMOC ON)
+    add_test(NAME input_adapter COMMAND tst_input_adapter)
+
+    add_executable(tst_protocol_adapter
+        ../core_integration/tst_protocol_adapter.cpp
+        ${OPF_REPO_ROOT}/serial/ProtocolAdapter.cpp
+    )
+    target_include_directories(tst_protocol_adapter PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_protocol_adapter PRIVATE Qt6::Core Qt6::Test openterface_core)
+    set_target_properties(tst_protocol_adapter PROPERTIES AUTOMOC ON)
+    add_test(NAME protocol_adapter COMMAND tst_protocol_adapter)
+
+    add_executable(tst_script_packets
+        ../core_integration/tst_script_packets.cpp
+        ${OPF_REPO_ROOT}/target/InputAdapter.cpp
+        ${OPF_REPO_ROOT}/serial/ProtocolAdapter.cpp
+    )
+    target_include_directories(tst_script_packets PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_script_packets PRIVATE Qt6::Core Qt6::Test openterface_core)
+    set_target_properties(tst_script_packets PROPERTIES AUTOMOC ON)
+    add_test(NAME script_packets COMMAND tst_script_packets)
+
+    add_executable(tst_chip_controller
+        ../core_integration/tst_chip_controller.cpp
+        ${OPF_REPO_ROOT}/video/ChipControllerAdapter.cpp
+    )
+    target_include_directories(tst_chip_controller PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_chip_controller PRIVATE Qt6::Core Qt6::Test openterface_core)
+    set_target_properties(tst_chip_controller PROPERTIES AUTOMOC ON)
+    add_test(NAME chip_controller COMMAND tst_chip_controller)
+
+    add_executable(tst_chip_register
+        ../core_integration/tst_chip_register.cpp
+        ../core_integration/mock/MockHidIo.h
+        ${OPF_REPO_ROOT}/video/ChipRegisterAdapter.cpp
+        ${OPF_REPO_ROOT}/core/qt_platform_backend.cpp
+        ${OPF_REPO_ROOT}/core/qt_hid_context.cpp
+        ${OPF_REPO_ROOT}/core/qt_serial_context.cpp
+    )
+    target_include_directories(tst_chip_register PRIVATE
+        ${OPF_REPO_ROOT}
+        ${OPF_REPO_ROOT}/tests/core_integration
+    )
+    target_link_libraries(tst_chip_register PRIVATE
+        Qt6::Core Qt6::Test Qt6::SerialPort openterface_core)
+    if(WIN32)
+        target_link_libraries(tst_chip_register PRIVATE hid)
+    endif()
+    set_target_properties(tst_chip_register PROPERTIES AUTOMOC ON)
+    add_test(NAME chip_register COMMAND tst_chip_register)
+
+    add_executable(tst_serial_transport
+        ../core_integration/tst_serial_transport.cpp
+        ../core_integration/mock/StubSerialEndpoint.h
+        ${OPF_REPO_ROOT}/core/serial_io_bridge.cpp
+        ${OPF_REPO_ROOT}/core/qt_platform_backend.cpp
+        ${OPF_REPO_ROOT}/core/qt_hid_context.cpp
+        ${OPF_REPO_ROOT}/core/qt_serial_context.cpp
+    )
+    target_include_directories(tst_serial_transport PRIVATE
+        ${OPF_REPO_ROOT}
+        ${OPF_REPO_ROOT}/tests/core_integration
+    )
+    target_link_libraries(tst_serial_transport PRIVATE
+        Qt6::Core Qt6::Test Qt6::SerialPort openterface_core)
+    if(WIN32)
+        target_link_libraries(tst_serial_transport PRIVATE hid)
+    endif()
+    set_target_properties(tst_serial_transport PROPERTIES AUTOMOC ON)
+    add_test(NAME serial_transport COMMAND tst_serial_transport)
+
+    # Live hardware check (needs a real device and exclusive port).
+    # Not part of the default ctest run; execute the binary manually.
+    add_executable(tst_target_status_live
+        ../core_integration/tst_target_status_live.cpp
+        ${OPF_REPO_ROOT}/serial/ProtocolAdapter.cpp
+    )
+    target_include_directories(tst_target_status_live PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_target_status_live PRIVATE
+        Qt6::Core Qt6::Test Qt6::SerialPort openterface_core)
+    set_target_properties(tst_target_status_live PROPERTIES AUTOMOC ON)
+endif()

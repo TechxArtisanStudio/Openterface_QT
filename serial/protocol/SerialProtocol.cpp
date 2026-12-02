@@ -22,6 +22,9 @@
 
 #include "SerialProtocol.h"
 #include "../SerialPortManager.h"
+#ifdef USE_OPENTERFACE_CORE
+#include "../ProtocolAdapter.h"
+#endif
 #include <QDebug>
 #include <QLoggingCategory>
 
@@ -40,22 +43,33 @@ SerialProtocol::SerialProtocol(QObject *parent)
 
 QByteArray SerialProtocol::buildPacket(const QByteArray& commandData)
 {
+#ifdef USE_OPENTERFACE_CORE
+    return ProtocolAdapter::buildPacket(commandData);
+#else
     QByteArray packet = commandData;
     packet.append(static_cast<char>(calculateChecksum(commandData)));
     return packet;
+#endif
 }
 
 uint8_t SerialProtocol::calculateChecksum(const QByteArray& data)
 {
+#ifdef USE_OPENTERFACE_CORE
+    return ProtocolAdapter::checksum(data);
+#else
     uint32_t sum = 0;
     for (char byte : data) {
         sum += static_cast<unsigned char>(byte);
     }
     return static_cast<uint8_t>(sum % 256);
+#endif
 }
 
 bool SerialProtocol::verifyChecksum(const QByteArray& packet)
 {
+#ifdef USE_OPENTERFACE_CORE
+    return ProtocolAdapter::verifyChecksum(packet);
+#else
     if (packet.size() < MIN_PACKET_SIZE) {
         return false;
     }
@@ -66,6 +80,7 @@ bool SerialProtocol::verifyChecksum(const QByteArray& packet)
     uint8_t receivedChecksum = static_cast<uint8_t>(packet.at(packet.size() - 1));
     
     return calculatedChecksum == receivedChecksum;
+#endif
 }
 
 // ========== Packet Parsing ==========
@@ -92,6 +107,25 @@ int SerialProtocol::extractPacketSize(const QByteArray& data)
 
 ParsedPacket SerialProtocol::parsePacket(const QByteArray& data)
 {
+#ifdef USE_OPENTERFACE_CORE
+    ParsedPacket result = ProtocolAdapter::parsePacket(data);
+    if (!result.valid) {
+        qCWarning(log_core_serial) << result.errorMessage;
+        return result;
+    }
+    if (result.errorMessage == QLatin1String("Checksum verification failed")) {
+        qCWarning(log_core_serial) << result.errorMessage << "Data:" << data.toHex(' ');
+    }
+    if (SerialPortManager* manager = &SerialPortManager::getInstance()) {
+        if (manager->getSerialLogFilePath().contains("serial_log_diagnostics")) {
+            manager->log(QString("PROTOCOL PARSE: cmd=0x%1, len=%2, status=0x%3")
+                        .arg(result.commandCode, 2, 16, QChar('0'))
+                        .arg(result.payloadLength)
+                        .arg(result.status, 2, 16, QChar('0')));
+        }
+    }
+    return result;
+#else
     ParsedPacket result;
     result.rawPacket = data;
     
@@ -170,6 +204,7 @@ ParsedPacket SerialProtocol::parsePacket(const QByteArray& data)
     }
     
     return result;
+#endif
 }
 
 // ========== Response Processing ==========
@@ -264,6 +299,9 @@ ResponseResult SerialProtocol::processGetInfoResponse(const ParsedPacket& packet
     if (packet.rawPacket.size() >= 8) {
         result.targetUsbConnected = (static_cast<uint8_t>(packet.rawPacket[6]) == 0x01);
         uint8_t indicators = static_cast<uint8_t>(packet.rawPacket[7]);
+        qCDebug(log_core_serial) << "GET_INFO parsed: targetUsbConnected=" << result.targetUsbConnected
+                                 << "indicators=0x" << QString::number(indicators, 16)
+                                 << "raw=" << packet.rawPacket.toHex(' ');
         
         result.numLockState = (indicators & 0x01) != 0;
         result.capsLockState = (indicators & 0x02) != 0;
@@ -394,6 +432,22 @@ ResponseResult SerialProtocol::processUsbSwitchResponse(const ParsedPacket& pack
     result.responseCode = RESP_USB_SWITCH;
     result.description = "USB switch status response";
     
+#ifdef USE_OPENTERFACE_CORE
+    bool usbToTarget = false;
+    if (ProtocolAdapter::parseUsbSwitchResponse(packet.rawPacket, &usbToTarget)) {
+        result.success = true;
+        result.usbToTarget = usbToTarget;
+        result.description = usbToTarget ? "USB pointing to TARGET" : "USB pointing to HOST";
+        qCInfo(log_core_serial) << result.description;
+        if (m_handler) {
+            m_handler->onUsbSwitchResponse(usbToTarget);
+        }
+        emit usbSwitchStatusReceived(usbToTarget);
+        return result;
+    }
+    // Fall through to the legacy tolerant check below (e.g. checksum noise).
+#endif
+
     // Validate USB switch response format
     if (packet.rawPacket.size() >= 7 && 
         packet.rawPacket[0] == 0x57 && 

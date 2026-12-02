@@ -30,6 +30,12 @@
 #include "ui/languagemanager.h"
 #include "ui/customkey/customkeymanager.h"
 #include "log/opflogging.h"
+#ifdef USE_OPENTERFACE_CORE
+#include "core/qt_platform_backend.h"
+#include "core/serial_io_bridge.h"
+#include "serial/SerialPortManager.h"
+#include <memory>
+#endif
 #include <QMetaType>
 #include <QCoreApplication>
 #include <QtPlugin>
@@ -98,6 +104,17 @@ Q_IMPORT_PLUGIN(QXcbIntegrationPlugin)
 QAtomicInteger<int> g_applicationShuttingDown(0);
 
 // Logging category for main application startup
+#ifdef USE_OPENTERFACE_CORE
+// The Core serial transport borrows SerialPortManager's single QSerialPort
+// connection; Core never opens the port itself.
+static void installCoreSerialBridge()
+{
+    qt_core_set_serial_io_factory([](const QString &, int baud) -> std::unique_ptr<ISerialIo> {
+        return std::make_unique<SerialIoBridge>(&SerialPortManager::getInstance(), baud);
+    });
+}
+#endif
+
 OPF_LOGGING_CATEGORY(log_app_main, "opf.app.main")
 
 // GStreamer includes
@@ -357,6 +374,12 @@ int main(int argc, char *argv[])
         qCDebug(log_app_main) << "Creating QApplication...";
         QApplication app(argc, argv);
         qCDebug(log_app_main) << "QApplication created";
+#ifdef USE_OPENTERFACE_CORE
+        installCoreSerialBridge();
+        if (qt_core_register_backends() != OP_STATUS_OK) {
+            qWarning() << "Openterface_Core platform backend registration failed";
+        }
+#endif
         qInfo() << "Starting MCP server in stdio transport mode (offscreen)...";
 
         // Load keyboard layouts — required by KeyboardManager (used by MCP tools)
@@ -585,6 +608,12 @@ int main(int argc, char *argv[])
 
     qInfo() << "Creating QApplication...";
     QApplication app(argc, argv);
+#ifdef USE_OPENTERFACE_CORE
+    installCoreSerialBridge();
+    if (qt_core_register_backends() != OP_STATUS_OK) {
+        qWarning() << "Openterface_Core platform backend registration failed";
+    }
+#endif
 
     // Register custom types for QVariant
     qRegisterMetaType<QList<KeyStep>>("QList<KeyStep>");

@@ -1,0 +1,3 @@
+[submodule "third_party/Openterface_Core"]
+	path = third_party/Openterface_Core
+	url = git@github.com:TechxArtisanStudio/Openterface_Core.git

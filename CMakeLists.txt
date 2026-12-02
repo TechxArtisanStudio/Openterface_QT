@@ -121,6 +121,24 @@ else()
     set(CMAKE_AUTORCC ON)
 endif()
 
+# ── Openterface_Core integration (optional) ────────────────────────────────
+# Declared before SourceFiles.cmake so the source list can depend on the option,
+# and before tests/unit (which conditionally links the library target).
+option(USE_OPENTERFACE_CORE "Use Openterface_Core library for hardware abstraction" ON)
+if(USE_OPENTERFACE_CORE)
+    message(STATUS "Enabling Openterface_Core integration")
+
+    # Disable CLI and tests from Core to avoid conflicts with Qt build
+    set(BUILD_CLI OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+
+    # EXCLUDE_FROM_ALL prevents building unless linked
+    add_subdirectory(third_party/Openterface_Core EXCLUDE_FROM_ALL)
+
+    # Available to compile commands; targets inherit include dirs via linking.
+    add_compile_definitions(USE_OPENTERFACE_CORE)
+endif()
+
 # Include source files from modular file
 include(cmake/SourceFiles.cmake)
 
@@ -129,6 +147,11 @@ if(OPENTERFACE_BUILD_UNIT_TESTS)
     add_subdirectory(tests/unit)
 endif()
 qt_add_executable(openterfaceQT WIN32 ${SOURCE_FILES})
+
+if(USE_OPENTERFACE_CORE)
+    target_link_libraries(openterfaceQT PRIVATE openterface_core)
+    message(STATUS "Openterface_Core linked successfully")
+endif()
 
 # Explicitly add Windows resource file with forward slash path
 if(WIN32)

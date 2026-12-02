@@ -438,12 +438,13 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_FIRMWARE_UPDATE;
-        tool["description"] = "Update the video chip firmware to the latest published release. Stops all video/HID/serial activity, writes the firmware EEPROM and blocks until the write completes (up to 5 minutes). After success the app must be restarted and the device fully power-cycled (host USB power AND target power); video and control are dead until then.";
+        tool["description"] = "Update the video chip firmware. Without arguments it updates to the latest published release; pass file=<absolute path to .bin> to flash a local image (version check bypassed). Stops all video/HID/serial activity, writes the firmware EEPROM and blocks until the write completes (up to 5 minutes). After success the app must be restarted and the device fully power-cycled (host USB power AND target power); video and control are dead until then.";
 
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
         props["force"] = QJsonObject{{"type", "boolean"}, {"description", "Re-flash even if the device already reports the latest version (default false)"}};
+        props["file"] = QJsonObject{{"type", "string"}, {"description", "Absolute path to a local firmware .bin to write instead of the online latest release. Bypasses the version check; use with care."}};
         schema["properties"] = props;
         schema["required"] = QJsonArray();
         tool["inputSchema"] = schema;
@@ -1206,22 +1207,52 @@ QJsonObject McpToolHandler::toolFirmwareCheck(const QJsonObject& args)
 QJsonObject McpToolHandler::toolFirmwareUpdate(const QJsonObject& args)
 {
     bool force = args.value("force").toBool(false);
+    const QString localFile = args.value("file").toString().trimmed();
 
     VideoHid& hid = VideoHid::getInstance();
-    FirmwareResult r = hid.isLatestFirmware();
-    QString cur = QString::fromStdString(hid.getCurrentFirmwareVersion());
-    QString latest = QString::fromStdString(hid.getLatestFirmwareVersion());
+    const QString cur = QString::fromStdString(hid.getCurrentFirmwareVersion());
 
-    if (r == FirmwareResult::Timeout || r == FirmwareResult::CheckFailed) {
-        return errorResult(QString("Firmware check failed (%1); no flash attempted. Current version: %2")
-            .arg(r == FirmwareResult::Timeout ? "network timeout" : "check failed", cur));
-    }
-    if (r == FirmwareResult::Latest && !force) {
-        return textResult(QString("Firmware already at latest version %1; nothing flashed. "
-            "Pass force=true to re-flash.").arg(cur));
-    }
+    const bool localMode = !localFile.isEmpty();
+    QByteArray localData;
+    QString chipName;
+    QString latest;
 
-    qCInfo(log_server_mcp_tool) << "Firmware update starting:" << cur << "->" << latest;
+    if (localMode) {
+        QFile f(localFile);
+        if (!f.open(QIODevice::ReadOnly)) {
+            return errorResult(QString("Cannot open local firmware file: %1").arg(localFile));
+        }
+        localData = f.readAll();
+        f.close();
+        if (localData.isEmpty() || localData.size() > 64 * 1024) {
+            return errorResult(QString("Invalid local firmware size: %1 bytes").arg(localData.size()));
+        }
+
+        const VideoChipType chip = hid.getChipType();
+        switch (chip) {
+        case VideoChipType::MS2109:  chipName = "MS2109";  break;
+        case VideoChipType::MS2109S: chipName = "MS2109S"; break;
+        case VideoChipType::MS2130S: chipName = "MS2130S"; break;
+        default:
+            return errorResult("Video chip type unknown; refusing to flash a local image.");
+        }
+        qCInfo(log_server_mcp_tool) << "Local firmware flash requested:" << localFile
+                                    << localData.size() << "bytes, chip:" << chipName
+                                    << "current:" << cur;
+    } else {
+        FirmwareResult r = hid.isLatestFirmware();
+        latest = QString::fromStdString(hid.getLatestFirmwareVersion());
+
+        if (r == FirmwareResult::Timeout || r == FirmwareResult::CheckFailed) {
+            return errorResult(QString("Firmware check failed (%1); no flash attempted. Current version: %2")
+                .arg(r == FirmwareResult::Timeout ? "network timeout" : "check failed", cur));
+        }
+        if (r == FirmwareResult::Latest && !force) {
+            return textResult(QString("Firmware already at latest version %1; nothing flashed. "
+                "Pass force=true to re-flash.").arg(cur));
+        }
+        qCInfo(log_server_mcp_tool) << "Firmware update starting:" << cur << "->" << latest;
+    }
 
     // Same shutdown sequence as FirmwarePage::onCheckForUpdatesClicked():
     // the EEPROM write must not compete with HID polling or serial traffic.
@@ -1247,7 +1278,11 @@ QJsonObject McpToolHandler::toolFirmwareUpdate(const QJsonObject& args)
     connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
     timeout.start(300000);
 
-    hid.loadFirmwareToEeprom();
+    if (localMode) {
+        mgr->writeFirmware(localData, QString());
+    } else {
+        hid.loadFirmwareToEeprom();
+    }
     if (!done)
         loop.exec();
 
@@ -1255,23 +1290,28 @@ QJsonObject McpToolHandler::toolFirmwareUpdate(const QJsonObject& args)
     disconnect(cDone);
 
     if (!done) {
-        return errorResult(QString("Firmware write TIMED OUT after 300s at %1%. "
-            "Device state unknown -- retry or investigate before power-cycling.").arg(lastPct));
+        return errorResult(QString("%1 write TIMED OUT after 300s at %2%. "
+            "Device state unknown -- retry or investigate before power-cycling.")
+            .arg(localMode ? "Local firmware" : "Firmware").arg(lastPct));
     }
     if (!ok) {
-        return errorResult(QString("Firmware write FAILED at %1% (%2 -> %3). "
-            "Retry before power-cycling the device.").arg(lastPct).arg(cur, latest));
+        return errorResult(localMode
+            ? QString("Local firmware write FAILED at %1% (%2). Retry before power-cycling the device.")
+                  .arg(lastPct).arg(localFile)
+            : QString("Firmware write FAILED at %1% (%2 -> %3). Retry before power-cycling the device.")
+                  .arg(lastPct).arg(cur, latest));
     }
-    return textResult(QString("Firmware update SUCCESSFUL: %1 -> %2. "
-        "REQUIRED next steps: quit this app, power off BOTH ends of the KVM "
-        "(host USB power and target power), then re-energize the KVM before booting the target.")
-        .arg(cur, latest));
+    return textResult(localMode
+        ? QString("Local firmware flash SUCCESSFUL: %1 (%2 bytes, chip %3). "
+                  "REQUIRED next steps: quit this app, power off BOTH ends of the KVM "
+                  "(host USB power and target power), then re-energize the KVM before booting the target.")
+              .arg(localFile).arg(localData.size()).arg(chipName)
+        : QString("Firmware update SUCCESSFUL: %1 -> %2. "
+                  "REQUIRED next steps: quit this app, power off BOTH ends of the KVM "
+                  "(host USB power and target power), then re-energize the KVM before booting the target.")
+              .arg(cur, latest));
 }
 
-// ---------------------------------------------------------------------------
-// EDID identity tools -- thin wrappers around edid::EdidSettingsManager, the
-// same object Advanced -> Update Display Settings drives.
-// ---------------------------------------------------------------------------
 QJsonObject McpToolHandler::toolEdidInfo(const QJsonObject& args)
 {
     Q_UNUSED(args);

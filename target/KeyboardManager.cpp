@@ -36,6 +36,9 @@
 #include <array>
 #include <memory>
 #include <functional>
+#ifdef USE_OPENTERFACE_CORE
+#include "InputAdapter.h"
+#endif
 
 // Diagnostics for the keyboard path. This used to append to
 // /tmp/keyboard-debug.log unconditionally, opening and closing the file on
@@ -43,6 +46,26 @@
 // so it is off by default and selectable with QT_LOGGING_RULES, e.g.
 //   QT_LOGGING_RULES='opf.host.keyboard.state.debug=true'
 #define DEBUG_LOG(msg) qCDebug(log_host_kb_state) << (msg)
+
+namespace {
+// Send a CH9329 keyboard report described by the legacy 13-byte template
+// (57 AB 00 02 08 <mod> 00 <k1..k6>). With Core enabled the report body is
+// rebuilt through the shared input builder; the serial layer appends checksum.
+void sendKeyboardBody(const QByteArray &legacyTemplate)
+{
+#ifdef USE_OPENTERFACE_CORE
+    if (legacyTemplate.size() >= 13) {
+        uint8_t keys[6];
+        memcpy(keys, legacyTemplate.constData() + 7, sizeof(keys));
+        const QByteArray body =
+            InputAdapter::buildKeyboardBody(static_cast<uint8_t>(legacyTemplate.at(5)), keys);
+        SerialPortManager::getInstance().sendCommandAsync(body, false);
+        return;
+    }
+#endif
+    SerialPortManager::getInstance().sendCommandAsync(legacyTemplate, false);
+}
+} // namespace
 
 OPF_LOGGING_CATEGORY(log_host_kb_mapping, "opf.host.keyboard.mapping")
 OPF_LOGGING_CATEGORY(log_host_kb_modifiers, "opf.host.keyboard.modifiers")
@@ -729,7 +752,7 @@ void KeyboardManager::handleKeyboardAction(int keyCode, int modifiers, bool isKe
         fprintf(stderr, "[KB-DIAG] Sending HID report: [%s] combinedModifiers=0x%x mappedKeyCode=0x%x isKeyDown=%d\n",
                 keyData.toHex(' ').constData(), combinedModifiers, mappedKeyCode, isKeyDown);
         fflush(stderr);
-        emit SerialPortManager::getInstance().sendCommandAsync(keyData, false);
+        sendKeyboardBody(keyData);
         DEBUG_LOG("sendCommandAsync done");
 
         // If this is a lock key (NumLock, CapsLock, or ScrollLock), request key state update
@@ -759,7 +782,7 @@ void KeyboardManager::handlePasteChar(int key, int modifiers){
     }
     keyData[5] = control;
     keyData[7] = mappedKey;
-    emit SerialPortManager::getInstance().sendCommandAsync(keyData, false);
+    sendKeyboardBody(keyData);
     QThread::msleep(3);
     emit SerialPortManager::getInstance().sendCommandAsync(CMD_SEND_KB_GENERAL_DATA, false);
 }
@@ -969,7 +992,7 @@ void KeyboardManager::sendKeyToTarget(uint8_t keyCode, bool isPressed) {
     keyData[7] = isPressed ? keyCode : 0;
 
     qCDebug(log_host_kb_special) << "Sending function key:" << (isPressed ? "press" : "release") << "keyCode:" << keyCode;
-    emit SerialPortManager::getInstance().sendCommandAsync(keyData, false);
+    sendKeyboardBody(keyData);
 }
 
 void KeyboardManager::sendCtrlAltDel() {
@@ -979,14 +1002,14 @@ void KeyboardManager::sendCtrlAltDel() {
     keyData[5] = 0x05;  // 0x01 (Ctrl) | 0x04 (Alt)
     keyData[7] = CTRL_KEY;
     keyData[8] = ALT_KEY;
-    emit SerialPortManager::getInstance().sendCommandAsync(keyData, false);
+    sendKeyboardBody(keyData);
     QThread::msleep(1);
 
     // Press Del
     keyData[7] = CTRL_KEY;
     keyData[8] = ALT_KEY;
     keyData[9] = DEL_KEY;
-    emit SerialPortManager::getInstance().sendCommandAsync(keyData, false);
+    sendKeyboardBody(keyData);
     QThread::msleep(1);
 
     // Release all keys
@@ -994,7 +1017,7 @@ void KeyboardManager::sendCtrlAltDel() {
     keyData[7] = 0x00;
     keyData[8] = 0x00;
     keyData[9] = 0x00;
-    emit SerialPortManager::getInstance().sendCommandAsync(keyData, false);
+    sendKeyboardBody(keyData);
 
     qCDebug(log_host_kb_special) << "Sent Ctrl+Alt+Del compose key";
 }
@@ -1016,7 +1039,7 @@ void KeyboardManager::releaseAllKeys() {
     QByteArray keyData = CMD_SEND_KB_GENERAL_DATA;
     // keyData[5] (modifier byte) and keyData[7..12] (keycode array) are already zero
     // in the CMD_SEND_KB_GENERAL_DATA template — just send it as-is.
-    SerialPortManager::getInstance().sendCommandAsync(keyData, false);
+    sendKeyboardBody(keyData);
 
     currentMappedKeyCodes.clear();
     currentModifiers = 0;

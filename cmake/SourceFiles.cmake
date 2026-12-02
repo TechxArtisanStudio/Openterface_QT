@@ -6,6 +6,21 @@ set(COMMON_SOURCES
     main.cpp
 )
 
+# Openterface_Core Qt bridge (platform backends + contexts)
+if(USE_OPENTERFACE_CORE)
+    list(APPEND COMMON_SOURCES
+        core/qt_platform_backend.cpp core/qt_platform_backend.h
+        core/qt_hid_context.cpp core/qt_hid_context.h
+        core/qt_serial_context.cpp core/qt_serial_context.h
+        core/serial_io_bridge.cpp core/serial_io_bridge.h
+        core/serial_endpoint.h
+        target/InputAdapter.cpp target/InputAdapter.h
+        serial/ProtocolAdapter.cpp serial/ProtocolAdapter.h
+        video/ChipControllerAdapter.cpp video/ChipControllerAdapter.h
+        video/ChipRegisterAdapter.cpp video/ChipRegisterAdapter.h
+    )
+endif()
+
 # Add Windows resource file for icon
 if(WIN32)
     list(APPEND COMMON_SOURCES openterfaceQT.rc)

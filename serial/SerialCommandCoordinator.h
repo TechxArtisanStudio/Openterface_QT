@@ -30,6 +30,7 @@
 #include <QSerialPort>
 #include <QDateTime>
 #include <atomic>
+#include <functional>
 
 /**
  * @brief Command structure for queued operations
@@ -85,6 +86,10 @@ public:
     
     // Utility methods
     static quint8 calculateChecksum(const QByteArray &data);
+
+    // Optional transport write hook (Core transport); when set, executeCommand
+    // writes through it instead of touching QSerialPort directly.
+    void setWriteDelegate(std::function<bool(const QByteArray&)> delegate);
     
     // State management
     void setReady(bool ready) { m_ready = ready; }
@@ -109,6 +114,7 @@ private:
     
     // Internal command execution
     bool executeCommand(QSerialPort* serialPort, const QByteArray &command);
+    std::function<bool(const QByteArray&)> m_writeDelegate;
     
     // Command queue management
     QQueue<SerialCommand> m_commandQueue;

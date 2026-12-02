@@ -6,6 +6,9 @@
 //             path string matching if sysfs is unavailable.
 
 #include "ChipDetector.h"
+#ifdef USE_OPENTERFACE_CORE
+#include "../../video/ChipControllerAdapter.h"
+#endif
 // videohid.h is included here (not in the header) because Ms2130sChip's
 // constructor takes a VideoHid*  a Phase 1 compromise until the Windows
 // synchronous flash handle is moved into the platform transport layer.
@@ -22,7 +25,7 @@ Q_DECLARE_LOGGING_CATEGORY(log_hid_detect)
 // 
 //  detect()
 // 
-VideoChipType ChipDetector::detect(const QString& devicePath, const QString& /*portChain*/)
+static VideoChipType detectLegacyPlatform(const QString& devicePath, const QString& /*portChain*/)
 {
     if (devicePath.isEmpty()) {
         qCDebug(log_hid_detect) << "ChipDetector: empty device path";
@@ -100,6 +103,25 @@ VideoChipType ChipDetector::detect(const QString& devicePath, const QString& /*p
 
     qCDebug(log_hid_detect) << "ChipDetector: unknown chip for path:" << devicePath;
     return VideoChipType::UNKNOWN;
+}
+
+//
+//  detect()
+//
+VideoChipType ChipDetector::detect(const QString& devicePath, const QString& portChain)
+{
+#ifdef USE_OPENTERFACE_CORE
+    // Core does the VID/PID + path matching; ChipControllerAdapter keeps the
+    // legacy platform fallbacks (recovery mode 345F:0001, Linux sysfs walk).
+    switch (ChipControllerAdapter::detect(devicePath)) {
+    case OP_VIDEO_CHIP_MS2130S: return VideoChipType::MS2130S;
+    case OP_VIDEO_CHIP_MS2109S: return VideoChipType::MS2109S;
+    case OP_VIDEO_CHIP_MS2109:  return VideoChipType::MS2109;
+    default:                    return VideoChipType::UNKNOWN;
+    }
+#else
+    return detectLegacyPlatform(devicePath, portChain);
+#endif
 }
 
 // 

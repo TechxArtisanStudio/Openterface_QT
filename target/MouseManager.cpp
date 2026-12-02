@@ -24,6 +24,9 @@
 #include "serial/SerialPortManager.h"
 #include "log/opflogging.h"
 #include <QThread>
+#ifdef USE_OPENTERFACE_CORE
+#include "InputAdapter.h"
+#endif
 
 OPF_LOGGING_CATEGORY(log_mouse_abs, "opf.host.mouse.absolute")
 OPF_LOGGING_CATEGORY(log_mouse_rel, "opf.host.mouse.relative")
@@ -60,6 +63,12 @@ void MouseManager::handleAbsoluteMouseAction(int x, int y, int mouse_event, int 
     QByteArray data;
     uint8_t mappedWheelMovement = mapScrollWheel(wheelMovement);
     if(mappedWheelMovement>0){    qCDebug(log_mouse_abs) << "mappedWheelMovement:" << mappedWheelMovement; }
+#ifdef USE_OPENTERFACE_CORE
+    data = InputAdapter::buildMouseAbsBody(static_cast<uint8_t>(mouse_event),
+                                           static_cast<uint16_t>(x),
+                                           static_cast<uint16_t>(y),
+                                           static_cast<int8_t>(mappedWheelMovement));
+#else
     data.append(MOUSE_ABS_ACTION_PREFIX);
     data.append(static_cast<char>(mouse_event));
     data.append(static_cast<char>(x & 0xFF));
@@ -67,6 +76,7 @@ void MouseManager::handleAbsoluteMouseAction(int x, int y, int mouse_event, int 
     data.append(static_cast<char>(y & 0xFF));
     data.append(static_cast<char>((y >> 8) & 0xFF));
     data.append(static_cast<char>(mappedWheelMovement & 0xFF));
+#endif
 
     // send the data to serial
     SerialPortManager::getInstance().sendCommandAsync(data, false);
@@ -99,11 +109,18 @@ void MouseManager::handleRelativeMouseAction(int dx, int dy, int mouse_event, in
     QByteArray data;
     uint8_t mappedWheelMovement = mapScrollWheel(wheelMovement);
     if(mappedWheelMovement>0){    qCDebug(log_mouse_rel) << "mappedWheelMovement:" << mappedWheelMovement; }
+#ifdef USE_OPENTERFACE_CORE
+    data = InputAdapter::buildMouseRelBody(static_cast<uint8_t>(mouse_event),
+                                           static_cast<int8_t>(dx),
+                                           static_cast<int8_t>(dy),
+                                           static_cast<int8_t>(mappedWheelMovement));
+#else
     data.append(MOUSE_REL_ACTION_PREFIX);
     data.append(static_cast<char>(mouse_event));
     data.append(static_cast<char>(dx & 0xFF));
     data.append(static_cast<char>(dy & 0xFF));
     data.append(static_cast<char>(mappedWheelMovement & 0xFF));
+#endif
 
     // send the data to serial
     SerialPortManager::getInstance().sendCommandAsync(data, false);
@@ -178,6 +195,12 @@ void MouseManager::releaseAllButtons() {
 
     // Send a mouse report with no buttons pressed at the last known position
     QByteArray data;
+#ifdef USE_OPENTERFACE_CORE
+    data = InputAdapter::buildMouseAbsBody(0,
+                                           static_cast<uint16_t>(lastX),
+                                           static_cast<uint16_t>(lastY),
+                                           0);
+#else
     data.append(MOUSE_ABS_ACTION_PREFIX);
     data.append(static_cast<char>(0));  // no buttons
     data.append(static_cast<char>(lastX & 0xFF));
@@ -185,6 +208,7 @@ void MouseManager::releaseAllButtons() {
     data.append(static_cast<char>(lastY & 0xFF));
     data.append(static_cast<char>((lastY >> 8) & 0xFF));
     data.append(static_cast<char>(0));  // no wheel
+#endif
     SerialPortManager::getInstance().sendCommandAsync(data, false);
 
     currentMouseButton = 0;
