@@ -138,6 +138,7 @@ void VideoPage::setupUI()
     screenRatioBox->addItem(tr("5:4"), 5.0/4.0);
     screenRatioBox->addItem(tr("21:9 (Ultrawide)"), 21.0/9.0);
     screenRatioBox->addItem(tr("9:16 (Portrait)"), 9.0/16.0);
+    screenRatioBox->addItem(tr("3:4 (Portrait)"), 3.0/4.0);
     screenRatioBox->addItem(tr("9:19.5"), 9.0/19.5);
     screenRatioBox->addItem(tr("9:20"), 9.0/20.0);
     screenRatioBox->addItem(tr("9:21"), 9.0/21.0);
@@ -377,15 +378,38 @@ void VideoPage::setupUI()
     // Initialize the state of the custom resolution inputs
     toggleCustomResolutionInputs(overrideSettingsCheckBox->isChecked());
 
-    // Note: Camera format enumeration removed with FFmpeg backend
-    // FFmpeg uses DirectShow/V4L2 format negotiation
+    // Populate the resolution list from the capture device's own capabilities
+    // instead of a hardcoded set of common resolutions.
     if (m_cameraManager) {
-        // Populate with empty list (user can use custom resolution)
-        populateResolutionBox(QList<QCameraFormat>());
+        QCameraDevice device = m_cameraManager->getCurrentCameraDevice();
+        if (device.isNull()) {
+            const QList<QCameraDevice> devices = m_cameraManager->getAvailableCameraDevices();
+            for (const QCameraDevice &candidate : devices) {
+                if (candidate.description().contains("openterface", Qt::CaseInsensitive)) {
+                    device = candidate;
+                    break;
+                }
+            }
+            if (device.isNull() && !devices.isEmpty()) {
+                device = devices.first();
+            }
+        }
 
-        // Add default resolution options for FFmpeg backend
+        QList<QCameraFormat> formats;
+        if (!device.isNull()) {
+            formats = device.videoFormats();
+            qCDebug(log_ui_camera) << "Camera" << device.description()
+                                   << "reports" << formats.size() << "video formats";
+        } else {
+            qCWarning(log_ui_camera) << "No camera device found while querying capture resolutions";
+        }
+
+        populateResolutionBox(formats);
+
+        // Fallback only when the device reports nothing (backend cannot
+        // enumerate) so the user still has usable options.
         if (videoFormatBox->count() == 0) {
-            // Add common resolutions as defaults when no camera formats available
+            qCWarning(log_ui_camera) << "Device reported no video formats, using fallback resolutions";
             // Include the lower rates the capture chip offers (MS2109/MS2130
             // expose 10/20/30/50/60 per resolution): on CPU-constrained hosts
             // a lower framerate is the cheapest way to cut decode/display load.
@@ -406,6 +430,12 @@ void VideoPage::setupUI()
                 QStringList resolutionParts = resolutionText.split(' ').first().split('x');
                 if (resolutionParts.size() >= 2) {
                     m_currentResolution = QSize(resolutionParts[0].toInt(), resolutionParts[1].toInt());
+                }
+
+                // Keep the framerate list in sync with the selected resolution.
+                const std::set<int> fpsValues = boxValue(videoFormatBox).value<std::set<int>>();
+                if (!fpsValues.empty()) {
+                    setFpsRange(fpsValues);
                 }
             }
         });
@@ -454,7 +484,13 @@ void VideoPage::populateResolutionBox(const QList<QCameraFormat> &videoFormats) 
             }
 
             // For GStreamer, DO NOT include actual min/max if they're not standard
-            // This prevents the step assertion error
+            // This prevents the step assertion error. If the device only exposes
+            // non-standard rates, keep the rounded bounds so the resolution is
+            // not dropped from the list entirely.
+            if (resolutionSampleRates[resolution].empty() && maxFrameRate > 0) {
+                resolutionSampleRates[resolution].insert(minFrameRate > 0 ? minFrameRate : 1);
+                resolutionSampleRates[resolution].insert(maxFrameRate);
+            }
         } else {
             // For other backends, use the original approach with standard rates
             std::vector<int> standardFrameRates = {5, 10, 15, 20, 24, 25, 30, 50, 60, 120};
@@ -466,8 +502,12 @@ void VideoPage::populateResolutionBox(const QList<QCameraFormat> &videoFormats) 
             }
 
             // Always include the actual min and max if they're not standard values
-            resolutionSampleRates[resolution].insert(minFrameRate);
-            resolutionSampleRates[resolution].insert(maxFrameRate);
+            if (minFrameRate > 0) {
+                resolutionSampleRates[resolution].insert(minFrameRate);
+            }
+            if (maxFrameRate > 0) {
+                resolutionSampleRates[resolution].insert(maxFrameRate);
+            }
         }
     }
 
@@ -693,14 +733,26 @@ void VideoPage::initVideoSettings() {
     QComboBox *videoFormatBox = this->findChild<QComboBox*>("videoFormatBox");
 
     // Set the resolution in the combo box
+    bool resolutionFound = false;
     for (int i = 0; i < videoFormatBox->count(); ++i) {
         QString resolutionText = videoFormatBox->itemText(i).split(' ').first();
         QStringList resolutionParts = resolutionText.split('x');
         if (resolutionParts.size() >= 2) {
             if (resolutionParts[0].toInt() == width && resolutionParts[1].toInt() == height) {
                 videoFormatBox->setCurrentIndex(i);
+                resolutionFound = true;
                 break;
             }
+        }
+    }
+
+    // The device does not offer the saved resolution: fall back to the first
+    // entry so the applied values match what the user sees in the list.
+    if (!resolutionFound && videoFormatBox->count() > 0) {
+        videoFormatBox->setCurrentIndex(0);
+        const QStringList parts = videoFormatBox->currentText().split(' ').first().split('x');
+        if (parts.size() >= 2) {
+            m_currentResolution = QSize(parts[0].toInt(), parts[1].toInt());
         }
     }
 

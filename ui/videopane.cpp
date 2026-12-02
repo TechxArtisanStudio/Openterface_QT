@@ -960,7 +960,9 @@ void VideoPane::updateActiveContentRectFromFrame(const QImage& image)
     const bool pillarboxExpected = expected.width() < 1.0;
     const double expectedBar = pillarboxExpected ? expected.left() : expected.top();
     const int extent = pillarboxExpected ? sw : sh;
-    const int limit = extent / 3;
+    // Narrow portrait signals (e.g. 9:19.5) pad up to ~38% of the frame on
+    // each side, so allow scanning beyond a third of the extent.
+    const int limit = extent * 2 / 5;
     const int maxBright = qMax(1, (pillarboxExpected ? sh : sw) / 50);
 
     int startBar = 0;
@@ -1016,6 +1018,13 @@ void VideoPane::updateActiveContentRectFromFrame(const QImage& image)
 
 QRectF VideoPane::getActiveContentRectNormalized() const
 {
+    if (m_directFFmpegMode) {
+        // The frame-based display path crops the image to this rect before
+        // showing it (see updateVideoFrameFromImage), so mouse positions
+        // already refer to the content area.
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+    }
+
     if (m_activeContentDecided) {
         return m_activeContentRect;
     }
@@ -1631,13 +1640,31 @@ void VideoPane::updateVideoFrameFromImage(const QImage& image)
     // not compensate for bars that are not actually there.
     updateActiveContentRectFromFrame(image);
 
+    // When the chip pads a narrower signal inside the stream (the common case
+    // for portrait/4:3 targets on a landscape USB stream), display only the
+    // active content so the padding does not show up as black borders.
+    // Mouse mapping then works on the cropped frame directly.
+    QImage displayImage = image;
+    if (m_activeContentDecided && m_activeContentRect != QRectF(0.0, 0.0, 1.0, 1.0)) {
+        QRect cropRect(
+            qRound(m_activeContentRect.x() * image.width()),
+            qRound(m_activeContentRect.y() * image.height()),
+            qRound(m_activeContentRect.width() * image.width()),
+            qRound(m_activeContentRect.height() * image.height()));
+        cropRect = cropRect.intersected(image.rect());
+        if (cropRect.width() >= 8 && cropRect.height() >= 8 &&
+            cropRect.size() != image.size()) {
+            displayImage = image.copy(cropRect);
+        }
+    }
+
     // Use window/widget DPR to ensure consistent logical/physical pixel mapping
     qreal widgetDpr = 1.0;
     if (window()) widgetDpr = window()->devicePixelRatioF();
     else widgetDpr = this->devicePixelRatioF();
     
     // Convert QImage to QPixmap (fromImage already does a deep copy, no need for extra copy)
-    QPixmap frame = QPixmap::fromImage(image);
+    QPixmap frame = QPixmap::fromImage(displayImage);
     frame.setDevicePixelRatio(widgetDpr);
 
     // qCDebug(log_ui_video) << "updateVideoFrameFromImage: image.size()=" << image.size()
