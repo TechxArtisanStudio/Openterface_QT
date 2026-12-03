@@ -125,6 +125,12 @@ endif()
 # Declared before SourceFiles.cmake so the source list can depend on the option,
 # and before tests/unit (which conditionally links the library target).
 option(USE_OPENTERFACE_CORE "Use Openterface_Core library for hardware abstraction" ON)
+# Packaging builds (e.g. Arch PKGBUILD) use a source tarball without git
+# submodules; fall back to the legacy implementation in that case.
+if(USE_OPENTERFACE_CORE AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Openterface_Core/CMakeLists.txt")
+    message(WARNING "Openterface_Core submodule not found - building without Core (legacy paths)")
+    set(USE_OPENTERFACE_CORE OFF)
+endif()
 if(USE_OPENTERFACE_CORE)
     message(STATUS "Enabling Openterface_Core integration")
 
