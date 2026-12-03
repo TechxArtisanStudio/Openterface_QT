@@ -35,6 +35,10 @@
 #include "../device/platform/AbstractPlatformDeviceManager.h"
 #include "videohidchip.h"
 #include "detection/ChipDetector.h"
+#ifdef USE_OPENTERFACE_CORE
+#include "ChipRegisterAdapter.h"
+#include <openterface/chip.h>
+#endif
 #include "transport/WindowsHIDTransport.h"
 #include "transport/LinuxHIDTransport.h"
 
@@ -194,6 +198,11 @@ void VideoHid::detectChipType() {
         m_chipImpl = std::move(newChip);
         m_chipType = detectedType;
     }
+
+#ifdef USE_OPENTERFACE_CORE
+    // The HID path may have changed (hotplug); rebind Core I/O lazily.
+    resetCoreRegisterAdapter();
+#endif
 
     if (!m_chipImpl)
         qCDebug(log_hid_detect) << "Unknown chipset �?no chip implementation created for:" << m_currentHIDDevicePath;
@@ -497,6 +506,64 @@ void VideoHid::refreshHIDDevice() {
     }
 }
 
+#ifdef USE_OPENTERFACE_CORE
+namespace {
+constexpr bool kCoreChipIoDefault = false;
+op_video_chip_kind_t coreKindFor(VideoChipType type)
+{
+    switch (type) {
+    case VideoChipType::MS2109:  return OP_VIDEO_CHIP_MS2109;
+    case VideoChipType::MS2109S: return OP_VIDEO_CHIP_MS2109S;
+    case VideoChipType::MS2130S: return OP_VIDEO_CHIP_MS2130S;
+    default:                     return OP_VIDEO_CHIP_UNKNOWN;
+    }
+}
+} // namespace
+
+ChipRegisterAdapter *VideoHid::coreRegisterAdapter()
+{
+    static const bool enabled = []() {
+        const QByteArray v = qgetenv("OPF_CORE_CHIP_IO");
+        if (v.isEmpty()) {
+            return kCoreChipIoDefault;
+        }
+        return v == "1" || v.compare("true", Qt::CaseInsensitive) == 0;
+    }();
+    if (!enabled || m_coreRegisterAdapterUnavailable) {
+        return nullptr;
+    }
+    if (m_coreRegisterAdapter && m_coreRegisterAdapter->isOpen()) {
+        return m_coreRegisterAdapter.get();
+    }
+
+    QString path = m_currentHIDDevicePath;
+    if (path.isEmpty() && m_deviceTransport) {
+        path = m_deviceTransport->getHIDDevicePath();
+    }
+    if (path.isEmpty()) {
+        return nullptr;
+    }
+
+    auto adapter = std::make_unique<ChipRegisterAdapter>();
+    if (!adapter->open(path, coreKindFor(m_chipType))
+        || adapter->detect() == OP_VIDEO_CHIP_UNKNOWN) {
+        qCWarning(log_hid_detect) << "Core chip I/O unavailable for" << path
+                                  << "- falling back to the legacy register path";
+        m_coreRegisterAdapterUnavailable = true;
+        return nullptr;
+    }
+    m_coreRegisterAdapter = std::move(adapter);
+    qCInfo(log_hid_poll) << "Core chip I/O enabled (OPF_CORE_CHIP_IO) for" << path;
+    return m_coreRegisterAdapter.get();
+}
+
+void VideoHid::resetCoreRegisterAdapter()
+{
+    m_coreRegisterAdapter.reset();
+    m_coreRegisterAdapterUnavailable = false;
+}
+#endif
+
 QPair<QByteArray, bool> VideoHid::usbXdataRead4Byte(quint16 u16_address) {
     // Bail immediately while firmware is being flashed to avoid USB bus contention.
     if (m_flashInProgress.load(std::memory_order_acquire)) {
@@ -510,6 +577,19 @@ QPair<QByteArray, bool> VideoHid::usbXdataRead4Byte(quint16 u16_address) {
     qCDebug(log_hid_poll).nospace().noquote() << QString("usbXdataRead4Byte called for address: 0x%1 chip type: %2")
         .arg(QString::number(u16_address, 16).rightJustified(4, '0').toUpper())
         .arg(m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+
+#ifdef USE_OPENTERFACE_CORE
+    if (ChipRegisterAdapter *core = coreRegisterAdapter()) {
+        uint8_t value = 0;
+        if (core->readRegister(u16_address, &value)) {
+            return qMakePair(QByteArray(1, static_cast<char>(value)), true);
+        }
+        qCDebug(log_hid_poll) << "Core chip read failed for"
+                              << QString("0x%1").arg(u16_address, 4, 16, QChar('0'))
+                              << "- falling back to legacy";
+        resetCoreRegisterAdapter();
+    }
+#endif
 
     QPair<QByteArray, bool> result;
     if (m_chipImpl) {
@@ -532,6 +612,21 @@ QPair<QByteArray, bool> VideoHid::usbXdataRead4Byte(quint16 u16_address) {
 
 bool VideoHid::usbXdataWrite4Byte(quint16 u16_address, QByteArray data) {
     QMutexLocker locker(&m_registerIoMutex);
+#ifdef USE_OPENTERFACE_CORE
+    // Never compete with an in-progress firmware/EEPROM flash.
+    if (!m_flashInProgress.load(std::memory_order_acquire)) {
+        if (ChipRegisterAdapter *core = coreRegisterAdapter()) {
+            if (!data.isEmpty()
+                && core->writeRegister(u16_address, static_cast<uint8_t>(data.at(0)))) {
+                return true;
+            }
+            qCDebug(log_hid_poll) << "Core chip write failed for"
+                                  << QString("0x%1").arg(u16_address, 4, 16, QChar('0'))
+                                  << "- falling back to legacy";
+            resetCoreRegisterAdapter();
+        }
+    }
+#endif
     if (!m_chipImpl) return false;
     qCDebug(log_hid_device) << "Writing to address:" << QString("0x%1").arg(u16_address, 4, 16, QChar('0'))
         << "chip:" << m_chipImpl->name() << "data:" << data.toHex(' ').toUpper();

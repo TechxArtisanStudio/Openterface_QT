@@ -51,6 +51,10 @@ enum class FirmwareResult {
     Checking
 };
 
+#ifdef USE_OPENTERFACE_CORE
+class ChipRegisterAdapter;
+#endif
+
 class VideoHid : public QObject, public IHIDTransport
 {
     Q_OBJECT
@@ -287,6 +291,15 @@ private:
     // Current HID device tracking
     QString m_currentHIDDevicePath;
     QString m_currentHIDPortChain;
+
+#ifdef USE_OPENTERFACE_CORE
+    // Optional Core HID register I/O (runtime flag OPF_CORE_CHIP_IO=1).
+    // Falls back to the legacy transport on any failure.
+    std::unique_ptr<ChipRegisterAdapter> m_coreRegisterAdapter;
+    bool m_coreRegisterAdapterUnavailable = false;
+    ChipRegisterAdapter *coreRegisterAdapter();
+    void resetCoreRegisterAdapter();
+#endif
 
     // Chip detection and implementation
     mutable QMutex m_chipMutex;  // Protects m_chipType and m_chipImpl from concurrent access
