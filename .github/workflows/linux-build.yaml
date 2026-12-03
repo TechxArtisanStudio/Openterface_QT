@@ -5,7 +5,7 @@ name: Build / Linux Build
 
 on:
   push:
-    branches: ["main", "dev_260624_MCPserver"]
+    branches: ["main", "dev_260624_MCPserver", "feature/openterface-core-integration"]
     tags: ["v*"]
     paths:
       - '.github/workflows/linux-build.yaml'
@@ -19,6 +19,8 @@ on:
       - '**/*.ui'
       - '**/*.ts'
       - '**/*.qrc'
+      - '.gitmodules'
+      - 'third_party/**'
       - 'packaging/archlinux/**'
   pull_request:
     branches: ["main", "dev"]
@@ -34,6 +36,8 @@ on:
       - '**/*.ui'
       - '**/*.ts'
       - '**/*.qrc'
+      - '.gitmodules'
+      - 'third_party/**'
       - 'packaging/archlinux/**'
   workflow_dispatch:
     inputs:

@@ -1,9 +1,12 @@
 *.pro.user.*
 build/*
+build-debug/*
 build-tests/*
 release/*
 aqtinstall.log
 debug/*
+.tmp_deb*/
+__pycache__/
 # .vscode
 openterfaceQT.pro.user*
 
