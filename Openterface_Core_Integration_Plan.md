@@ -199,6 +199,8 @@ ctest --test-dir build
 | 2026-12-01 | 用户复测：target 拔插状态读取仍异常 → 本文档重写，P0 待定位 |
 | 2026-12-01 | 定位根因为固件 `USBFS_Connect` 状态模型（suspend 不清零）；产出固件修复草案 patch；用户修复后真机验证通过，**P0 闭环** |
 | 2026-12-02 | v1（suspend）无效——实测拔线后设备持续回 01 且不产生 suspend；补丁升级 v2（`MIS_ST.SOF_PRES` 总线活跃度判定）；用户烧录后状态栏跟随插拔正常，**P0 最终闭环** |
+| 2026-12-03 | videohid 接入 Core 寄存器 I/O（`OPF_CORE_CHIP_IO=1` 开关，默认旧路径，失败自动回退） |
+| 2026-12-03 | CI：feature 分支启用 Linux/Windows 构建（submodule SSH→HTTPS、Windows 拉 submodules、触发分支/paths、CMake submodule 缺失回退）；两平台含 Arch 打包**全绿** |
 
 ---
 
