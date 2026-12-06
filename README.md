@@ -328,7 +328,7 @@ For detailed contribution guidelines, see [CONTRIBUTING.md](CONTRIBUTING.md).
 - ✨ Feature implementations
 - 📖 Documentation improvements
 - 🌍 Translations
-- 🧪 Test coverage
+- 🧪 Test coverage — see [tests/mcp/README.md](tests/mcp/README.md) for MCP test suite
 
 ---
 

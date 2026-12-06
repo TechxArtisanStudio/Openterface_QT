@@ -210,3 +210,53 @@ target_link_libraries(test_mcp_sse_transport PRIVATE
 )
 
 add_test(NAME McpSseTransport COMMAND test_mcp_sse_transport)
+
+# ---------------------------------------------------------------------------
+# Test: McpTextSending (Python integration test)
+# ---------------------------------------------------------------------------
+# This test requires:
+#   - MCP server running on 127.0.0.1:8080 (SSE transport)
+#   - Target machine accessible via SSH
+# It is an integration test that verifies end-to-end text sending.
+# Run with: ctest -R McpTextSending --output-on-failure
+# Or standalone: ./test_mcp_text_sending.sh
+# ---------------------------------------------------------------------------
+
+find_program(PYTHON3 python3 REQUIRED)
+find_program(PIP3 pip3 REQUIRED)
+
+# Custom target to ensure Python dependencies are installed
+add_custom_target(mcp_text_sending_deps
+    COMMAND ${PYTHON3} -c "import requests; import paramiko; import yaml" 2>/dev/null
+    || ${PIP3} install --user requests paramiko pyyaml
+    COMMENT "Checking/installing Python dependencies for MCP text sending tests"
+)
+
+# Test executable is the wrapper script
+add_test(
+    NAME McpTextSending
+    COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_mcp_text_sending.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+# Also add a smoke test variant
+add_test(
+    NAME McpTextSendingSmoke
+    COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_mcp_text_sending.py --smoke
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+# Also add a performance test variant
+add_test(
+    NAME McpTextSendingPerf
+    COMMAND ${PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_mcp_text_sending.py --perf
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+set_tests_properties(McpTextSending McpTextSendingSmoke McpTextSendingPerf
+    PROPERTIES
+    TIMEOUT 300
+    WILL_FAIL FALSE
+    ENVIRONMENT "MCP_HOST=127.0.0.1;MCP_PORT=8080;TARGET_HOST=192.168.1.10;TARGET_USER=user;TARGET_PASSWORD=user123"
+)
+

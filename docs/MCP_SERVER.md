@@ -27,6 +27,12 @@ capture pipeline, client integration examples, deployment, and troubleshooting.
 12. [Client Configuration](#12-client-configuration)
 13. [Skill: Visual Feedback Loop](#13-skill-visual-feedback-loop)
 14. [Testing Examples](#14-testing-examples)
+    - [Test 1: stdio Mode — Initialize](#test-1-stdio-mode--initialize)
+    - [Test 2: stdio Mode — List Tools](#test-2-stdio-mode--list-tools)
+    - [Test 3: SSE Mode — Full Flow](#test-3-sse-mode--full-flow)
+    - [Test 4: Python MCP Client (stdio)](#test-4-python-mcp-client-stdio)
+    - [Test 5: Python MCP Client (SSE)](#test-5-python-mcp-client-sse)
+    - [Test 6: MCP Text Sending Integration Tests](#test-6-mcp-text-sending-integration-tests)
 15. [Deployment & Operations](#15-deployment--operations)
 16. [Logging & Debugging](#16-logging--debugging)
 17. [Troubleshooting](#17-troubleshooting)
@@ -83,6 +89,7 @@ consistent functionality regardless of the transport mode.
 - **Remote server management** — control headless machines via KVM over LAN
 - **AI-driven automation** — let Claude or other models perform GUI tasks
 - **Testing pipelines** — scripted mouse/keyboard input with screen verification
+  - See [MCP Text Sending Test Suite](../tests/mcp/README.md) for automated testing
 - **Helpdesk / support** — remote troubleshooting without installing agents on the target
 - **Embedded / IoT** — interact with devices that only have HDMI + USB
 
@@ -2296,6 +2303,46 @@ def sse_client():
 session = sse_client()
 print(f"Connected with session: {session}")
 ```
+
+### Test 6: MCP Text Sending Integration Tests
+
+For comprehensive end-to-end testing of text sending (`keyboard_type_text`, `run_command_and_wait`) with SSH verification, see the dedicated test suite:
+
+```bash
+# From project root
+cd tests/mcp
+
+# Smoke test (2 tests, ~1 minute)
+python3 test_mcp_text_sending.py --smoke --verbose
+
+# Full suite (8 tests, ~8 minutes)
+python3 test_mcp_text_sending.py --verbose
+
+# Performance benchmark (5 tests, ~5 minutes)
+python3 test_mcp_text_sending.py --perf --verbose
+
+# Via CTest
+ctest -R McpTextSending --output-on-failure
+ctest -R McpTextSendingPerf --output-on-failure
+```
+
+**Documentation:** [tests/mcp/README.md](../tests/mcp/README.md)
+
+The test suite:
+- Connects to MCP server via SSE
+- Sends text/commands via HID keyboard emulation
+- Independently verifies results via SSH on target machine
+- Includes retry logic, terminal setup, and JSON reports
+- **Performance benchmarks**: typing speed, command latency, throughput, and scalability
+
+**Performance Test Coverage:**
+- `perf_mcp_roundtrip` — MCP protocol latency
+- `perf_typing_speed` — HID typing throughput (chars/s)
+- `perf_command_latency` — `run_command_and_wait` execution time
+- `perf_sustained_throughput` — Sequential command throughput
+- `perf_long_command` — Performance with increasing command lengths
+
+See [tests/mcp/README.md](../tests/mcp/README.md#interpreting-results) for detailed metrics interpretation.
 
 ---
 
