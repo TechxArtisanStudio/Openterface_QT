@@ -29,6 +29,10 @@
 #include <QLoggingCategory>
 #include <atomic>
 #include <functional>
+#include <memory>
+#ifdef USE_OPENTERFACE_CORE
+#include "CoreWatchdogBridge.h"
+#endif
 
 Q_DECLARE_LOGGING_CATEGORY(log_core_serial)
 
@@ -304,6 +308,14 @@ private:
     
     // Error rate tracking
     int m_errorsInWindow = 0;
+
+#ifdef USE_OPENTERFACE_CORE
+    // Optional Core watchdog state machine (runtime flag OPF_CORE_WATCHDOG=1).
+    std::unique_ptr<CoreWatchdogBridge> m_coreBridge;
+    std::atomic<int> m_coreRecoveryAttempt{0};
+    bool coreBridgeEnabled() const;
+    void startCoreBridge();
+#endif
     static const int ERROR_RATE_WINDOW_MS = 1000;  // 1 second window
     
     // Recovery handler

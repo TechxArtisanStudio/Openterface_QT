@@ -18,6 +18,7 @@ if(USE_OPENTERFACE_CORE)
         serial/ProtocolAdapter.cpp serial/ProtocolAdapter.h
         video/ChipControllerAdapter.cpp video/ChipControllerAdapter.h
         video/ChipRegisterAdapter.cpp video/ChipRegisterAdapter.h
+        serial/watchdog/CoreWatchdogBridge.cpp serial/watchdog/CoreWatchdogBridge.h
     )
 endif()
 

@@ -140,6 +140,15 @@ if(TARGET openterface_core)
     set_target_properties(tst_chip_register PROPERTIES AUTOMOC ON)
     add_test(NAME chip_register COMMAND tst_chip_register)
 
+    add_executable(tst_core_watchdog
+        ../core_integration/tst_core_watchdog.cpp
+        ${OPF_REPO_ROOT}/serial/watchdog/CoreWatchdogBridge.cpp
+    )
+    target_include_directories(tst_core_watchdog PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_core_watchdog PRIVATE Qt6::Core Qt6::Test openterface_core)
+    set_target_properties(tst_core_watchdog PROPERTIES AUTOMOC ON)
+    add_test(NAME core_watchdog COMMAND tst_core_watchdog)
+
     add_executable(tst_serial_transport
         ../core_integration/tst_serial_transport.cpp
         ../core_integration/mock/StubSerialEndpoint.h

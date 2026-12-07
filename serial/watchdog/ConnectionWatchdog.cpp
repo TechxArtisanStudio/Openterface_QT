@@ -21,6 +21,7 @@
 */
 
 #include "ConnectionWatchdog.h"
+#include <algorithm>
 #include <QDebug>
 #include <QtMath>
 #include <QThread>
@@ -86,6 +87,101 @@ void ConnectionWatchdog::setMaxConsecutiveErrors(int maxErrors)
 
 // ========== Lifecycle ==========
 
+#ifdef USE_OPENTERFACE_CORE
+bool ConnectionWatchdog::coreBridgeEnabled() const
+{
+    static const bool enabled = []() {
+        const QByteArray v = qgetenv("OPF_CORE_WATCHDOG");
+        return v == "1" || v.compare("true", Qt::CaseInsensitive) == 0;
+    }();
+    return enabled;
+}
+
+void ConnectionWatchdog::startCoreBridge()
+{
+    CoreWatchdogBridge::Config cfg;
+    const uint32_t degrade = static_cast<uint32_t>(std::max(1, m_config.maxConsecutiveErrors / 2));
+    cfg.degradeThreshold = degrade;
+    cfg.recoveryThreshold = static_cast<uint32_t>(
+        std::max(static_cast<int>(degrade), m_config.maxConsecutiveErrors));
+    cfg.maxRecoveryAttempts = static_cast<uint32_t>(std::max(1, m_config.maxRetryAttempts));
+    cfg.healthIntervalMs = static_cast<uint32_t>(m_config.watchdogIntervalMs);
+    cfg.baseDelayMs = static_cast<uint32_t>(m_config.baseRetryDelayMs);
+    cfg.maxDelayMs = static_cast<uint32_t>(m_config.maxRetryDelayMs);
+    cfg.multiplier = 2.0f;
+
+    auto onState = [this](op_connection_state_t oldState,
+                          op_connection_state_t newState, uint32_t errors) {
+        switch (newState) {
+        case OP_CONN_STATE_CONNECTED:
+            if (oldState == OP_CONN_STATE_RECOVERING) {
+                m_successfulRecoveries++;
+                m_coreRecoveryAttempt = 0;
+                m_retryAttemptCount = 0;
+                qCInfo(log_core_serial) << "Core watchdog: recovery succeeded";
+                emit recoverySucceeded();
+                if (m_recoveryHandler) {
+                    m_recoveryHandler->onRecoverySuccess();
+                }
+            }
+            emit statusUpdate(QString("Connection healthy"));
+            setConnectionState(ConnectionState::Connected);
+            break;
+        case OP_CONN_STATE_DEGRADED:
+            qCWarning(log_core_serial) << "Core watchdog: degraded after" << errors << "errors";
+            emit errorThresholdReached(errors);
+            setConnectionState(ConnectionState::Unstable);
+            break;
+        case OP_CONN_STATE_RECOVERING:
+            qCWarning(log_core_serial) << "Core watchdog: recovering";
+            setConnectionState(ConnectionState::Recovering);
+            break;
+        case OP_CONN_STATE_DISCONNECTED:
+        default:
+            qCWarning(log_core_serial) << "Core watchdog: recovery exhausted, disconnected";
+            setConnectionState(ConnectionState::Failed);
+            emit recoveryFailed();
+            if (m_recoveryHandler) {
+                m_recoveryHandler->onRecoveryFailed();
+            }
+            break;
+        }
+    };
+
+    auto probe = [this](bool inRecovery) -> bool {
+        if (m_isShuttingDown) {
+            return true; // do not fight shutdown
+        }
+        if (!inRecovery) {
+            return m_lastSuccessfulCommand.elapsed() <= m_config.communicationTimeoutMs;
+        }
+        if (!m_config.autoRecoveryEnabled
+            || m_retryAttemptCount.load() >= m_config.maxRetryAttempts) {
+            return false;
+        }
+        const int attempt = ++m_coreRecoveryAttempt;
+        m_retryAttemptCount = attempt;
+        emit recoveryStarted(attempt);
+        bool ok = false;
+        if (m_recoveryHandler) {
+            ok = m_recoveryHandler->performRecovery(attempt);
+        }
+        if (ok) {
+            m_coreRecoveryAttempt = 0;
+        }
+        return ok;
+    };
+
+    m_coreBridge = std::make_unique<CoreWatchdogBridge>();
+    if (!m_coreBridge->start(cfg, std::move(onState), std::move(probe))) {
+        qCWarning(log_core_serial) << "Core watchdog init failed - keeping legacy watchdog";
+        m_coreBridge.reset();
+        return;
+    }
+    qCInfo(log_core_serial) << "Core watchdog state machine enabled (OPF_CORE_WATCHDOG)";
+}
+#endif
+
 void ConnectionWatchdog::start()
 {
     if (m_isRunning) {
@@ -122,6 +218,11 @@ void ConnectionWatchdog::start()
         m_watchdogTimer->start();
         
         setConnectionState(ConnectionState::Connected);
+#ifdef USE_OPENTERFACE_CORE
+        if (coreBridgeEnabled()) {
+            startCoreBridge();
+        }
+#endif
         qCInfo(log_core_serial) << "Watchdog started with interval" << m_config.watchdogIntervalMs << "ms";
     }, Qt::QueuedConnection);
 }
@@ -134,6 +235,13 @@ void ConnectionWatchdog::stop()
     
     m_isRunning = false;
     m_isShuttingDown = true;  // Set shutdown flag immediately to block new operations
+#ifdef USE_OPENTERFACE_CORE
+    if (m_coreBridge) {
+        m_coreBridge->stop();
+        m_coreBridge.reset();
+    }
+    m_coreRecoveryAttempt = 0;
+#endif
     
     // Stop timers safely
     if (m_watchdogTimer && m_watchdogTimer->isActive()) {
@@ -165,6 +273,14 @@ void ConnectionWatchdog::setShuttingDown(bool shuttingDown)
 
 void ConnectionWatchdog::recordSuccess()
 {
+#ifdef USE_OPENTERFACE_CORE
+    if (m_coreBridge) {
+        m_consecutiveErrors = 0;
+        m_lastSuccessfulCommand.restart();
+        m_coreBridge->reportSuccess();
+        return;
+    }
+#endif
     m_consecutiveErrors = 0;
     m_lastSuccessfulCommand.restart();
     
@@ -190,6 +306,16 @@ void ConnectionWatchdog::recordSuccess()
 
 void ConnectionWatchdog::recordError()
 {
+#ifdef USE_OPENTERFACE_CORE
+    if (m_coreBridge) {
+        m_consecutiveErrors++;
+        m_totalErrors++;
+        m_errorsInWindow++;
+        updateErrorRate();
+        m_coreBridge->reportError();
+        return;
+    }
+#endif
     m_consecutiveErrors++;
     m_totalErrors++;
     m_errorsInWindow++;
@@ -278,6 +404,16 @@ void ConnectionWatchdog::onWatchdogTimeout()
     if (m_isShuttingDown || !m_isRunning) {
         return;
     }
+
+#ifdef USE_OPENTERFACE_CORE
+    if (m_coreBridge) {
+        m_coreBridge->tick(static_cast<uint32_t>(m_config.watchdogIntervalMs));
+        if (m_isRunning && !m_isShuttingDown && m_watchdogTimer) {
+            m_watchdogTimer->start();
+        }
+        return;
+    }
+#endif
     
     qCDebug(log_core_serial) << "Watchdog check - last success:" 
                           << m_lastSuccessfulCommand.elapsed() << "ms ago";
