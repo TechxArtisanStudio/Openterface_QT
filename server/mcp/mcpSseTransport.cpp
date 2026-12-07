@@ -232,19 +232,19 @@ void McpSseTransport::onSocketDisconnected()
     // Remove from read buffers.
     m_readBuffers.remove(socket);
 
-    // Find and clean up the session that owns this socket.
-    QString sessionIdToRemove;
-    for (auto it = m_sessions.constBegin(); it != m_sessions.constEnd(); ++it) {
+    // Find the session that owned this socket and destroy it immediately.
+    // This frees the session slot so new clients can connect without
+    // waiting for the idle timeout.
+    for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it) {
         if (it.value()->socket == socket) {
-            sessionIdToRemove = it.key();
-            break;
+            qCInfo(log_server_mcp_sse) << "SSE socket disconnected, cleaning up session immediately:"
+                                        << it.key();
+            it.value()->socket = nullptr;  // Socket is already disconnected
+            QString sessionId = it.key();
+            socket->deleteLater();
+            cleanupSession(sessionId);
+            return;  // cleanupSession handles the rest
         }
-    }
-
-    if (!sessionIdToRemove.isEmpty()) {
-        qCInfo(log_server_mcp_sse) << "Client disconnected, cleaning session:"
-                                    << sessionIdToRemove;
-        cleanupSession(sessionIdToRemove);
     }
 
     socket->deleteLater();
@@ -649,6 +649,11 @@ void McpSseTransport::sendSseEventRaw(Session* session,
     if (!session || !session->socket) return;
     if (session->socket->state() != QAbstractSocket::ConnectedState) return;
 
+    // Save session ID before any operation that might run the event loop
+    // (flush() can process events, allowing timers/signals to fire and
+    // potentially delete this session via cleanupSession()).
+    const QString sessionId = session->id;
+
     QByteArray frame;
     frame.reserve(eventType.size() + payload.size() + 32);
     frame.append("event: ");
@@ -661,7 +666,15 @@ void McpSseTransport::sendSseEventRaw(Session* session,
 
     session->socket->write(frame);
     session->socket->flush();
-    qCDebug(log_server_mcp_sse) << "SSE →" << session->id
+
+    // Reentrancy check: if the session was cleaned up during flush(),
+    // the session object may have been deleted. Verify it still exists.
+    if (!m_sessions.contains(sessionId)) {
+        qCDebug(log_server_mcp_sse) << "Session disappeared during flush:" << sessionId;
+        return;
+    }
+
+    qCDebug(log_server_mcp_sse) << "SSE →" << sessionId
                                  << "event=" << eventType
                                  << "bytes=" << frame.size();
 }
