@@ -508,7 +508,7 @@ void VideoHid::refreshHIDDevice() {
 
 #ifdef USE_OPENTERFACE_CORE
 namespace {
-constexpr bool kCoreChipIoDefault = false;
+constexpr bool kCoreChipIoDefault = true;
 op_video_chip_kind_t coreKindFor(VideoChipType type)
 {
     switch (type) {
@@ -561,6 +561,7 @@ void VideoHid::resetCoreRegisterAdapter()
 {
     m_coreRegisterAdapter.reset();
     m_coreRegisterAdapterUnavailable = false;
+    m_coreRegisterAdapterFailures = 0;
 }
 #endif
 
@@ -582,12 +583,19 @@ QPair<QByteArray, bool> VideoHid::usbXdataRead4Byte(quint16 u16_address) {
     if (ChipRegisterAdapter *core = coreRegisterAdapter()) {
         uint8_t value = 0;
         if (core->readRegister(u16_address, &value)) {
+            m_coreRegisterAdapterFailures = 0;
             return qMakePair(QByteArray(1, static_cast<char>(value)), true);
         }
         qCDebug(log_hid_poll) << "Core chip read failed for"
                               << QString("0x%1").arg(u16_address, 4, 16, QChar('0'))
                               << "- falling back to legacy";
-        resetCoreRegisterAdapter();
+        if (++m_coreRegisterAdapterFailures >= 3) {
+            qCWarning(log_hid_poll) << "Disabling Core chip I/O after"
+                                    << m_coreRegisterAdapterFailures
+                                    << "consecutive failures";
+            m_coreRegisterAdapterUnavailable = true;
+            m_coreRegisterAdapter.reset();
+        }
     }
 #endif
 
@@ -618,12 +626,19 @@ bool VideoHid::usbXdataWrite4Byte(quint16 u16_address, QByteArray data) {
         if (ChipRegisterAdapter *core = coreRegisterAdapter()) {
             if (!data.isEmpty()
                 && core->writeRegister(u16_address, static_cast<uint8_t>(data.at(0)))) {
+                m_coreRegisterAdapterFailures = 0;
                 return true;
             }
             qCDebug(log_hid_poll) << "Core chip write failed for"
                                   << QString("0x%1").arg(u16_address, 4, 16, QChar('0'))
                                   << "- falling back to legacy";
-            resetCoreRegisterAdapter();
+            if (++m_coreRegisterAdapterFailures >= 3) {
+                qCWarning(log_hid_poll) << "Disabling Core chip I/O after"
+                                        << m_coreRegisterAdapterFailures
+                                        << "consecutive failures";
+                m_coreRegisterAdapterUnavailable = true;
+                m_coreRegisterAdapter.reset();
+            }
         }
     }
 #endif

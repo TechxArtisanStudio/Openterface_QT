@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <vector>
 
+#include <QLoggingCategory>
 #include <QString>
+
+Q_LOGGING_CATEGORY(log_qt_hid_io, "opf.core.hid.io")
 
 #ifdef _WIN32
 #include <windows.h>
@@ -32,11 +35,18 @@ public:
         if (wpath.rfind(L"\\\\?\\", 0) != 0) {
             wpath = L"\\\\?\\" + wpath;
         }
+        // Match the proven legacy transport: GENERIC_READ only (GENERIC_WRITE
+        // makes the HID class driver hold the write channel exclusively and
+        // feature-report IOCTLs stop being ACKed) and an overlapped handle.
         HANDLE h = CreateFileW(wpath.c_str(),
-                               GENERIC_READ | GENERIC_WRITE,
+                               GENERIC_READ,
                                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               nullptr, OPEN_EXISTING, 0, nullptr);
+                               nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                               nullptr);
         if (h == INVALID_HANDLE_VALUE) {
+            qCWarning(log_qt_hid_io) << "CreateFileW failed for" << path
+                                     << "error:" << GetLastError();
             return false;
         }
         m_handle = h;
@@ -81,7 +91,18 @@ public:
             return false;
         }
 #ifdef _WIN32
-        return HidD_SetFeature(m_handle, const_cast<uint8_t *>(buf), static_cast<ULONG>(len)) != FALSE;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (HidD_SetFeature(m_handle, const_cast<uint8_t *>(buf), static_cast<ULONG>(len))) {
+                return true;
+            }
+            const DWORD err = GetLastError();
+            if (err == ERROR_DEVICE_NOT_CONNECTED) {
+                break;
+            }
+        }
+        qCWarning(log_qt_hid_io) << "HidD_SetFeature failed, error:" << GetLastError()
+                                 << "len:" << len;
+        return false;
 #else
         std::vector<uint8_t> report(buf, buf + len);
         return ioctl(m_fd, HIDIOCSFEATURE(len), report.data()) >= 0;
@@ -100,8 +121,24 @@ public:
         // HidD_GetFeature fills the caller-provided report buffer; it does not
         // report a length, so the whole capacity is returned.
         std::vector<uint8_t> report(capacity);
-        if (!HidD_GetFeature(m_handle, report.data(), static_cast<ULONG>(capacity))) {
-            return false;
+        bool ok = HidD_GetFeature(m_handle, report.data(), static_cast<ULONG>(capacity)) != FALSE;
+        if (!ok) {
+            const DWORD err = GetLastError();
+            // Same fallback as the legacy transport: retry with explicit report ids.
+            for (uint8_t rid : {uint8_t(0x00), uint8_t(0x01)}) {
+                report.assign(capacity, 0);
+                report[0] = rid;
+                if (HidD_GetFeature(m_handle, report.data(), static_cast<ULONG>(capacity))) {
+                    ok = true;
+                    qCDebug(log_qt_hid_io) << "GetFeature succeeded with fallback report id" << rid;
+                    break;
+                }
+            }
+            if (!ok) {
+                qCWarning(log_qt_hid_io) << "HidD_GetFeature failed, error:" << err
+                                         << "len:" << capacity;
+                return false;
+            }
         }
         std::copy(report.begin(), report.end(), buf);
         if (outLen != nullptr) {

@@ -297,6 +297,7 @@ private:
     // Falls back to the legacy transport on any failure.
     std::unique_ptr<ChipRegisterAdapter> m_coreRegisterAdapter;
     bool m_coreRegisterAdapterUnavailable = false;
+    int m_coreRegisterAdapterFailures = 0;
     ChipRegisterAdapter *coreRegisterAdapter();
     void resetCoreRegisterAdapter();
 #endif

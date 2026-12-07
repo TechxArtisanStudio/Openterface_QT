@@ -3154,6 +3154,11 @@ void SerialPortManager::ensureCoreTransportReady()
     if (m_commandCoordinator && m_coreTransportReady != m_writeDelegateInstalled) {
         if (m_coreTransportReady) {
             m_commandCoordinator->setWriteDelegate([this](const QByteArray &packet) {
+                // Defensive: closePortInternal() may have released the transport
+                // between installation and this call.
+                if (!m_coreTransportReady || m_coreTransport.context == nullptr) {
+                    return false;
+                }
                 return op_transport_write(
                            &m_coreTransport,
                            reinterpret_cast<const uint8_t *>(packet.constData()),
