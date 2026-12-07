@@ -64,6 +64,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          submodules: recursive
           fetch-depth: 0
 
       - name: Setup MSYS2 CLANGARM64 (static-build deps)
@@ -160,6 +161,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Setup MSYS2 CLANGARM64
         uses: msys2/setup-msys2@v2
@@ -277,6 +280,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Setup MSYS2 CLANGARM64
         uses: msys2/setup-msys2@v2
@@ -392,6 +397,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          submodules: recursive
           fetch-depth: 0
 
       - name: Setup MSYS2 CLANGARM64 (app build deps)

@@ -19,8 +19,8 @@
 
 > 全局状态（2026-12-01）：诊断工具 Target Plug & Play 已由用户在其修复后的固件上实测通过，P0 关闭。下一步按优先级推进 Phase 5 Step 4 或 Phase 6。
 | 6 | Video Chip 检测替换 | ✅ 完成（检测/寄存器表/HID I/O 适配+开关接线；真机回归通过；`OPF_CORE_CHIP_IO=1` A/B 可选） | 见 §5 |
-| 7 | Watchdog 替换 | ⬜ 未开始 | 依赖 Phase 5 |
-| 8 | 清理与文档 | ⬜ 未开始 | 依赖 3–7 |
+| 7 | Watchdog 替换 | 🚧 已实现（`OPF_CORE_WATCHDOG=1` 开关，默认旧实现）；待真机 A/B | 见 §6 |
+| 8 | 清理与文档 | 🚧 第一批完成（全构建工作流 submodules、`OPF_CORE_CHIP_IO` 默认开启、HID 后端修复）；legacy 删除批次待确认 | 见 §7 |
 
 **全局最高优先级（P0）**：诊断工具 Target Plug & Play 的 target 拔插状态读取仍不正确（用户 2026-12-01 复测反馈）。在闭环前，不进入 Phase 6/7。
 
@@ -145,14 +145,40 @@ P0 闭环前：不进入 Phase 6/7、不做 Phase 5 Step 4 的双 checksum 清�
 **待做**
 - 真机 A/B：`OPF_CORE_CHIP_IO=1` vs 默认，比对芯片识别、分辨率/FPS、固件版本、EDID 读写、亮度/对比度调整
 
-## 6. Phase 7 — Watchdog（未开始，依赖 Phase 5）
+## 6. Phase 7 — Watchdog
+
+### 状态：🚧 已实现（2026-12-07，开关控制，默认旧实现）
+
+- 新增 `serial/watchdog/CoreWatchdogBridge.h/.cpp`：Core `op_watchdog_*` 状态机 + 空 transport（真实恢复仍由应用执行）；`syncState()` 补齐 Core 在“恢复耗尽→DISCONNECTED”直接赋值不回调的缺口
+- `ConnectionWatchdog` 在 `OPF_CORE_WATCHDOG=1` 时改由 Bridge 驱动：错误计数/阈值/指数退避/健康探测归 Core，`performRecovery` 在每次恢复尝试的 probe 中执行；状态映射 Connected/Unstable/Recovering/Failed 并保留原信号
+- 默认（未设环境变量）完全走旧实现
+- 测试 `tst_core_watchdog`（8 用例）：降级/恢复阈值、成功复位、恢复探测成功、重试耗尽→断开、健康探测计错、stop 安全
+- 日志关键字：`Core watchdog state machine enabled` / `degraded after N errors` / `recovering` / `recovery succeeded` / `recovery exhausted`
+
+### 待做
+- 真机 A/B：`OPF_CORE_WATCHDOG=1` vs 默认，验证拔插重连、无恢复风暴、长稳
 
 - `WatchdogAdapter`：QTimer tick 驱动 `op_watchdog_tick`，状态机映射为 Qt 信号
 - 替换 `serial/watchdog/ConnectionWatchdog.cpp` 内部状态机（公共接口不变）
 - 测试：`tst_watchdog_adapter.cpp`（状态迁移、指数退避、信号、恢复）
 - 真机：拔插检测、异常自恢复、长稳 1h+
 
-## 7. Phase 8 — 清理与文档（未开始）
+## 7. Phase 8 — 清理与文档
+
+### 状态：🚧 第一批完成（2026-12-07）
+
+**已完成（第一批，不删代码）**
+- 所有构建相关工作流 checkout 加 `submodules: recursive`（windows-portable / windows-arm64 / docker-ubuntu / docker-fedora / Arch），YAML 全部通过解析校验
+- `OPF_CORE_CHIP_IO` 默认开启（`=0` 可关闭）——已在真机验证 Core HID 读写 0 失败
+- Core Windows HID 后端修复：`GENERIC_READ + FILE_FLAG_OVERLAPPED`（与 legacy 一致）、HidD 失败重试与错误码日志、失败 3 次停用 Core 路径
+
+**剩余（需确认后执行，属破坏性）**
+1. CMake：缺失 submodule 从“静默回退 legacy”改为 `FATAL_ERROR`（前提：各打包路径已覆盖，见第一批）
+2. 删除 `#else` legacy 分支：KeyboardManager / MouseManager / scripts/KeyboardMouse / SerialProtocol / SerialCommandCoordinator / SerialPortManager（USB switch）
+3. 删除 `serial/ch9329.h` 中仅被上述回退使用的常量（MOUSE_*_PREFIX、CMD_SEND_KB_GENERAL_DATA、USB switch 命令等）
+4. Watchdog legacy 实现删除——前提：`OPF_CORE_WATCHDOG=1` 真机 A/B（拔插恢复、长稳）通过并默认开启
+5. 文档：README/架构说明补充 Core 层
+
 
 - 删除被完全覆盖的实现：`serial/ch9329.h` 中被 Core 覆盖的常量、`ProtocolAdapter` 接管后的重复逻辑、`IHIDTransport` 及两个平台实现（HID 由 Core platform backend 承载）
 - 移除所有 `#ifdef USE_OPENTERFACE_CORE` 的 legacy 分支
@@ -170,7 +196,7 @@ cmake --build build --target <target> -- -j 1
 ctest --test-dir build
 ```
 
-**测试目标（2026-12-02，共 12 个，全部 PASS）**
+**测试目标（2026-12-07，共 13 个，全部 PASS）**
 
 | 目标 | 用例数 | 覆盖 |
 |---|---|---|
@@ -182,6 +208,7 @@ ctest --test-dir build
 | `script_packets` | 8 | 脚本引擎包体（无 checksum、golden 字节） |
 | `chip_controller` | 12 | 芯片检测（Core+legacy 回退）、寄存器地址表 |
 | `chip_register` | 9 | Core HID session 寄存器读写协议（mock HID） |
+| `core_watchdog` | 8 | Core 看门狗状态机（阈值/退避/恢复探测/断开） |
 | `edididentity` / `deviceinfo` / `cornerwidget_portrait` / `aspect_ratio_logic` | 既有 | 回归 |
 
 **未自动化（需真机）**：诊断 Target P&P、USB 切换、拔插重连、长稳。
@@ -203,6 +230,8 @@ ctest --test-dir build
 | 2026-12-03 | CI：feature 分支启用 Linux/Windows 构建（submodule SSH→HTTPS、Windows 拉 submodules、触发分支/paths、CMake submodule 缺失回退）；两平台含 Arch 打包**全绿** |
 | 2026-12-07 | 热插拔修复：target 状态兜底改为 `OPF_TARGET_STALE_FALLBACK` 默认关闭；RTS 复位前检查端口存活；重连成功时释放并重绑 transport。用户实测拔插恢复正常 |
 | 2026-12-07 | 构建脚本：`build-debug.bat` 默认 4 线程（`BUILD_JOBS` 可覆盖）并固定部署 `platforms/qoffscreen.dll` |
+| 2026-12-07 | Phase 7：CoreWatchdogBridge + ConnectionWatchdog 开关接入（`OPF_CORE_WATCHDOG=1`），`tst_core_watchdog` 8 用例；全量 13/13 绿 |
+| 2026-12-07 | Phase 8 第一批：全构建工作流 submodules、`OPF_CORE_CHIP_IO` 默认开启、Core Windows HID 后端对齐 legacy（真机 0 失败） |
 
 ---
 
