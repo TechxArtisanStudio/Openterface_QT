@@ -1292,6 +1292,12 @@ void SerialPortManager::onSerialPortDisconnected(const QString &portName){
  * Serial port connection success, connect the data ready and bytes written signal
  */
 void SerialPortManager::onSerialPortConnectionSuccess(const QString &portName){
+#ifdef USE_OPENTERFACE_CORE
+    // A hotplug replaces the QSerialPort object; drop the old transport so the
+    // next send re-attaches against the new connection.
+    releaseCoreTransport();
+#endif
+
     qCDebug(log_core_serial_conn) << "Serial port connection success: " << portName;
 
     // Async handle the keyboard and mouse events
@@ -1526,6 +1532,14 @@ void SerialPortManager::handleTargetUsbStatusChanged(bool connected)
             if (m_isShuttingDown || !m_targetRecoveryInProgress.load()) {
                 return;
             }
+            // Hotplug window: the device may be gone. Reset only when the
+            // connection is alive, otherwise recovery fights re-enumeration.
+            if (!serialPort || !serialPort->isOpen()) {
+                qCDebug(log_core_serial_watchdog)
+                    << "Target recovery skipped - serial port closed (hotplug?)";
+                m_targetRecoveryInProgress.store(false);
+                return;
+            }
 
             qCWarning(log_core_serial_watchdog) << "TARGET RESTART DETECTED — target USB disconnected for >2s, initiating RTS hardware reset";
 
@@ -1640,10 +1654,15 @@ void SerialPortManager::onGetInfoTimeout() {
         }
     }
 
-    // Fallback disconnect detection: some firmware goes silent on target
-    // unplug instead of reporting payload[1]=0, so a dead GET_INFO channel is
-    // treated as "target disconnected" for the status bar.
-    if (m_getInfoResponseSeen
+    // Fallback disconnect detection (opt-in): some older firmware goes silent
+    // on target unplug. Off by default because the false positive triggers the
+    // CH32V208 RTS recovery and leaves the device unresponsive after hotplug.
+    static const bool staleFallbackEnabled = []() {
+        const QByteArray v = qgetenv("OPF_TARGET_STALE_FALLBACK");
+        return v == "1" || v.compare("true", Qt::CaseInsensitive) == 0;
+    }();
+    if (staleFallbackEnabled
+        && m_getInfoResponseSeen
         && m_lastGetInfoResponseTimer.isValid()
         && m_lastGetInfoResponseTimer.elapsed() > kGetInfoStaleTimeoutMs
         && !m_targetStatusStale) {

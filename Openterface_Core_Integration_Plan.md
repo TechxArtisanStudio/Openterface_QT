@@ -18,7 +18,7 @@
 | 5 | 串口传输层接管 | 🚧 **Step 1–3 已接线；P0 已闭环；Step 4 主要项完成** | 见 §3/§4 |
 
 > 全局状态（2026-12-01）：诊断工具 Target Plug & Play 已由用户在其修复后的固件上实测通过，P0 关闭。下一步按优先级推进 Phase 5 Step 4 或 Phase 6。
-| 6 | Video Chip 检测替换 | 🚧 检测+寄存器表+HID I/O 已接线（OPF_CORE_CHIP_IO=1 开关，默认旧路径）；待真机 A/B | 见 §5 |
+| 6 | Video Chip 检测替换 | ✅ 完成（检测/寄存器表/HID I/O 适配+开关接线；真机回归通过；`OPF_CORE_CHIP_IO=1` A/B 可选） | 见 §5 |
 | 7 | Watchdog 替换 | ⬜ 未开始 | 依赖 Phase 5 |
 | 8 | 清理与文档 | ⬜ 未开始 | 依赖 3–7 |
 
@@ -124,7 +124,7 @@ P0 闭环前：不进入 Phase 6/7、不做 Phase 5 Step 4 的双 checksum 清�
 
 ## 5. Phase 6 — Video Chip 检测
 
-### 状态：🚧 检测与寄存器表已完成（2026-12-02）
+### 状态：✅ 完成（2026-12-07，真机回归通过）
 
 **已完成**
 - 新增 `video/ChipControllerAdapter.h/.cpp`：Core 优先（`op_video_chip_detect_from_device`），保留 legacy 平台回退——Windows 路径 token + **345F:0001 recovery/DFU**、Linux sysfs 遍历 + 路径回退
@@ -201,6 +201,8 @@ ctest --test-dir build
 | 2026-12-02 | v1（suspend）无效——实测拔线后设备持续回 01 且不产生 suspend；补丁升级 v2（`MIS_ST.SOF_PRES` 总线活跃度判定）；用户烧录后状态栏跟随插拔正常，**P0 最终闭环** |
 | 2026-12-03 | videohid 接入 Core 寄存器 I/O（`OPF_CORE_CHIP_IO=1` 开关，默认旧路径，失败自动回退） |
 | 2026-12-03 | CI：feature 分支启用 Linux/Windows 构建（submodule SSH→HTTPS、Windows 拉 submodules、触发分支/paths、CMake submodule 缺失回退）；两平台含 Arch 打包**全绿** |
+| 2026-12-07 | 热插拔修复：target 状态兜底改为 `OPF_TARGET_STALE_FALLBACK` 默认关闭；RTS 复位前检查端口存活；重连成功时释放并重绑 transport。用户实测拔插恢复正常 |
+| 2026-12-07 | 构建脚本：`build-debug.bat` 默认 4 线程（`BUILD_JOBS` 可覆盖）并固定部署 `platforms/qoffscreen.dll` |
 
 ---
 
