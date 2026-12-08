@@ -148,7 +148,7 @@ Log keywords:
 2. **Core HID handle**: opened with `GENERIC_READ + OVERLAPPED` (same as the legacy transport) to avoid the HID class driver holding the write channel exclusively.
 3. **Failure policy**: after 3 consecutive failures the Core chip I/O path is disabled until the next chip re-detection; the session is no longer reopened on every read.
 4. **Hotplug**: the transport is released/rebound on reconnect; the RTS reset only runs while the port is alive, so it cannot fight re-enumeration.
-5. **Target status**: the root cause is firmware-side (`USBFS_Connect` is only cleared on bus reset). Firmware patch v2 uses `MIS_ST.SOF_PRES` bus-liveness sampling; located at `E:\work\Openterface_KM\docs\patches\target-usb-connect-state.patch`.
+5. **Target status**: firmware-side. The final implementation (upstream KM `main`) keeps `USBFS_Connect`, cleared on bus reset and after a 2-second USB-activity timeout; `GET_INFO` also reports a real `FIRMWARE_VERSION`. The earlier `MIS_ST.SOF_PRES` experiment (which produced false "disconnected" reports) is superseded and was not merged. No app-side debounce is used; verified idle: 12/12 `targetUsbConnected=true`, zero RTS resets.
 6. **USB switch 0x17**: on KeyMod-family firmware 0x17 is an SD switch and a missing 0x97 reply is expected; Mini-KVM/KVM-Go protocol is unaffected.
 7. **Source tarballs without Core are no longer supported**: packaging must include the submodule (already covered by CI).
 
