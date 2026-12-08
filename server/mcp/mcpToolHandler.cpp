@@ -1471,7 +1471,10 @@ QJsonObject McpToolHandler::toolScreenDiff(const QJsonObject& args)
 
     // Delegate to SharedToolExecutor's screenDiff method
     QJsonObject result = SharedToolExecutor::instance().screenDiff(args);
-    return result;  // Pass through the result as-is
+    // SharedToolExecutor returns a bare JSON object (or {"error": ...}); wrap it in
+    // MCP tool-result content so clients actually receive the payload. Returning the
+    // raw object produced an empty response (no "content" field) for MCP clients.
+    return jsonResult(result);
 }
 
 // ---- Navigate to Menu Item ----
@@ -1479,7 +1482,8 @@ QJsonObject McpToolHandler::toolNavigateToMenuItem(const QJsonObject& args)
 {
     // Delegate to SharedToolExecutor's navigateToMenuItem method
     QJsonObject result = SharedToolExecutor::instance().navigateToMenuItem(args);
-    return result;  // Pass through the result as-is
+    // Same wrapping requirement as toolScreenDiff: never return a bare JSON object.
+    return jsonResult(result);
 }
 
 // ==========================================================================
@@ -1496,6 +1500,18 @@ QJsonObject McpToolHandler::textResult(const QString& text)
 QJsonObject McpToolHandler::errorResult(const QString& message)
 {
     return McpProtocol::toolError(message);
+}
+
+// Wrap a bare JSON object into MCP tool-result content. SharedToolExecutor returns
+// plain QJsonObjects; MCP clients require {"content":[{type,text}], "isError"?}.
+QJsonObject McpToolHandler::jsonResult(const QJsonObject& obj)
+{
+    if (obj.contains("error")) {
+        return errorResult(obj.value("error").toString());
+    }
+    const QString text = QString::fromUtf8(
+        QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    return textResult(text);
 }
 
 int McpToolHandler::parseMouseButton(const QString& button)

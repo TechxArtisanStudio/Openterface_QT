@@ -100,6 +100,7 @@ private:
     // --- Helpers ---
     static QJsonObject textResult(const QString& text);
     static QJsonObject errorResult(const QString& message);
+    static QJsonObject jsonResult(const QJsonObject& obj);
 
     static int parseMouseButton(const QString& button);
 };
