@@ -238,6 +238,7 @@ ctest --test-dir build
 | 2026-12-07 | Phase 7：CoreWatchdogBridge + ConnectionWatchdog 开关接入（`OPF_CORE_WATCHDOG=1`），`tst_core_watchdog` 8 用例；全量 13/13 绿 |
 | 2026-12-07 | Phase 8 第一批：全构建工作流 submodules、`OPF_CORE_CHIP_IO` 默认开启、Core Windows HID 后端对齐 legacy（真机 0 失败） |
 | 2026-12-07 | Phase 8 删除批次：Core 变为硬依赖、删除 Input/Protocol/Serial/ChipDetector 的 legacy 分支与死常量；测试 13/13 |
+| 2026-12-08 | target 状态最终闭环：用户修复固件（最新 KM main 的 `USBFS_Connect` + BUS_RESET + 2s 活动超时实现）；应用侧 RTS 去抖改动回退；空闲 40s 实测 12/12 `targetUsbConnected=true`、0 次 RTS 复位 |
 
 ---
 
