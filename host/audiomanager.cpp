@@ -10,6 +10,19 @@
 
 OPF_LOGGING_CATEGORY(log_core_host_audio, "opf.core.host.audio")
 
+// DeviceInfo::audioDeviceId names the product on Windows, but on Linux it is
+// the sysfs path of the sound node, which never does. There the device manager
+// has already matched the node to the unit, and the QAudioDevice that is
+// finally selected still has to be described as "Openterface".
+static bool isOpenterfaceAudioDeviceId(const QString& audioDeviceId)
+{
+#ifdef Q_OS_LINUX
+    return !audioDeviceId.isEmpty();
+#else
+    return audioDeviceId.contains("Openterface", Qt::CaseInsensitive);
+#endif
+}
+
 AudioManager::AudioManager()
     : QObject(nullptr), m_audioThread(nullptr) {
     qCDebug(log_core_host_audio) << "AudioManager singleton initialized...";
@@ -57,6 +70,13 @@ QAudioDevice AudioManager::findSystemAudioOuptutDevice(QString deviceName) {
 
 void AudioManager::initializeAudio() {
     qCDebug(log_core_host_audio) << "Initializing audio...";
+
+    // Capture may already be running, for example when the device switch
+    // started it first. A second thread would play the same audio twice.
+    if (m_audioThread) {
+        qCDebug(log_core_host_audio) << "Audio capture is already running";
+        return;
+    }
     
     QAudioDevice inputDevice;
     
@@ -70,9 +90,9 @@ void AudioManager::initializeAudio() {
     
     // Fall back to finding by device name (legacy behavior) - only for Openterface devices
     if (inputDevice.isNull()) {
-        inputDevice = findUvcCameraAudioDevice("OpenterfaceA");
+        inputDevice = findUvcCameraAudioDevice("Openterface");
         if (!inputDevice.isNull()) {
-            qCDebug(log_core_host_audio) << "Using audio device found by name: OpenterfaceA";
+            qCDebug(log_core_host_audio) << "Using audio device found by name: Openterface";
         }
     }
     
@@ -379,7 +399,7 @@ QAudioDevice AudioManager::findAudioDeviceByPortChain(const QString& portChain) 
     }
     
     // Verify this is an Openterface device
-    if (!deviceInfo.audioDeviceId.contains("Openterface", Qt::CaseInsensitive)) {
+    if (!isOpenterfaceAudioDeviceId(deviceInfo.audioDeviceId)) {
         qCDebug(log_core_host_audio) << "Device at port chain" << portChain << "is not an Openterface audio device";
         return QAudioDevice();
     }
@@ -482,8 +502,8 @@ bool AudioManager::matchLinuxAudioDevice(const QString& audioDeviceId, const QSt
                                 << "Device path:" << devicePath;
     
     // Extract card number from device path
-    // Path format: /sys/devices/.../sound/card3/controlC3
-    QRegularExpression cardRegex(R"(/sound/card(\d+)/control)");
+    // Path format: /sys/devices/.../sound/card3/controlC3 or .../sound/card3/pcmC3D0c
+    QRegularExpression cardRegex(R"(/sound/card(\d+)/)");
     QRegularExpressionMatch cardMatch = cardRegex.match(devicePath);
     
     if (!cardMatch.hasMatch()) {
@@ -679,10 +699,9 @@ void AudioManager::initializeAudioWithDevice(const QAudioDevice& inputDevice)
             QString altDeviceId = QString::fromUtf8(device.id());
             qCDebug(log_core_host_audio) << "Available device:" << device.description() << "ID:" << altDeviceId;
             
-            // Look for hw:3,0 or card3 references, or different naming for same hardware
-            if (altDeviceId.contains("hw:3") || altDeviceId.contains("card3") || 
-                (altDeviceId.contains("3") && (altDeviceId.contains("hw") || altDeviceId.contains("USB Audio"))) ||
-                (device.description().contains("MS2109") || device.description().contains("USB Audio"))) {
+            // Look for a different name of the same hardware: ALSA lists the
+            // card by the name of its chip, MS2109
+            if (altDeviceId.contains("MS2109") || device.description().contains("MS2109")) {
                 qCDebug(log_core_host_audio) << "Found potential alternative ALSA device:" << device.description();
                 alsaDevice = device;
                 foundAlsaDevice = true;
@@ -765,7 +784,7 @@ void AudioManager::connectToHotplugMonitor()
                 }
                 
                 // Verify this is an Openterface device by checking the audio device ID
-                if (!device.audioDeviceId.contains("Openterface", Qt::CaseInsensitive)) {
+                if (!isOpenterfaceAudioDeviceId(device.audioDeviceId)) {
                     qCDebug(log_core_host_audio) << "Device at port" << device.portChain << "is not an Openterface audio device, skipping audio deactivation";
                     return;
                 }
@@ -798,7 +817,7 @@ void AudioManager::connectToHotplugMonitor()
                 }
 
                 // Verify this is an Openterface device by checking the audio device ID
-                if (!device.audioDeviceId.contains("Openterface", Qt::CaseInsensitive)) {
+                if (!isOpenterfaceAudioDeviceId(device.audioDeviceId)) {
                     qCDebug(log_core_host_audio) << "Device at port" << device.portChain << "is not an Openterface audio device, skipping audio auto-start";
                     return;
                 }
