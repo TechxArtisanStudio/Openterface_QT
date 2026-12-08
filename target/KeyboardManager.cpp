@@ -36,9 +36,7 @@
 #include <array>
 #include <memory>
 #include <functional>
-#ifdef USE_OPENTERFACE_CORE
 #include "InputAdapter.h"
-#endif
 
 // Diagnostics for the keyboard path. This used to append to
 // /tmp/keyboard-debug.log unconditionally, opening and closing the file on
@@ -53,17 +51,15 @@ namespace {
 // rebuilt through the shared input builder; the serial layer appends checksum.
 void sendKeyboardBody(const QByteArray &legacyTemplate)
 {
-#ifdef USE_OPENTERFACE_CORE
-    if (legacyTemplate.size() >= 13) {
-        uint8_t keys[6];
-        memcpy(keys, legacyTemplate.constData() + 7, sizeof(keys));
-        const QByteArray body =
-            InputAdapter::buildKeyboardBody(static_cast<uint8_t>(legacyTemplate.at(5)), keys);
-        SerialPortManager::getInstance().sendCommandAsync(body, false);
+    if (legacyTemplate.size() < 13) {
+        SerialPortManager::getInstance().sendCommandAsync(legacyTemplate, false);
         return;
     }
-#endif
-    SerialPortManager::getInstance().sendCommandAsync(legacyTemplate, false);
+    uint8_t keys[6];
+    memcpy(keys, legacyTemplate.constData() + 7, sizeof(keys));
+    const QByteArray body =
+        InputAdapter::buildKeyboardBody(static_cast<uint8_t>(legacyTemplate.at(5)), keys);
+    SerialPortManager::getInstance().sendCommandAsync(body, false);
 }
 } // namespace
 

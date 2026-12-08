@@ -1,4 +1,5 @@
 #include "diagnosticsmanager.h"
+#include "target/InputAdapter.h"
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
@@ -1501,21 +1502,13 @@ bool DiagnosticsManager::sendStressMouseCommand()
         int randomX = QRandomGenerator::global()->bounded(0, targetWidth);
         int randomY = QRandomGenerator::global()->bounded(0, targetHeight);
         
-        // Create absolute mouse movement command using the correct format
-        QByteArray mouseCmd;
-        mouseCmd.append(MOUSE_ABS_ACTION_PREFIX); // Absolute mouse prefix from ch9329.h
-        mouseCmd.append(static_cast<char>(0x00)); // Button state (no buttons)
-        
-        // Encode X coordinate (little-endian 16-bit)
-        mouseCmd.append(static_cast<char>(randomX & 0xFF));        // X low byte
-        mouseCmd.append(static_cast<char>((randomX >> 8) & 0xFF)); // X high byte
-        
-        // Encode Y coordinate (little-endian 16-bit)
-        mouseCmd.append(static_cast<char>(randomY & 0xFF));        // Y low byte
-        mouseCmd.append(static_cast<char>((randomY >> 8) & 0xFF)); // Y high byte
-        
-        mouseCmd.append(static_cast<char>(0x00)); // Wheel (0)
-        
+        // Absolute mouse move (bodies come from the shared Core builder).
+        const QByteArray mouseCmd = InputAdapter::buildMouseAbsBody(
+            0x00,
+            static_cast<uint16_t>(randomX),
+            static_cast<uint16_t>(randomY),
+            0);
+
         // Use async command instead of sync
         return serialManager.sendAsyncCommand(mouseCmd, false);
         

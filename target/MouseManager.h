@@ -24,6 +24,7 @@
 #define MOUSEMANAGER_H
 
 
+#include "InputAdapter.h"
 #include "serial/SerialPortManager.h"
 #include "ui/statusevents.h"
 
@@ -95,17 +96,8 @@ public:
 
 private:
     void moveMouse(int x, int y) {
-        QByteArray data;
-
-        data.append(MOUSE_ABS_ACTION_PREFIX);
-        data.append(static_cast<char>(0));
-        data.append(static_cast<char>(x & 0xFF));
-        data.append(static_cast<char>((x >> 8) & 0xFF));
-        data.append(static_cast<char>(y & 0xFF));
-        data.append(static_cast<char>((y >> 8) & 0xFF));
-        data.append(static_cast<char>(0));
-
-        // send the data to serial
+        const QByteArray data = InputAdapter::buildMouseAbsBody(
+            0, static_cast<uint16_t>(x), static_cast<uint16_t>(y), 0);
         SerialPortManager::getInstance().sendCommandAsync(data, false);
     }
 

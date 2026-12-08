@@ -21,9 +21,7 @@
 */
 
 #include "SerialCommandCoordinator.h"
-#ifdef USE_OPENTERFACE_CORE
 #include "ProtocolAdapter.h"
-#endif
 #include "SerialStatistics.h"
 #include "SerialPortManager.h"
 #include <QTimer>
@@ -274,15 +272,7 @@ qint64 SerialCommandCoordinator::getStatsElapsedMs() const
 
 quint8 SerialCommandCoordinator::calculateChecksum(const QByteArray &data)
 {
-#ifdef USE_OPENTERFACE_CORE
     return static_cast<quint8>(ProtocolAdapter::checksum(data));
-#else
-    quint32 sum = 0;
-    for (auto byte : data) {
-        sum += static_cast<quint8>(byte);
-    }
-    return sum % 256;
-#endif
 }
 
 void SerialCommandCoordinator::setWriteDelegate(std::function<bool(const QByteArray&)> delegate)

@@ -34,10 +34,8 @@
 #include "../device/DeviceLifecycleManager.h"
 // Protocol constants
 #include "ch9329.h"
-#ifdef USE_OPENTERFACE_CORE
 #include "ProtocolAdapter.h"
 #include <openterface/native_entry.h>
-#endif
 #include <cstring>
 
 // Local scancode constants for lock keys (used to build HID report)
@@ -1487,11 +1485,7 @@ void SerialPortManager::onUsbStatusCheckTimeout() {
         return;  // Skip if shutting down, port not open, or not CH32V208
     }
 
-#ifdef USE_OPENTERFACE_CORE
     sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x03), true);
-#else
-    sendAsyncCommand(CMD_CHECK_USB_STATUS, true);
-#endif
     qCDebug(log_core_serial_cmd) << "Sent USB status check command asynchronously";
 }
 
@@ -3331,22 +3325,14 @@ void SerialPortManager::switchUsbToHostViaSerial() {
     if (m_chipStrategy && m_chipStrategy->chipName() == "CH9329") {
         qCInfo(log_core_serial_usbswitch) << "CH9329: Sending USB switch command + DTR toggle";
         // Send command to set switch state
-#ifdef USE_OPENTERFACE_CORE
         sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x00), true);
-#else
-        sendAsyncCommand(CMD_SWITCH_USB_TO_HOST, true);
-#endif
         // Wait for command to be processed
         QThread::msleep(200);
         // Toggle DTR to reset USB and apply new switch state
         restartSwitchableUSB();
     } else {
         // For CH32V208: Use serial command only
-#ifdef USE_OPENTERFACE_CORE
         sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x00), true);
-#else
-        sendAsyncCommand(CMD_SWITCH_USB_TO_HOST, true);
-#endif
         qCInfo(log_core_serial_usbswitch) << "USB switch to host command sent asynchronously";
     }
 
@@ -3377,22 +3363,14 @@ void SerialPortManager::switchUsbToTargetViaSerial() {
     if (m_chipStrategy && m_chipStrategy->chipName() == "CH9329") {
         qCInfo(log_core_serial_usbswitch) << "CH9329: Sending USB switch command + DTR toggle";
         // Send command to set switch state
-#ifdef USE_OPENTERFACE_CORE
         sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x01), true);
-#else
-        sendAsyncCommand(CMD_SWITCH_USB_TO_TARGET, true);
-#endif
         // Wait for command to be processed
         QThread::msleep(200);
         // Toggle DTR to reset USB and apply new switch state
         restartSwitchableUSB();
     } else {
         // For CH32V208: Use serial command only
-#ifdef USE_OPENTERFACE_CORE
         sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x01), true);
-#else
-        sendAsyncCommand(CMD_SWITCH_USB_TO_TARGET, true);
-#endif
         qCInfo(log_core_serial_usbswitch) << "USB switch to target command sent asynchronously";
     }
 

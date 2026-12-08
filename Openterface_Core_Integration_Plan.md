@@ -165,19 +165,24 @@ P0 闭环前：不进入 Phase 6/7、不做 Phase 5 Step 4 的双 checksum 清�
 
 ## 7. Phase 8 — 清理与文档
 
-### 状态：🚧 第一批完成（2026-12-07）
+### 状态：🚧 第一批 + 删除批次完成（2026-12-07），仅剩 Watchdog legacy 待 A/B 后删除
 
 **已完成（第一批，不删代码）**
 - 所有构建相关工作流 checkout 加 `submodules: recursive`（windows-portable / windows-arm64 / docker-ubuntu / docker-fedora / Arch），YAML 全部通过解析校验
 - `OPF_CORE_CHIP_IO` 默认开启（`=0` 可关闭）——已在真机验证 Core HID 读写 0 失败
 - Core Windows HID 后端修复：`GENERIC_READ + FILE_FLAG_OVERLAPPED`（与 legacy 一致）、HidD 失败重试与错误码日志、失败 3 次停用 Core 路径
 
-**剩余（需确认后执行，属破坏性）**
-1. CMake：缺失 submodule 从“静默回退 legacy”改为 `FATAL_ERROR`（前提：各打包路径已覆盖，见第一批）
-2. 删除 `#else` legacy 分支：KeyboardManager / MouseManager / scripts/KeyboardMouse / SerialProtocol / SerialCommandCoordinator / SerialPortManager（USB switch）
-3. 删除 `serial/ch9329.h` 中仅被上述回退使用的常量（MOUSE_*_PREFIX、CMD_SEND_KB_GENERAL_DATA、USB switch 命令等）
-4. Watchdog legacy 实现删除——前提：`OPF_CORE_WATCHDOG=1` 真机 A/B（拔插恢复、长稳）通过并默认开启
-5. 文档：README/架构说明补充 Core 层
+**删除批次（已完成，2026-12-07）**
+- CMake：submodule 缺失改为 `FATAL_ERROR`；`USE_OPENTERFACE_CORE` 不再可选（core 源文件无条件编译）
+- 删除 `#else` legacy 分支：KeyboardManager / MouseManager（含头文件内联 AutoMove）/ scripts/KeyboardMouse / SerialProtocol（parse 旧实现）/ SerialCommandCoordinator / SerialPortManager（USB switch）/ ChipDetector（重复的平台检测函数）
+- 删除 `serial/ch9329.h` 中死常量：`MOUSE_ABS/REL_ACTION_PREFIX`、`CMD_SWITCH_USB_TO_HOST/TARGET`、`CMD_CHECK_USB_STATUS`
+- `MouseManager.h` AutoMove 与诊断工具 `sendStressMouseCommand` 改走 `InputAdapter::buildMouseAbsBody`
+- 验证：全部目标编译通过；测试 13/13
+
+**剩余**
+1. 主程序链接验证（当时 exe 被运行中的实例占用）
+2. Watchdog legacy 实现删除——前提：`OPF_CORE_WATCHDOG=1` 真机 A/B（拔插恢复、长稳）通过并默认开启
+3. 可选的收尾：清理各文件残留的 `#ifdef USE_OPENTERFACE_CORE` 包装（宏现在恒定义）、README/架构文档
 
 
 - 删除被完全覆盖的实现：`serial/ch9329.h` 中被 Core 覆盖的常量、`ProtocolAdapter` 接管后的重复逻辑、`IHIDTransport` 及两个平台实现（HID 由 Core platform backend 承载）
@@ -232,6 +237,7 @@ ctest --test-dir build
 | 2026-12-07 | 构建脚本：`build-debug.bat` 默认 4 线程（`BUILD_JOBS` 可覆盖）并固定部署 `platforms/qoffscreen.dll` |
 | 2026-12-07 | Phase 7：CoreWatchdogBridge + ConnectionWatchdog 开关接入（`OPF_CORE_WATCHDOG=1`），`tst_core_watchdog` 8 用例；全量 13/13 绿 |
 | 2026-12-07 | Phase 8 第一批：全构建工作流 submodules、`OPF_CORE_CHIP_IO` 默认开启、Core Windows HID 后端对齐 legacy（真机 0 失败） |
+| 2026-12-07 | Phase 8 删除批次：Core 变为硬依赖、删除 Input/Protocol/Serial/ChipDetector 的 legacy 分支与死常量；测试 13/13 |
 
 ---
 

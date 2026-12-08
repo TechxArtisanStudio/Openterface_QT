@@ -32,7 +32,6 @@
 #include "KeyboardMouse.h"
 #include <queue>
 #include <QDebug>
-#ifdef USE_OPENTERFACE_CORE
 #include "target/InputAdapter.h"
 #include "KeyboardMousePackets.h"
 
@@ -48,7 +47,6 @@ QByteArray keyboardBodyFromReportBytes(const QByteArray &eight)
     return InputAdapter::buildKeyboardBody(static_cast<uint8_t>(eight.at(0)), keys);
 }
 } // namespace
-#endif
 
 KeyboardMouse::KeyboardMouse(QObject *parent) : QObject(parent)
 {
@@ -104,12 +102,7 @@ void KeyboardMouse::keyboardSend(){
     QByteArray release = CMD_SEND_KB_GENERAL_DATA;
 
     QByteArray tmpKeyData = keyData.front().KeytoQByteArray();
-#ifdef USE_OPENTERFACE_CORE
     data = keyboardBodyFromReportBytes(tmpKeyData);
-#else
-    data = CMD_SEND_KB_GENERAL_DATA;
-    data.replace(data.size() - 8, 8, tmpKeyData);
-#endif
     
     locker.unlock();  // Unlock before serial operations
     
@@ -140,9 +133,8 @@ void KeyboardMouse::mouseSend(){
     
     QString modeStr = (keyData.front().mouseMode == 0x02) ? "Absolute" : "Relative";
     
-#ifdef USE_OPENTERFACE_CORE
     // Bodies come from the shared builder; checksum is added once by the
-    // coordinator. Legacy code appended it here too (double checksum bug).
+    // coordinator.
     const keyPacket &pkt = keyData.front();
     if (pkt.mouseMode == 0x02) {
         data = km_packets::mouseAbsBody(pkt.mouseButton, pkt.mouseCoord.abs.x,
@@ -155,24 +147,6 @@ void KeyboardMouse::mouseSend(){
         release = km_packets::mouseRelBody(0x00, pkt.mouseCoord.rel.x,
                                            pkt.mouseCoord.rel.y, pkt.mouseRollWheel);
     }
-#else
-    if (keyData.front().mouseMode == 0x02) {
-        data.append(MOUSE_ABS_ACTION_PREFIX);
-        release.append(MOUSE_ABS_ACTION_PREFIX);
-    }else{
-        data.append(MOUSE_REL_ACTION_PREFIX);
-        release.append(MOUSE_REL_ACTION_PREFIX);
-    } 
-
-    QByteArray tmpMouseData = keyData.front().MousetoQByteArray();
-    QByteArray releaseMouseData = tmpMouseData;
-    releaseMouseData[0] = 0x00;
-    
-    data.append(tmpMouseData);
-    release.append(releaseMouseData);
-    data.append(static_cast<char>(calculateChecksum(data)));
-    release.append(static_cast<char>(calculateChecksum(release)));
-#endif
     
     locker.unlock();  // Unlock before serial operations
     
@@ -198,15 +172,9 @@ void KeyboardMouse::keyboardMouseSend(){
 
     // Prepare keyboard data
     QByteArray tmpKeyData = keyData.front().KeytoQByteArray();
-#ifdef USE_OPENTERFACE_CORE
     keyboardData = keyboardBodyFromReportBytes(tmpKeyData);
-#else
-    keyboardData = CMD_SEND_KB_GENERAL_DATA;
-    keyboardData.replace(keyboardData.size() - 8, 8, tmpKeyData);
-#endif
 
     // Prepare mouse data
-#ifdef USE_OPENTERFACE_CORE
     {
         const keyPacket &pkt = keyData.front();
         if (pkt.mouseMode == 0x02) {
@@ -221,24 +189,6 @@ void KeyboardMouse::keyboardMouseSend(){
                                                     pkt.mouseCoord.rel.y, pkt.mouseRollWheel);
         }
     }
-#else
-    if (keyData.front().mouseMode == 0x02) {
-        mouseData.append(MOUSE_ABS_ACTION_PREFIX);
-        mouseRelease.append(MOUSE_ABS_ACTION_PREFIX);
-    } else {
-        mouseData.append(MOUSE_REL_ACTION_PREFIX);
-        mouseRelease.append(MOUSE_REL_ACTION_PREFIX);
-    }
-
-    QByteArray tmpMouseData = keyData.front().MousetoQByteArray();
-    QByteArray releaseMouseData = tmpMouseData;
-    releaseMouseData[0] = 0x00;
-
-    mouseData.append(tmpMouseData);
-    mouseRelease.append(releaseMouseData);
-    mouseData.append(static_cast<char>(calculateChecksum(mouseData)));
-    mouseRelease.append(static_cast<char>(calculateChecksum(mouseRelease)));
-#endif
     
     locker.unlock();  // Unlock before serial operations
 

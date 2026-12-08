@@ -22,9 +22,7 @@
 
 #include "SerialProtocol.h"
 #include "../SerialPortManager.h"
-#ifdef USE_OPENTERFACE_CORE
 #include "../ProtocolAdapter.h"
-#endif
 #include <QDebug>
 #include <QLoggingCategory>
 
@@ -43,44 +41,17 @@ SerialProtocol::SerialProtocol(QObject *parent)
 
 QByteArray SerialProtocol::buildPacket(const QByteArray& commandData)
 {
-#ifdef USE_OPENTERFACE_CORE
     return ProtocolAdapter::buildPacket(commandData);
-#else
-    QByteArray packet = commandData;
-    packet.append(static_cast<char>(calculateChecksum(commandData)));
-    return packet;
-#endif
 }
 
 uint8_t SerialProtocol::calculateChecksum(const QByteArray& data)
 {
-#ifdef USE_OPENTERFACE_CORE
     return ProtocolAdapter::checksum(data);
-#else
-    uint32_t sum = 0;
-    for (char byte : data) {
-        sum += static_cast<unsigned char>(byte);
-    }
-    return static_cast<uint8_t>(sum % 256);
-#endif
 }
 
 bool SerialProtocol::verifyChecksum(const QByteArray& packet)
 {
-#ifdef USE_OPENTERFACE_CORE
     return ProtocolAdapter::verifyChecksum(packet);
-#else
-    if (packet.size() < MIN_PACKET_SIZE) {
-        return false;
-    }
-    
-    // Calculate checksum of all bytes except the last one
-    QByteArray dataWithoutChecksum = packet.left(packet.size() - 1);
-    uint8_t calculatedChecksum = calculateChecksum(dataWithoutChecksum);
-    uint8_t receivedChecksum = static_cast<uint8_t>(packet.at(packet.size() - 1));
-    
-    return calculatedChecksum == receivedChecksum;
-#endif
 }
 
 // ========== Packet Parsing ==========
@@ -107,7 +78,6 @@ int SerialProtocol::extractPacketSize(const QByteArray& data)
 
 ParsedPacket SerialProtocol::parsePacket(const QByteArray& data)
 {
-#ifdef USE_OPENTERFACE_CORE
     ParsedPacket result = ProtocolAdapter::parsePacket(data);
     if (!result.valid) {
         qCWarning(log_core_serial) << result.errorMessage;
@@ -125,86 +95,6 @@ ParsedPacket SerialProtocol::parsePacket(const QByteArray& data)
         }
     }
     return result;
-#else
-    ParsedPacket result;
-    result.rawPacket = data;
-    
-    // Validate minimum size
-    if (data.size() < MIN_PACKET_SIZE) {
-        result.errorMessage = QString("Packet too small: %1 bytes (minimum %2)")
-                              .arg(data.size()).arg(MIN_PACKET_SIZE);
-        qCWarning(log_core_serial) << result.errorMessage;
-        return result;
-    }
-    
-    // Validate header
-    if (!validateHeader(data)) {
-        result.errorMessage = QString("Invalid header: expected 0x57AB, got 0x%1%2")
-                              .arg(static_cast<uint8_t>(data[0]), 2, 16, QChar('0'))
-                              .arg(static_cast<uint8_t>(data[1]), 2, 16, QChar('0'));
-        qCWarning(log_core_serial) << result.errorMessage;
-        return result;
-    }
-    
-    // Extract packet fields
-    result.commandCode = static_cast<uint8_t>(data[3]);
-    result.responseCode = result.commandCode | RESPONSE_BIT;
-    result.payloadLength = static_cast<uint8_t>(data[4]);
-    
-    // Calculate expected packet size
-    int expectedSize = MIN_PACKET_SIZE + result.payloadLength;
-    if (data.size() < expectedSize) {
-        result.errorMessage = QString("Packet incomplete: expected %1 bytes, got %2")
-                              .arg(expectedSize).arg(data.size());
-        qCWarning(log_core_serial) << result.errorMessage;
-        return result;
-    }
-    
-    // Extract payload (bytes between length and checksum)
-    if (result.payloadLength > 0) {
-        result.payload = data.mid(5, result.payloadLength);
-        if (result.payload.size() > 0) {
-            result.status = static_cast<uint8_t>(result.payload[0]);
-        }
-    }
-    
-    // Verify checksum
-    QByteArray packetToVerify = data.left(expectedSize);
-    if (!verifyChecksum(packetToVerify)) {
-        result.errorMessage = "Checksum verification failed";
-        qCWarning(log_core_serial) << result.errorMessage << "Data:" << data.toHex(' ');
-        // Still mark as valid for now, as some responses may have checksum issues
-    }
-    
-    result.valid = true;
-    result.rawPacket = packetToVerify;
-    
-    // qCDebug(log_core_serial) << "Parsed packet: cmd=0x" << QString::number(result.commandCode, 16)
-    //                              << "len=" << result.payloadLength
-    //                              << "status=0x" << QString::number(result.status, 16);
-    
-    // Also explicitly log protocol parsing to file during diagnostics
-    if (SerialPortManager* manager = &SerialPortManager::getInstance()) {
-        if (manager->getSerialLogFilePath().contains("serial_log_diagnostics")) {
-            manager->log(QString("PROTOCOL PARSE: cmd=0x%1, len=%2, status=0x%3")
-                        .arg(result.commandCode, 2, 16, QChar('0'))
-                        .arg(result.payloadLength)
-                        .arg(result.status, 2, 16, QChar('0')));
-        }
-    }
-    
-    // Also explicitly log protocol parsing to file during diagnostics
-    if (SerialPortManager* manager = &SerialPortManager::getInstance()) {
-        if (manager->getSerialLogFilePath().contains("serial_log_diagnostics")) {
-            manager->log(QString("PROTOCOL PARSE: cmd=0x%1, len=%2, status=0x%3")
-                        .arg(result.commandCode, 2, 16, QChar('0'))
-                        .arg(result.payloadLength)
-                        .arg(result.status, 2, 16, QChar('0')));
-        }
-    }
-    
-    return result;
-#endif
 }
 
 // ========== Response Processing ==========

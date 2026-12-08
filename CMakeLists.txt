@@ -124,26 +124,25 @@ endif()
 # ── Openterface_Core integration (optional) ────────────────────────────────
 # Declared before SourceFiles.cmake so the source list can depend on the option,
 # and before tests/unit (which conditionally links the library target).
-option(USE_OPENTERFACE_CORE "Use Openterface_Core library for hardware abstraction" ON)
-# Packaging builds (e.g. Arch PKGBUILD) use a source tarball without git
-# submodules; fall back to the legacy implementation in that case.
-if(USE_OPENTERFACE_CORE AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Openterface_Core/CMakeLists.txt")
-    message(WARNING "Openterface_Core submodule not found - building without Core (legacy paths)")
-    set(USE_OPENTERFACE_CORE OFF)
+# Openterface_Core is a required dependency (vendored as a git submodule).
+# All build workflows and packaging tarballs check it out.
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Openterface_Core/CMakeLists.txt")
+    message(FATAL_ERROR
+        "Openterface_Core submodule missing at third_party/Openterface_Core.
+"
+        "Run: git submodule update --init --recursive")
 endif()
-if(USE_OPENTERFACE_CORE)
-    message(STATUS "Enabling Openterface_Core integration")
+message(STATUS "Enabling Openterface_Core integration")
 
-    # Disable CLI and tests from Core to avoid conflicts with Qt build
-    set(BUILD_CLI OFF CACHE BOOL "" FORCE)
-    set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+# Disable CLI and tests from Core to avoid conflicts with Qt build
+set(BUILD_CLI OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 
-    # EXCLUDE_FROM_ALL prevents building unless linked
-    add_subdirectory(third_party/Openterface_Core EXCLUDE_FROM_ALL)
+# EXCLUDE_FROM_ALL prevents building unless linked
+add_subdirectory(third_party/Openterface_Core EXCLUDE_FROM_ALL)
 
-    # Available to compile commands; targets inherit include dirs via linking.
-    add_compile_definitions(USE_OPENTERFACE_CORE)
-endif()
+# Available to compile commands; targets inherit include dirs via linking.
+add_compile_definitions(USE_OPENTERFACE_CORE)
 
 # Include source files from modular file
 include(cmake/SourceFiles.cmake)
@@ -154,10 +153,8 @@ if(OPENTERFACE_BUILD_UNIT_TESTS)
 endif()
 qt_add_executable(openterfaceQT WIN32 ${SOURCE_FILES})
 
-if(USE_OPENTERFACE_CORE)
-    target_link_libraries(openterfaceQT PRIVATE openterface_core)
-    message(STATUS "Openterface_Core linked successfully")
-endif()
+target_link_libraries(openterfaceQT PRIVATE openterface_core)
+message(STATUS "Openterface_Core linked successfully")
 
 # Explicitly add Windows resource file with forward slash path
 if(WIN32)
