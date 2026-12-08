@@ -1,0 +1,22 @@
+mcp:
+  host: "127.0.0.1"
+  port: 8080
+  sse_path: "/sse"
+  messages_path: "/messages"
+  connect_timeout: 10
+  call_timeout: 60
+
+target:
+  host: "192.168.1.10"
+  port: 22
+  user: "user"
+  password: "user123"
+  test_dir: "/tmp/mcp_tests"
+  ssh_timeout: 30
+
+test:
+  default_delay_ms: 500
+  long_text_delay_ms: 2000
+  command_wait_timeout_ms: 30000
+  retry_attempts: 3
+  retry_backoff_ms: 1000
