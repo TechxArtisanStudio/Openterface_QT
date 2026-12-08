@@ -130,5 +130,5 @@ After fixing the soak test to kill existing instances before starting new ones, 
 ## Files Modified
 
 - `tests/gui_soak_test.sh` - Added instance cleanup, improved monitoring
-- `tests/SOAK_TEST_IMPROVEMENTS.md` - Documentation of improvements
-- `tests/MEMORY_LEAK_INVESTIGATION.md` - This report
+- `docs/SOAK_TEST_IMPROVEMENTS.md` - Documentation of improvements
+- `docs/MEMORY_LEAK_INVESTIGATION.md` - This report
