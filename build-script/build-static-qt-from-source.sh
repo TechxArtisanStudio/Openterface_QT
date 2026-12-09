@@ -372,6 +372,38 @@ patch_qt_openssl_asn1_opaque() {
 }
 patch_qt_openssl_asn1_opaque
 
+# ---------------------------------------------------------------------------
+# Second OpenSSL 3.5 break: a batch of X509 getters (X509_get_ext,
+# X509_get_subject_name, X509_EXTENSION_get_data, X509_NAME_get_entry,
+# X509_NAME_ENTRY_get_object, ...) now return const pointers. qtbase's symbol
+# wrappers are declared with the pre-3.5, non-const return types, so with
+# -openssl-linked every wrapper becomes
+#   error: cannot initialize return object of type 'X509_NAME *'
+#          with an rvalue of type 'const X509_NAME *'
+# Upstream still has this in 6.9/dev. Cast the forwarded result back to the
+# wrapper's declared type: the pointee is never modified through these
+# wrappers, and the cast is a no-op at runtime.
+# ---------------------------------------------------------------------------
+patch_qt_openssl_const_returns() {
+  local h="${BUILD_DIR}/qtbase/src/plugins/tls/openssl/qsslsocket_openssl_symbols_p.h"
+  [ -f "$h" ] || return 0
+  if grep -q '(ret)func(' "$h"; then
+    echo "qtbase OpenSSL symbol wrappers already tolerate const-returning getters."
+    return 0
+  fi
+  echo "Patching qtbase OpenSSL symbol wrappers for const-returning getters (OpenSSL 3.5+)..."
+  # Only the -openssl-linked definitions call the real symbol directly
+  # ("{ funcret func(a, b); }"); the dynamic-loading ones go through
+  # _q_##func and are left untouched.
+  sed -i 's/{ funcret func(/{ funcret (ret)func(/g' "$h"
+  if grep -q '{ funcret func(' "$h"; then
+    echo "WARNING: some symbol wrappers still lack the const cast in $h" >&2
+  else
+    echo "qtbase OpenSSL symbol wrappers patched."
+  fi
+}
+patch_qt_openssl_const_returns
+
 # Build qtbase first
 echo "Building qtbase..."
 # Ensure qtbase has a CMakeLists.txt; try to auto-fix before failing
