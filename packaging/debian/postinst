@@ -40,20 +40,20 @@ if [ "$1" = "configure" ]; then
     cat > /etc/udev/rules.d/51-openterface.rules <<'EOF'
 # Openterface Mini-KVM USB device access rules
 # --- Video capture chip (MS2109)
-SUBSYSTEM=="usb", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess"
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess", RUN{builtin}+="uaccess"
 # --- Serial bridge / CH9329 keyboard-mouse (1a86:7523)
 # /dev/ttyUSB* is in subsystem "tty" (a "ttyUSB" subsystem match never fires).
 # The raw /dev/bus/usb node is required by the unprivileged USBDEVFS_RESET
 # recovery path used when the CH9329 bridge stops answering.
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", TAG+="uaccess"
-SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", TAG+="uaccess", RUN{builtin}+="uaccess"
 # --- CH32V208 companion device (CDC ACM -> /dev/ttyACM*)
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", TAG+="uaccess"
-SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", TAG+="uaccess", RUN{builtin}+="uaccess"
 # --- WCH ISP bootloader (firmware flashing)
-SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55e0", TAG+="uaccess"
-SUBSYSTEM=="usb", ATTRS{idVendor}=="4348", ATTRS{idProduct}=="55e0", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55e0", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="4348", ATTRS{idProduct}=="55e0", TAG+="uaccess", RUN{builtin}+="uaccess"
 EOF
 
     # brltty (Ubuntu 22.04 / Mint 21) claims 1a86:7523 as a braille display and
