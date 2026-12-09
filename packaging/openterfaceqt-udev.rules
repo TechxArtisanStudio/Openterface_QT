@@ -38,3 +38,15 @@ SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", TAG+="uacce
 # 4348:55e0 is the CH341 in USB-ISP mode, 1a86:55e0 the native WCH bootloader.
 SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55e0", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="4348", ATTRS{idProduct}=="55e0", TAG+="uaccess"
+
+# --- brltty autostart guard (1a86:7523) --------------------------------------
+# Ubuntu 22.04 and Linux Mint 21 ship brltty, and its /usr/lib/udev/rules.d/
+# 85-brltty.rules matches 1a86:7523 as a "bm" braille display. brltty then sets
+# the USB configuration and detaches ch341, so /dev/ttyUSB0 appears for a moment
+# at boot and is gone before the app can open it ("interface 0 claimed by ch341
+# while 'brltty' sets config #1" in dmesg).
+# brltty only starts because 85-brltty.rules requests brltty-udev.service through
+# SYSTEMD_WANTS. Clearing that property in a later rule stops the unit from being
+# started for this one device, while braille support for real braille displays is
+# left untouched. The filename has to sort after 85-brltty.rules for this to work.
+ACTION=="add", SUBSYSTEM=="usb", ENV{PRODUCT}=="1a86/7523/*", ENV{SYSTEMD_WANTS}=""

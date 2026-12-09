@@ -920,6 +920,31 @@ if [ -f /usr/lib/udev/rules.d/99-openterfaceqt.rules ] && command -v udevadm >/d
     fi
 fi
 
+# Upgrading while the Mini-KVM is plugged in: brltty may still be holding the
+# CH340 from the previous boot, in which case no tty node exists right now.
+# Stop its unit and hand the USB interface back to ch341 so the port appears
+# without asking the user to replug anything.
+if lsusb -d 1a86:7523 >/dev/null 2>&1 && ! ls /dev/ttyUSB* >/dev/null 2>&1; then
+    systemctl stop brltty-udev.service >/dev/null 2>&1 || true
+    for dev in /sys/bus/usb/devices/*; do
+        name=$(basename "$dev")
+        case "$name" in
+            *:*) continue ;;
+        esac
+        [ "$(cat "$dev/idVendor" 2>/dev/null)" = "1a86" ] || continue
+        [ "$(cat "$dev/idProduct" 2>/dev/null)" = "7523" ] || continue
+        for iface in "/sys/bus/usb/devices/$name":*.*; do
+            if [ -e "$iface" ]; then
+                ifname=$(basename "$iface")
+                if [ ! -e "/sys/bus/usb/drivers/ch341/$ifname" ]; then
+                    echo "$ifname" > /sys/bus/usb/drivers/ch341/bind 2>/dev/null || true
+                fi
+            fi
+        done
+    done
+    echo "✅ Serial driver re-attached (brltty was holding the CH340)"
+fi
+
 echo "✅ OpenterfaceQT post-installation setup complete"
 
 %postun
