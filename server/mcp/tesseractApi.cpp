@@ -22,6 +22,7 @@
 
 #include "tesseractApi.h"
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
@@ -104,7 +105,25 @@ struct Backend {
 #endif
         };
 
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+        // The Windows installer keeps libtesseract5X.dll inside its own folder
+        // and does not add it to PATH, so the bare names above almost never
+        // resolve. Look next to the executable and in the default install
+        // locations, newest name first.
+        QStringList winDirs = {QCoreApplication::applicationDirPath()};
+        for (const char *var : {"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"}) {
+            const QByteArray value = qgetenv(var);
+            if (!value.isEmpty())
+                winDirs << QString::fromLocal8Bit(value) + QStringLiteral("/Tesseract-OCR");
+        }
+        for (const QString &dir : winDirs) {
+            const QStringList found = QDir(dir).entryList(
+                {QStringLiteral("libtesseract*.dll"), QStringLiteral("tesseract*.dll")},
+                QDir::Files, QDir::Name | QDir::Reversed);
+            for (const QString &name : found)
+                candidates << QDir(dir).absoluteFilePath(name);
+        }
+#else
         // Distributions disagree on the suffix: Fedora 43 ships
         // libtesseract.so.5.5, Debian/Ubuntu libtesseract.so.5. Scan the usual
         // library directories so a version we did not predict still loads.
@@ -190,11 +209,28 @@ QString TessBaseAPI::tessdataPath()
         const QString prefix = QString::fromLocal8Bit(env);
         candidates << prefix << prefix + QStringLiteral("/tessdata");
     }
+#ifdef Q_OS_WIN
+    // Windows: the installer keeps the language files in its own tessdata
+    // folder, which is neither on PATH nor next to our executable. Try our own
+    // folder first (a portable bundle can ship tessdata), then the folder that
+    // belongs to the DLL we actually loaded, then the default install paths.
+    candidates << QCoreApplication::applicationDirPath() + QStringLiteral("/tessdata");
+    const QString loadedLib = libraryName();
+    if (!loadedLib.isEmpty())
+        candidates << QFileInfo(loadedLib).absolutePath() + QStringLiteral("/tessdata");
+    for (const char *var : {"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"}) {
+        const QByteArray value = qgetenv(var);
+        if (!value.isEmpty())
+            candidates << QString::fromLocal8Bit(value)
+                              + QStringLiteral("/Tesseract-OCR/tessdata");
+    }
+#else
     candidates << QStringLiteral("/usr/share/tesseract-ocr/5/tessdata")
                << QStringLiteral("/usr/share/tesseract-ocr/4.00/tessdata")
                << QStringLiteral("/usr/share/tesseract/tessdata")
                << QStringLiteral("/usr/share/tessdata")
                << QStringLiteral("/usr/local/share/tessdata");
+#endif
 
     for (const QString &candidate : candidates) {
         if (hasLanguage(candidate, QStringLiteral("eng")))
