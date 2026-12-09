@@ -239,6 +239,7 @@ mkdir -p "${RPMTOP}/SOURCES/qt6/plugins/imageformats"
 mkdir -p "${RPMTOP}/SOURCES/qt6/plugins/iconengines"
 mkdir -p "${RPMTOP}/SOURCES/qt6/plugins/platforms"
 mkdir -p "${RPMTOP}/SOURCES/qt6/plugins/platforminputcontexts"
+mkdir -p "${RPMTOP}/SOURCES/qt6/plugins/tls"
 
 
 # Common search directories for Qt6 libraries
@@ -246,6 +247,9 @@ QT_LIB_SEARCH_DIRS="/opt/Qt6/lib|/usr/lib/${MULTIARCH}|/usr/lib"
 
 # Common search directories for Qt6 plugins
 QT_PLUGIN_SEARCH_DIRS="/opt/Qt6/plugins|/opt/Qt6/plugins/imageformats|/opt/Qt6/plugins/iconengines|/opt/Qt6/plugins"
+
+# Search directories for Qt6 TLS backend plugins (Qt 6.5+ keeps them in plugins/tls)
+QT_TLS_PLUGIN_SEARCH_DIRS="/opt/Qt6/plugins/tls|/usr/lib/${MULTIARCH}/qt6/plugins/tls|/usr/lib/qt6/plugins/tls"
 
 # Common search directories for FFmpeg libraries
 FFMPEG_LIB_SEARCH_DIRS="/opt/ffmpeg/lib|/usr/lib/${MULTIARCH}|/usr/lib"
@@ -300,6 +304,13 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     "QTPLUGIN_SVG|Qt6 SVG image format plugin|libqsvg.so|WARNING|qt6/plugins/imageformats|${QT_PLUGIN_SEARCH_DIRS}"
     "QTPLUGIN_JPEG|Qt6 JPEG image format plugin|libqjpeg.so|ERROR|qt6/plugins/imageformats|${QT_PLUGIN_SEARCH_DIRS}"
     "QTPLUGIN_SVGICON|Qt6 SVG icon engine plugin|libqsvgicon.so|WARNING|qt6/plugins/iconengines|${QT_PLUGIN_SEARCH_DIRS}"
+
+    # Qt6 TLS backends -> ${RPMTOP}/SOURCES/qt6/plugins/tls
+    # Qt 6.5+ ships the TLS backends as plugins. Without one of them every
+    # https:// request fails with "TLS initialization failed", which breaks the
+    # update check and the AI chat backend calls.
+    "QTPLUGIN_TLS_OPENSSL|Qt6 OpenSSL TLS backend|libqopensslbackend.so|ERROR|qt6/plugins/tls|${QT_TLS_PLUGIN_SEARCH_DIRS}"
+    "QTPLUGIN_TLS_CERTONLY|Qt6 certificate-only TLS backend|libqcertonlybackend.so|WARNING|qt6/plugins/tls|${QT_TLS_PLUGIN_SEARCH_DIRS}"
     
     # Qt6 platform plugins -> ${RPMTOP}/SOURCES/qt6/plugins/platforms
     "QTPLUGIN_QXC|Qt6 XCB platform|libqxcb.so|ERROR|qt6/plugins/platforms|${QT_PLUGIN_SEARCH_DIRS}/platforms"
