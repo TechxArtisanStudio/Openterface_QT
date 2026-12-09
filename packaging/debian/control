@@ -5,10 +5,11 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: TechxArtisan <info@techxartisan.com>
 Depends: libegl1, libgles2-mesa | libgles2, libpulse0,
- libv4l-0, libxkbcommon0, libwayland-client0 | libwayland-client,
+ libv4l-0 | libv4l-0t64, libxkbcommon0, libwayland-client0 | libwayland-client,
  libxcb1, libx11-6,
  libgl1-mesa-glx | libgl1, libglx0, libglvnd0, zlib1g
 Suggests: libva2, libva-drm2, libva-x11-2, libvdpau1
+Recommends: libtesseract5 | libtesseract4, tesseract-ocr-eng
 Description: OpenterfaceQT KVM Linux Edition
  A Qt6‑based KVM frontend for video capture and playback.
  Qt6, FFmpeg, GStreamer, libpcre2-16, libturbojpeg and XCB utility

@@ -41,6 +41,25 @@ bool LinuxHIDTransport::open()
 {
     if (m_hidFd >= 0) return true;   // already open
 
+    int lastErrno = 0;
+    auto tryOpen = [this, &lastErrno](const QString& path) -> bool {
+        if (path.isEmpty()) {
+            return false;
+        }
+        fprintf(stderr, "[DEBUG-HID] Opening device: %s\n", path.toUtf8().constData());
+        m_hidFd = ::open(path.toStdString().c_str(), O_RDWR);
+        if (m_hidFd < 0) {
+            lastErrno = errno;
+            fprintf(stderr, "[DEBUG-HID] open failed: %s, error: %s\n",
+                    path.toUtf8().constData(), strerror(lastErrno));
+            qCDebug(log_linux_transport) << "open: failed to open" << path
+                                         << "error:" << strerror(lastErrno);
+            return false;
+        }
+        fprintf(stderr, "[DEBUG-HID] Device opened successfully, fd=%d\n", m_hidFd);
+        return true;
+    };
+
     QString devicePath = getHIDDevicePath();
     if (devicePath.isEmpty()) {
         fprintf(stderr, "[DEBUG-HID] open: no HID device path found\n");
@@ -48,17 +67,22 @@ bool LinuxHIDTransport::open()
         return false;
     }
 
-    fprintf(stderr, "[DEBUG-HID] Opening device: %s\n", devicePath.toUtf8().constData());
-    m_hidFd = ::open(devicePath.toStdString().c_str(), O_RDWR);
-    if (m_hidFd < 0) {
-        fprintf(stderr, "[DEBUG-HID] open failed: %s, error: %s\n",
-                devicePath.toUtf8().constData(), strerror(errno));
-        qCDebug(log_linux_transport) << "open: failed to open" << devicePath
-                                     << "error:" << strerror(errno);
-        return false;
+    if (tryOpen(devicePath)) {
+        return true;
     }
-    fprintf(stderr, "[DEBUG-HID] Device opened successfully, fd=%d\n", m_hidFd);
-    return true;
+
+    // /dev/hidraw* is renumbered on every re-enumeration (USB port reset, replug,
+    // udev retrigger). The cached name then points at a node that no longer exists;
+    // re-resolve once by port chain instead of failing every read from here on.
+    if (m_owner && (lastErrno == ENOENT || lastErrno == ENODEV || lastErrno == ENXIO)) {
+        qCInfo(log_linux_transport) << "HID node" << devicePath << "is gone - re-resolving by port chain";
+        m_owner->refreshHIDDevicePath();
+        const QString retryPath = getHIDDevicePath();
+        if (!retryPath.isEmpty() && retryPath != devicePath && tryOpen(retryPath)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void LinuxHIDTransport::close()
@@ -76,7 +100,14 @@ bool LinuxHIDTransport::sendFeatureReport(uint8_t* buf, size_t len)
     std::vector<uint8_t> buffer(buf, buf + len);
     int res = ioctl(m_hidFd, HIDIOCSFEATURE(buffer.size()), buffer.data());
     if (res < 0) {
-        qCDebug(log_linux_transport) << "sendFeatureReport failed:" << strerror(errno);
+        const int err = errno;
+        if (err == ENODEV || err == ENXIO || err == EIO) {
+            // The device was re-enumerated under a new /dev/hidrawN: drop the fd so the
+            // next open() re-resolves the path (otherwise every poll fails forever).
+            close();
+            if (m_owner) m_owner->refreshHIDDevicePath();
+        }
+        qCDebug(log_linux_transport) << "sendFeatureReport failed:" << strerror(err);
         return false;
     }
     return true;
@@ -94,7 +125,12 @@ bool LinuxHIDTransport::getFeatureReport(uint8_t* buf, size_t len)
     }
     int res = ioctl(m_hidFd, HIDIOCGFEATURE(buffer.size()), buffer.data());
     if (res < 0) {
-        qCDebug(log_linux_transport) << "getFeatureReport failed:" << strerror(errno);
+        const int err = errno;
+        if (err == ENODEV || err == ENXIO || err == EIO) {
+            close();
+            if (m_owner) m_owner->refreshHIDDevicePath();
+        }
+        qCDebug(log_linux_transport) << "getFeatureReport failed:" << strerror(err);
         return false;
     }
     std::copy(buffer.begin(), buffer.end(), buf);

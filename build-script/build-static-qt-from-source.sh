@@ -341,6 +341,69 @@ for m in "${MODULES[@]}"; do
   download_and_extract "$m"
 done
 
+# ---------------------------------------------------------------------------
+# Qt 6.6.3 predates OpenSSL 3.5, which made asn1_string_st (ASN1_STRING /
+# ASN1_INTEGER / ASN1_OCTET_STRING) opaque. qtbase's OpenSSL TLS backend still
+# reads ->data / ->length directly, so compiling against a newer OpenSSL aborts
+# with "member access into incomplete type". Rewrite those accesses to the
+# public accessors; both spellings are available on older OpenSSL as well.
+# ---------------------------------------------------------------------------
+patch_qt_openssl_asn1_opaque() {
+  local f="${BUILD_DIR}/qtbase/src/plugins/tls/openssl/qx509_openssl.cpp"
+  [ -f "$f" ] || return 0
+  if ! grep -q -- '->keyid->data' "$f" && ! grep -q -- 'serialNumber->length' "$f"; then
+    echo "qtbase already uses the OpenSSL accessors; nothing to patch."
+    return 0
+  fi
+  echo "Patching qtbase TLS backend for OpenSSL 3.5 opaque ASN.1 structs..."
+  sed -i \
+    -e 's/reinterpret_cast<quint32 \*>(genName->d\.iPAddress->data)/reinterpret_cast<const quint32 *>(ASN1_STRING_get0_data(genName->d.iPAddress))/g' \
+    -e 's/reinterpret_cast<quint8 \*>(genName->d\.iPAddress->data)/reinterpret_cast<const quint8 *>(ASN1_STRING_get0_data(genName->d.iPAddress))/g' \
+    -e 's/auth_key->keyid->data/ASN1_STRING_get0_data(auth_key->keyid)/g' \
+    -e 's/auth_key->keyid->length/ASN1_STRING_length(auth_key->keyid)/g' \
+    -e 's/serialNumber->length/ASN1_STRING_length(serialNumber)/g' \
+    -e 's/serialNumber->data\[a\]/ASN1_STRING_get0_data(serialNumber)[a]/g' \
+    "$f"
+  if grep -q -e '->keyid->data' -e 'serialNumber->length' "$f"; then
+    echo "WARNING: some OpenSSL 3.5 incompatible accesses are still present in $f" >&2
+  else
+    echo "qtbase TLS backend patched for OpenSSL 3.5+."
+  fi
+}
+patch_qt_openssl_asn1_opaque
+
+# ---------------------------------------------------------------------------
+# Second OpenSSL 3.5 break: a batch of X509 getters (X509_get_ext,
+# X509_get_subject_name, X509_EXTENSION_get_data, X509_NAME_get_entry,
+# X509_NAME_ENTRY_get_object, ...) now return const pointers. qtbase's symbol
+# wrappers are declared with the pre-3.5, non-const return types, so with
+# -openssl-linked every wrapper becomes
+#   error: cannot initialize return object of type 'X509_NAME *'
+#          with an rvalue of type 'const X509_NAME *'
+# Upstream still has this in 6.9/dev. Cast the forwarded result back to the
+# wrapper's declared type: the pointee is never modified through these
+# wrappers, and the cast is a no-op at runtime.
+# ---------------------------------------------------------------------------
+patch_qt_openssl_const_returns() {
+  local h="${BUILD_DIR}/qtbase/src/plugins/tls/openssl/qsslsocket_openssl_symbols_p.h"
+  [ -f "$h" ] || return 0
+  if grep -q '(ret)func(' "$h"; then
+    echo "qtbase OpenSSL symbol wrappers already tolerate const-returning getters."
+    return 0
+  fi
+  echo "Patching qtbase OpenSSL symbol wrappers for const-returning getters (OpenSSL 3.5+)..."
+  # Only the -openssl-linked definitions call the real symbol directly
+  # ("{ funcret func(a, b); }"); the dynamic-loading ones go through
+  # _q_##func and are left untouched.
+  sed -i 's/{ funcret func(/{ funcret (ret)func(/g' "$h"
+  if grep -q '{ funcret func(' "$h"; then
+    echo "WARNING: some symbol wrappers still lack the const cast in $h" >&2
+  else
+    echo "qtbase OpenSSL symbol wrappers patched."
+  fi
+}
+patch_qt_openssl_const_returns
+
 # Build qtbase first
 echo "Building qtbase..."
 # Ensure qtbase has a CMakeLists.txt; try to auto-fix before failing

@@ -18,6 +18,20 @@ endif()
 
 project(openterfaceQT VERSION 1.0 LANGUAGES C CXX)
 
+# Application version reported by the binary (title bar / About / update check).
+# resources/version.h carries the default; packaging passes the same value it
+# uses for the package so both agree. Accept -DOPENTERFACE_VERSION=... or the
+# VERSION environment variable used by build-script/docker-build-deb.sh.
+if(NOT DEFINED OPENTERFACE_VERSION AND DEFINED ENV{VERSION} AND NOT "$ENV{VERSION}" STREQUAL "")
+    set(OPENTERFACE_VERSION "$ENV{VERSION}")
+endif()
+if(DEFINED OPENTERFACE_VERSION AND NOT "${OPENTERFACE_VERSION}" STREQUAL "")
+    add_compile_definitions(APP_VERSION="${OPENTERFACE_VERSION}")
+    message(STATUS "Application version override: ${OPENTERFACE_VERSION}")
+else()
+    message(STATUS "Application version: default from resources/version.h")
+endif()
+
 # Option to control static vs dynamic linking
 option(OPENTERFACE_BUILD_STATIC "Link libraries statically where possible" ON)
 option(OPENTERFACE_BUILD_UNIT_TESTS "Build the unit tests in tests/unit (needs Qt6::Test)" OFF)
@@ -84,19 +98,14 @@ find_package(Qt6Required REQUIRED)
 # for Qt 6.5+ compatibility. See server/mcp/mcpSseTransport.h.
 find_package(Qt6 REQUIRED COMPONENTS Network OpenGL OpenGLWidgets Xml Concurrent DBus)
 
-# Find Tesseract OCR (optional - for screen_to_markdown feature)
-find_package(PkgConfig QUIET)
-if(PKG_CONFIG_FOUND)
-    pkg_check_modules(TESSERACT tesseract)
-    pkg_check_modules(LEPTONICA lept)
-endif()
-
-if(TESSERACT_FOUND AND LEPTONICA_FOUND)
-    message(STATUS "Tesseract OCR found - enabling screen_to_markdown feature")
-    add_compile_definitions(HAVE_TESSERACT)
-else()
-    message(WARNING "Tesseract OCR not found - screen_to_markdown feature will be disabled. Install with: sudo dnf install tesseract-devel leptonica-devel")
-endif()
+# Tesseract OCR (optional - for screen_to_markdown feature).
+# The library is resolved with QLibrary at runtime (see server/mcp/tesseractApi.h)
+# instead of being linked at build time. Linking would bind the shipped binary to
+# a single libtesseract ABI (libtesseract.so.4 on Ubuntu 22.04 vs .so.5 on Fedora
+# and Arch), and would require tesseract headers in the build container. Loading
+# the C API at runtime keeps one package valid everywhere: OCR is enabled when
+# the distribution provides libtesseract, and the rest of the app works without it.
+add_compile_definitions(HAVE_TESSERACT)
 
 # Find OpenCV (optional - for visual button detection in screen_to_markdown)
 find_package(OpenCV QUIET COMPONENTS core imgproc)
@@ -221,13 +230,6 @@ else()
 endif()
 
 target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets Qt6::Gui Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets Qt6::SerialPort Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Xml Qt6::Svg Qt6::SvgWidgets Qt6::Concurrent Qt6::DBus ${QT_HTTPSERVER_LIB} Threads::Threads)
-
-# Link Tesseract OCR libraries if found
-if(TESSERACT_FOUND AND LEPTONICA_FOUND)
-    target_include_directories(${PROJECT_NAME} PRIVATE ${TESSERACT_INCLUDE_DIRS} ${LEPTONICA_INCLUDE_DIRS})
-    target_link_libraries(${PROJECT_NAME} PRIVATE ${TESSERACT_LIBRARIES} ${LEPTONICA_LIBRARIES})
-    message(STATUS "Linking Tesseract OCR libraries")
-endif()
 
 # Link OpenCV libraries if found
 if(OpenCV_FOUND)

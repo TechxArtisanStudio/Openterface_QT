@@ -126,6 +126,10 @@ public:
     bool switchToHIDDeviceByPortChain(const QString& portChain);
     QString getCurrentHIDDevicePath() const;
     QString getCurrentHIDPortChain() const;
+    // Re-resolve the hidraw node for the bound port chain. The kernel renumbers
+    // /dev/hidraw* on every re-enumeration (USB port reset, replug), so a cached
+    // path silently points at a node that no longer exists.
+    void refreshHIDDevicePath();
 
     bool openHIDDevice();
 

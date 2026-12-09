@@ -31,8 +31,9 @@
 #include "log/opflogging.h"
 
 #ifdef HAVE_TESSERACT
-#include <tesseract/baseapi.h>
-#include <leptonica/allheaders.h>
+// Tesseract is resolved at runtime (see tesseractApi.h) so the binary is not
+// tied to one libtesseract ABI version.
+#include "tesseractApi.h"
 #endif
 
 #ifdef HAVE_OPENCV
@@ -57,6 +58,13 @@ ScreenAnalyzer::ScreenAnalyzer()
 {
 #ifdef HAVE_TESSERACT
     m_initialized = initializeTesseract();
+    if (!m_initialized) {
+        qCWarning(log_screen_analyzer)
+            << "OCR disabled: libtesseract or eng.traineddata not found."
+            << "Install tesseract plus the English language data"
+            << "(e.g. 'dnf install tesseract-langpack-eng' or"
+            << "'apt install tesseract-ocr-eng') and restart the app.";
+    }
 #else
     qCWarning(log_screen_analyzer) << "Tesseract OCR not available - screen_to_markdown will not work";
 #endif
@@ -98,6 +106,13 @@ bool ScreenAnalyzer::initializeTesseract()
 #ifdef HAVE_TESSERACT
     m_tesseract = new tesseract::TessBaseAPI();
 
+    if (!m_tesseract->isLoaded()) {
+        qCWarning(log_screen_analyzer) << "libtesseract could not be loaded";
+        delete m_tesseract;
+        m_tesseract = nullptr;
+        return false;
+    }
+
     // Initialize with English language
     // First parameter is the data path (usually TESSDATA_PREFIX env var)
     // Second parameter is the language code
@@ -111,7 +126,9 @@ bool ScreenAnalyzer::initializeTesseract()
     // Set page segmentation mode to auto
     m_tesseract->SetPageSegMode(tesseract::PSM_AUTO);
 
-    qCInfo(log_screen_analyzer) << "Tesseract OCR initialized successfully";
+    qCInfo(log_screen_analyzer) << "Tesseract OCR initialized successfully"
+                                << "library:" << tesseract::TessBaseAPI::libraryName()
+                                << "tessdata:" << tesseract::TessBaseAPI::tessdataPath();
     return true;
 #else
     return false;
@@ -296,7 +313,7 @@ QList<TextElement> ScreenAnalyzer::extractTextWithPositions(const QImage& frame)
             int left, top, right, bottom;
             ri->BoundingBox(level, &left, &top, &right, &bottom);
 
-            const char* word = ri->GetUTF8Text(level);
+            char* word = ri->GetUTF8Text(level);
             float confidence = ri->Confidence(level);
 
             if (word && strlen(word) > 0) {
@@ -324,7 +341,7 @@ QList<TextElement> ScreenAnalyzer::extractTextWithPositions(const QImage& frame)
                 }
             }
 
-            delete[] word;
+            tesseract::TessBaseAPI::DeleteText(word);
         }
 
         // Move to next word
@@ -829,7 +846,7 @@ QString ScreenAnalyzer::extractTerminalText(const QImage& frame)
 
     if (outText) {
         terminalText = QString::fromUtf8(outText);
-        delete[] outText;
+        tesseract::TessBaseAPI::DeleteText(outText);
     }
 
     // Restore default PSM mode for subsequent general OCR calls
@@ -889,7 +906,7 @@ QString ScreenAnalyzer::extractTextFromRegion(const QImage& region)
     char* outText = m_tesseract->GetUTF8Text();
     if (outText) {
         text = QString::fromUtf8(outText);
-        delete[] outText;
+        tesseract::TessBaseAPI::DeleteText(outText);
     }
 
     m_tesseract->SetPageSegMode(savedPSM);
@@ -1884,7 +1901,7 @@ bool ScreenAnalyzer::detectShellPrompt(const QImage& frame, QString& promptText)
     }
 
     QString text = QString::fromUtf8(outText).trimmed();
-    delete[] outText;
+    tesseract::TessBaseAPI::DeleteText(outText);
 
     if (text.isEmpty()) {
         return false;

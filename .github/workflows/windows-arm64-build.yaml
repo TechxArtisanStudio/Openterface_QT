@@ -134,19 +134,24 @@ jobs:
           pacman-key --populate msys2
           pacman --noconfirm -Syuu --overwrite '*' --ignore msys2-runtime
 
-      - name: Cache Qt static build (ARM64)
+      # lookup-only: this job never builds Qt/FFmpeg, so it must never save these
+      # keys either - a miss here would otherwise poison the real key with an
+      # empty directory and every downstream run would "hit" a useless cache.
+      - name: Probe Qt static build cache (ARM64)
         id: cache-qt
         uses: actions/cache@v4
         with:
           path: ${{ env.QT_PREFIX }}
-          key: qt-6.6.3-msys2-clangarm64-windows-static-v3-${{ hashFiles('build-script/build-static-qt-from-source.sh') }}
+          key: qt-6.6.3-msys2-clangarm64-windows-static-v4-${{ hashFiles('build-script/build-static-qt-from-source.sh') }}
+          lookup-only: true
 
-      - name: Cache FFmpeg static build (ARM64)
+      - name: Probe FFmpeg static build cache (ARM64)
         id: cache-ffmpeg
         uses: actions/cache@v4
         with:
           path: ${{ env.FFMPEG_PREFIX }}
-          key: ffmpeg-static-msys2-clangarm64-windows-v1-${{ hashFiles('build-script/build-static-ffmpeg-windows.sh') }}
+          key: ffmpeg-static-msys2-clangarm64-windows-v2-${{ hashFiles('build-script/build-static-ffmpeg-windows.sh') }}
+          lookup-only: true
 
   # ---------------------------------------------------------------------------
   # Job 2: build-qt
@@ -157,6 +162,10 @@ jobs:
     name: Build Qt 6.6.3 (Static, ARM64)
     needs: setup-env
     runs-on: windows-11-arm
+    outputs:
+      # "did this job actually compile Qt" - consumed by build-project to decide
+      # whether the artifact exists or the cache is the only source.
+      built-qt: ${{ steps.qt-state.outputs.usable == 'false' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -226,8 +235,31 @@ jobs:
           pacman-key --populate msys2
           pacman --noconfirm -Syuu --overwrite '*' --ignore msys2-runtime
 
+      - name: Restore Qt cache (ARM64 static)
+        id: restore-qt
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.QT_PREFIX }}
+          key: qt-6.6.3-msys2-clangarm64-windows-static-v4-${{ hashFiles('build-script/build-static-qt-from-source.sh') }}
+
+      # A cache "hit" only means the key exists - it does not mean the archive
+      # holds a usable Qt (a runner image change can leave it unrecoverable).
+      # Always verify the payload and fall back to compiling from source.
+      - name: Check whether the restored Qt is usable
+        id: qt-state
+        shell: powershell
+        run: |
+          $cfg = "${{ env.QT_PREFIX }}\lib\cmake\Qt6\Qt6Config.cmake"
+          if (Test-Path $cfg) {
+            Write-Host "Cached Qt is usable: $cfg"
+            "usable=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            Write-Host "No usable Qt at ${{ env.QT_PREFIX }} - building from source"
+            "usable=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
       - name: Build Qt statically from source (ARM64)
-        if: needs.setup-env.outputs.qt-cache-hit != 'true'
+        if: steps.qt-state.outputs.usable != 'true'
         shell: msys2 {0}
         env:
           ARCH: arm64
@@ -239,7 +271,7 @@ jobs:
           ./build-script/build-static-qt-from-source.sh
 
       - name: Verify Qt build succeeded
-        if: needs.setup-env.outputs.qt-cache-hit != 'true'
+        if: steps.qt-state.outputs.usable != 'true'
         shell: powershell
         run: |
           if (-not (Test-Path "${{ env.QT_PREFIX }}\lib\cmake\Qt6\Qt6Config.cmake")) {
@@ -251,7 +283,7 @@ jobs:
           Write-Host "SUCCESS: Qt static build verified at ${{ env.QT_PREFIX }}"
 
       - name: Upload Qt artifact
-        if: needs.setup-env.outputs.qt-cache-hit != 'true'
+        if: steps.qt-state.outputs.usable != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: qt-static-arm64
@@ -259,11 +291,11 @@ jobs:
           retention-days: 1
 
       - name: Save Qt cache
-        if: needs.setup-env.outputs.qt-cache-hit != 'true'
+        if: steps.qt-state.outputs.usable != 'true' && steps.restore-qt.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.QT_PREFIX }}
-          key: qt-6.6.3-msys2-clangarm64-windows-static-v3-${{ hashFiles('build-script/build-static-qt-from-source.sh') }}
+          key: qt-6.6.3-msys2-clangarm64-windows-static-v4-${{ hashFiles('build-script/build-static-qt-from-source.sh') }}
 
   # ---------------------------------------------------------------------------
   # Job 3: build-ffmpeg
@@ -274,6 +306,8 @@ jobs:
     name: Build FFmpeg (Static, ARM64)
     needs: setup-env
     runs-on: windows-11-arm
+    outputs:
+      built-ffmpeg: ${{ steps.ffmpeg-state.outputs.usable == 'false' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -343,8 +377,28 @@ jobs:
           pacman-key --populate msys2
           pacman --noconfirm -Syuu --overwrite '*' --ignore msys2-runtime
 
+      - name: Restore FFmpeg cache (ARM64 static)
+        id: restore-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.FFMPEG_PREFIX }}
+          key: ffmpeg-static-msys2-clangarm64-windows-v2-${{ hashFiles('build-script/build-static-ffmpeg-windows.sh') }}
+
+      - name: Check whether the restored FFmpeg is usable
+        id: ffmpeg-state
+        shell: powershell
+        run: |
+          $lib = "${{ env.FFMPEG_PREFIX }}\lib\libavcodec.a"
+          if (Test-Path $lib) {
+            Write-Host "Cached FFmpeg is usable: $lib"
+            "usable=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            Write-Host "No usable FFmpeg at ${{ env.FFMPEG_PREFIX }} - building from source"
+            "usable=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
       - name: Build FFmpeg statically from source (ARM64)
-        if: needs.setup-env.outputs.ffmpeg-cache-hit != 'true'
+        if: steps.ffmpeg-state.outputs.usable != 'true'
         shell: msys2 {0}
         env:
           ARCH: arm64
@@ -356,7 +410,7 @@ jobs:
           ./build-script/build-static-ffmpeg-windows.sh
 
       - name: Verify FFmpeg build succeeded
-        if: needs.setup-env.outputs.ffmpeg-cache-hit != 'true'
+        if: steps.ffmpeg-state.outputs.usable != 'true'
         shell: powershell
         run: |
           if (-not (Test-Path "${{ env.FFMPEG_PREFIX }}\lib\libavcodec.a")) {
@@ -365,7 +419,7 @@ jobs:
           Write-Host "SUCCESS: FFmpeg static build verified at ${{ env.FFMPEG_PREFIX }}"
 
       - name: Upload FFmpeg artifact
-        if: needs.setup-env.outputs.ffmpeg-cache-hit != 'true'
+        if: steps.ffmpeg-state.outputs.usable != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-static-arm64
@@ -373,11 +427,11 @@ jobs:
           retention-days: 1
 
       - name: Save FFmpeg cache
-        if: needs.setup-env.outputs.ffmpeg-cache-hit != 'true'
+        if: steps.ffmpeg-state.outputs.usable != 'true' && steps.restore-ffmpeg.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.FFMPEG_PREFIX }}
-          key: ffmpeg-static-msys2-clangarm64-windows-v1-${{ hashFiles('build-script/build-static-ffmpeg-windows.sh') }}
+          key: ffmpeg-static-msys2-clangarm64-windows-v2-${{ hashFiles('build-script/build-static-ffmpeg-windows.sh') }}
 
   # ---------------------------------------------------------------------------
   # Job 4: build-project
@@ -459,46 +513,86 @@ jobs:
           pacman-key --populate msys2
           pacman --noconfirm -Syuu --overwrite '*' --ignore msys2-runtime
 
-      - name: Download Qt artifact (from build-qt job, if ran this run)
-        if: needs.setup-env.outputs.qt-cache-hit != 'true'
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: qt-static-arm64
-          path: C:\
-          if-no-files-found: warn
-
-      - name: Restore Qt cache (fallback when build-qt was skipped)
+      # Only pull the artifact when build-qt actually compiled Qt this run.
+      # The upload stores the directory *contents*, so extract straight into the
+      # prefix instead of C:\ (which used to scatter lib/ and bin/ at the root).
+      - name: Restore Qt cache (covers the cache-hit path)
         id: restore-qt
         uses: actions/cache@v4
         with:
           path: ${{ env.QT_PREFIX }}
-          key: qt-6.6.3-msys2-clangarm64-windows-static-v3-${{ hashFiles('build-script/build-static-qt-from-source.sh') }}
+          key: qt-6.6.3-msys2-clangarm64-windows-static-v4-${{ hashFiles('build-script/build-static-qt-from-source.sh') }}
 
-      - name: Download FFmpeg artifact (from build-ffmpeg job, if ran this run)
-        if: needs.setup-env.outputs.ffmpeg-cache-hit != 'true'
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: ffmpeg-static-arm64
-          path: C:\
-          if-no-files-found: warn
-
-      - name: Restore FFmpeg cache (fallback when build-ffmpeg was skipped)
+      - name: Restore FFmpeg cache (covers the cache-hit path)
         id: restore-ffmpeg
         uses: actions/cache@v4
         with:
           path: ${{ env.FFMPEG_PREFIX }}
-          key: ffmpeg-static-msys2-clangarm64-windows-v1-${{ hashFiles('build-script/build-static-ffmpeg-windows.sh') }}
+          key: ffmpeg-static-msys2-clangarm64-windows-v2-${{ hashFiles('build-script/build-static-ffmpeg-windows.sh') }}
+
+      # Artifacts are downloaded into a staging dir and copied over the prefix:
+      # the archive root may or may not repeat the directory name, and blindly
+      # extracting into C:\ used to dump lib/ and bin/ straight onto the root.
+      - name: Fetch Qt artifact (only when build-qt compiled it)
+        if: needs.build-qt.outputs.built-qt == 'true'
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: qt-static-arm64
+          path: .dep-staging/qt
+
+      - name: Place Qt artifact into the build prefix
+        if: needs.build-qt.outputs.built-qt == 'true'
+        shell: powershell
+        run: |
+          $src = '.dep-staging/qt'
+          if (Test-Path "$src\Qt6-arm64\lib\cmake\Qt6\Qt6Config.cmake") { $src = "$src\Qt6-arm64" }
+          if (-not (Test-Path "$src\lib\cmake\Qt6\Qt6Config.cmake")) {
+            Write-Host "Staged Qt layout not recognised - leaving the cache restore in place"
+            exit 0
+          }
+          New-Item -ItemType Directory "${{ env.QT_PREFIX }}" -Force | Out-Null
+          Copy-Item -Path "$src\*" -Destination "${{ env.QT_PREFIX }}" -Recurse -Force
+          Write-Host "Qt artifact staged into ${{ env.QT_PREFIX }}"
+
+      - name: Fetch FFmpeg artifact (only when build-ffmpeg compiled it)
+        if: needs.build-ffmpeg.outputs.built-ffmpeg == 'true'
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: ffmpeg-static-arm64
+          path: .dep-staging/ffmpeg
+
+      - name: Place FFmpeg artifact into the build prefix
+        if: needs.build-ffmpeg.outputs.built-ffmpeg == 'true'
+        shell: powershell
+        run: |
+          $src = '.dep-staging/ffmpeg'
+          if (Test-Path "$src\ffmpeg-static-arm64\lib\libavcodec.a") { $src = "$src\ffmpeg-static-arm64" }
+          if (-not (Test-Path "$src\lib\libavcodec.a")) {
+            Write-Host "Staged FFmpeg layout not recognised - leaving the cache restore in place"
+            exit 0
+          }
+          New-Item -ItemType Directory "${{ env.FFMPEG_PREFIX }}" -Force | Out-Null
+          Copy-Item -Path "$src\*" -Destination "${{ env.FFMPEG_PREFIX }}" -Recurse -Force
+          Write-Host "FFmpeg artifact staged into ${{ env.FFMPEG_PREFIX }}"
 
       - name: Verify Qt + FFmpeg artifacts present
         shell: powershell
         run: |
-          if (-not (Test-Path "${{ env.QT_PREFIX }}\lib\cmake\Qt6\Qt6Config.cmake")) {
-            throw "Qt artifact missing at ${{ env.QT_PREFIX }} - build-qt job did not produce it"
-          }
-          if (-not (Test-Path "${{ env.FFMPEG_PREFIX }}\lib\libavcodec.a")) {
-            throw "FFmpeg artifact missing at ${{ env.FFMPEG_PREFIX }} - build-ffmpeg job did not produce it"
+          $qtCfg = "${{ env.QT_PREFIX }}\lib\cmake\Qt6\Qt6Config.cmake"
+          $ffLib = "${{ env.FFMPEG_PREFIX }}\lib\libavcodec.a"
+          $missing = @()
+          if (-not (Test-Path $qtCfg)) { $missing += "Qt ($qtCfg)" }
+          if (-not (Test-Path $ffLib)) { $missing += "FFmpeg ($ffLib)" }
+          if ($missing.Count -gt 0) {
+            Write-Host "--- diagnostics ---"
+            Write-Host "workspace: $env:GITHUB_WORKSPACE"
+            Write-Host "C:\ entries:"
+            Get-ChildItem C:\ -Directory -ErrorAction SilentlyContinue | Select-Object -First 25 -ExpandProperty Name | Write-Host
+            Write-Host "build-qt built Qt this run: ${{ needs.build-qt.outputs.built-qt }}"
+            Write-Host "build-ffmpeg built FFmpeg this run: ${{ needs.build-ffmpeg.outputs.built-ffmpeg }}"
+            throw ("Dependencies missing: " + ($missing -join ", ") + " - cache restore and artifact download both came up empty")
           }
           Write-Host "Qt + FFmpeg artifacts verified"
 

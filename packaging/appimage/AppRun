@@ -47,6 +47,36 @@ case ":${LD_LIBRARY_PATH}:" in
     *) export LD_LIBRARY_PATH="${HERE}/usr/lib:${HERE}/usr/lib/gstreamer-1.0:${HERE}/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib:/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
 esac
 
+# Prefer the host C/C++/OpenSSL runtime. The bundled copies (usr/lib/host-fallback)
+# are frozen at build time; when they sit on LD_LIBRARY_PATH they shadow the host
+# libraries for the whole process, which makes dlopen() of distro libraries built
+# against a newer toolchain fail, e.g. on Fedora 43:
+#   libtesseract needs GLIBCXX_3.4.32, libcurl needs OPENSSL_3.2.0
+# That disables OCR. Keep the fallback for hosts too old to run the bundled Qt 6.
+FALLBACK_RUNTIME_DIR="${HERE}/usr/lib/host-fallback"
+if [ -d "${FALLBACK_RUNTIME_DIR}" ]; then
+    HOST_LIBSTDCXX=""
+    for _d in /usr/lib64 /usr/lib /lib64 /lib /usr/lib/x86_64-linux-gnu /usr/local/lib; do
+        if [ -e "${_d}/libstdc++.so.6" ]; then
+            HOST_LIBSTDCXX="${_d}/libstdc++.so.6"
+            break
+        fi
+    done
+    HOST_HAS_SSL3=0
+    for _d in /usr/lib64 /usr/lib /lib64 /lib /usr/lib/x86_64-linux-gnu /usr/local/lib; do
+        if [ -e "${_d}/libssl.so.3" ]; then
+            HOST_HAS_SSL3=1
+            break
+        fi
+    done
+    if [ -n "${HOST_LIBSTDCXX}" ] && grep -aq "GLIBCXX_3.4.30" "${HOST_LIBSTDCXX}" 2>/dev/null && [ "${HOST_HAS_SSL3}" = "1" ]; then
+        echo "Runtime: using host libstdc++ (${HOST_LIBSTDCXX}) and host OpenSSL 3"
+    else
+        echo "Runtime: host libstdc++/OpenSSL too old or missing, using bundled ${FALLBACK_RUNTIME_DIR}"
+        export LD_LIBRARY_PATH="${FALLBACK_RUNTIME_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    fi
+fi
+
 # CRITICAL: Ensure system PATH for utilities and GLIBC
 # Allows fallback to host system utilities with compatible GLIBC
 export PATH="${HERE}/usr/bin:${HERE}/bin:/usr/local/bin:/usr/bin:/bin"

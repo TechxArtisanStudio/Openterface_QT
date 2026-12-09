@@ -5,6 +5,13 @@ set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     # Keep this for compatibility with older versions that created the file.
     rm -f /etc/ld.so.conf.d/openterface-libs.conf
+
+    # brltty guard written by postinst; leaving it behind would keep suppressing
+    # brltty autostart for 1a86:7523 after the package is gone.
+    rm -f /etc/udev/rules.d/99-openterfaceqt-brltty.rules
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+    fi
     
     # Do NOT enforce global ldconfig behavior in new installs; leave updates to the administrator.
     echo "OpenterfaceQT: Legacy ld.so.conf.d file removed (if present)"

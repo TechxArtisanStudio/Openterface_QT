@@ -34,6 +34,12 @@ Requires:       libva
 Recommends:     libva-drm
 Recommends:     libva-x11
 
+# OCR for the AI chat "screen_to_markdown" tool. libtesseract is resolved with
+# QLibrary at runtime, so these are weak dependencies: without them the app
+# still runs and only the OCR tools report themselves as unavailable.
+Recommends:     tesseract-libs
+Recommends:     tesseract-langpack-eng
+
 # Keyboard input (works for both Wayland and X11)
 # libxkbcommon is available on all Fedora versions
 Requires:       libxkbcommon
@@ -389,6 +395,23 @@ ln -sf /usr/lib/openterfaceqt/launcher.sh %{buildroot}/usr/local/bin/openterface
 # Install shared desktop entry
 mkdir -p %{buildroot}/usr/share/applications
 install -Dm644 %{_sourcedir}/packaging/com.openterface.openterfaceQT.desktop %{buildroot}/usr/share/applications/com.openterface.openterfaceQT.desktop
+
+# ================================================================
+# udev rules: unprivileged access to the Mini-KVM devices
+# ================================================================
+# Without these rules /dev/ttyUSB0, /dev/ttyACM* and the /dev/bus/usb node are
+# root-only, and the serial recovery path (USBDEVFS_RESET on the CH340 bridge)
+# is silently skipped. TAG+="uaccess" grants the logged-in user an ACL on the
+# node: no sudo, no setuid helper, no dialout group membership required.
+mkdir -p %{buildroot}/usr/lib/udev/rules.d
+if [ -f "%{_sourcedir}/openterfaceqt-udev.rules" ]; then
+    install -m 0644 %{_sourcedir}/openterfaceqt-udev.rules \
+        %{buildroot}/usr/lib/udev/rules.d/99-openterfaceqt.rules
+    echo "✅ Installed udev rules: /usr/lib/udev/rules.d/99-openterfaceqt.rules"
+else
+    echo "⚠️  WARNING: openterfaceqt-udev.rules not found in SOURCES"
+    echo "   Device access will require root or dialout/uucp group membership."
+fi
 
 # ================================================================
 # FINAL VERIFICATION: Ensure all critical libraries were bundled
@@ -884,6 +907,50 @@ if [ ! -L /usr/local/bin/openterfaceQT ]; then
     ln -sf /usr/lib/openterfaceqt/launcher.sh /usr/local/bin/openterfaceQT 2>/dev/null || true
 fi
 
+# Reload udev so the freshly installed rules take effect immediately.
+# On upgrade the Mini-KVM may already be plugged in, so a plain reload is not
+# enough: trigger reapplies the rules (and the uaccess ACL) to live nodes.
+if [ -f /usr/lib/udev/rules.d/99-openterfaceqt.rules ] && command -v udevadm >/dev/null 2>&1; then
+    if udevadm control --reload-rules 2>/dev/null; then
+        # Targeted trigger: avoids replaying add events for every device on the
+        # system while still covering ttyUSB*/ttyACM* and the raw USB nodes.
+        udevadm trigger --action=change --sysname-match='ttyUSB*' 2>/dev/null || true
+        udevadm trigger --action=change --sysname-match='ttyACM*' 2>/dev/null || true
+        udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=1a86 2>/dev/null || true
+        udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=534d 2>/dev/null || true
+        echo "✅ udev rules reloaded (device access without sudo)"
+    else
+        # chroot / container / offline image build: no udev daemon running.
+        # The rules are on disk and apply as soon as udevd starts.
+        echo "ℹ️  udev daemon not running; rules will apply on next boot"
+    fi
+fi
+
+# Upgrading while the Mini-KVM is plugged in: brltty may still be holding the
+# CH340 from the previous boot, in which case no tty node exists right now.
+# Stop its unit and hand the USB interface back to ch341 so the port appears
+# without asking the user to replug anything.
+if lsusb -d 1a86:7523 >/dev/null 2>&1 && ! ls /dev/ttyUSB* >/dev/null 2>&1; then
+    systemctl stop brltty-udev.service >/dev/null 2>&1 || true
+    for dev in /sys/bus/usb/devices/*; do
+        name=$(basename "$dev")
+        case "$name" in
+            *:*) continue ;;
+        esac
+        [ "$(cat "$dev/idVendor" 2>/dev/null)" = "1a86" ] || continue
+        [ "$(cat "$dev/idProduct" 2>/dev/null)" = "7523" ] || continue
+        for iface in "/sys/bus/usb/devices/$name":*.*; do
+            if [ -e "$iface" ]; then
+                ifname=$(basename "$iface")
+                if [ ! -e "/sys/bus/usb/drivers/ch341/$ifname" ]; then
+                    echo "$ifname" > /sys/bus/usb/drivers/ch341/bind 2>/dev/null || true
+                fi
+            fi
+        done
+    done
+    echo "✅ Serial driver re-attached (brltty was holding the CH340)"
+fi
+
 echo "✅ OpenterfaceQT post-installation setup complete"
 
 %postun
@@ -891,6 +958,12 @@ echo "✅ OpenterfaceQT post-installation setup complete"
 if [ $1 -eq 0 ]; then
     rm -f /etc/ld.so.conf.d/openterface-libs.conf
     echo "OpenterfaceQT legacy library configuration removed"
+fi
+
+# On erase, drop the stale udev rules from the running daemon's memory so the
+# ACLs disappear with the package instead of lingering until the next reboot.
+if [ $1 -eq 0 ] && [ ! -f /usr/lib/udev/rules.d/99-openterfaceqt.rules ] && command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules 2>/dev/null || true
 fi
 
 %changelog
