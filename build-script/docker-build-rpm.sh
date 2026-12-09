@@ -79,6 +79,17 @@ if [ -f "${SRC}/packaging/rpm/setup-env.sh" ]; then
 	echo "✅ Environment setup script copied to SOURCES"
 fi
 
+# udev rules: unprivileged access to the Mini-KVM (ttyUSB/ttyACM + raw USB node)
+# Shared source of truth for all Linux packagers; installed by the spec to
+# /usr/lib/udev/rules.d/99-openterfaceqt.rules.
+if [ -f "${SRC}/packaging/openterfaceqt-udev.rules" ]; then
+	cp "${SRC}/packaging/openterfaceqt-udev.rules" "${RPMTOP}/SOURCES/"
+	echo "✅ udev rules copied to SOURCES"
+else
+	echo "Warning: udev rules not found at ${SRC}/packaging/openterfaceqt-udev.rules" >&2
+	echo "         Device access will require root or dialout/uucp group membership." >&2
+fi
+
 # Verify Qt6 build exists
 # CRITICAL: Must use a proper Qt6 build, NOT system libraries
 QT_LIB_DIR="/opt/Qt6/lib"
