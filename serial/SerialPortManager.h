@@ -462,6 +462,12 @@ private:
     QString m_pendingInitPortName;
     int m_pendingInitBaudrate = 0;
 
+    // USB-level recovery for a wedged CH9329 (Linux only).
+    // One re-enumeration per initialization sequence / per scheduled hotplug retry.
+    int m_usbRecoverCount = 0;
+    static constexpr int MAX_USB_RECOVERIES = 1;
+    bool performUsbPortReenumeration(const QString &portName);
+
     // Port chain delayed clear to prevent race conditions during rapid hotplug
     QTimer* m_portChainClearTimer = nullptr;
     QString m_pendingPortChainClear;
