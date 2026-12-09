@@ -211,6 +211,15 @@ declare -a APPIMAGE_LIBRARY_CONFIGS=(
     "QTPLUGIN_WAYLAND_GENERIC|Qt6 Wayland Generic|libqwayland-generic.so|WARNING|plugins/platforms|/opt/Qt6/plugins/platforms /usr/lib/qt6/plugins/platforms /usr/lib/${ARCH}-linux-gnu/qt6/plugins/platforms"
     "QTPLUGIN_OFFSCREEN|Qt6 Offscreen|libqoffscreen.so|WARNING|plugins/platforms|/opt/Qt6/plugins/platforms /usr/lib/qt6/plugins/platforms /usr/lib/${ARCH}-linux-gnu/qt6/plugins/platforms"
     "QTPLUGIN_MINIMAL|Qt6 Minimal|libqminimal.so|WARNING|plugins/platforms|/opt/Qt6/plugins/platforms /usr/lib/qt6/plugins/platforms /usr/lib/${ARCH}-linux-gnu/qt6/plugins/platforms"
+
+    # Qt image format plugins (CRITICAL: QImage::save(..., "JPEG") needs libqjpeg.so,
+    # otherwise screenshot export fails with "Could not capture screenshot")
+    "QTPLUGIN_JPEG|Qt6 JPEG image format|libqjpeg.so|ERROR|plugins/imageformats|/opt/Qt6/plugins/imageformats /usr/lib/qt6/plugins/imageformats /usr/lib/${APPIMAGE_ARCH}-linux-gnu/qt6/plugins/imageformats"
+
+    # Qt TLS backends (CRITICAL: Qt 6.5+ loads TLS as a plugin; without it every
+    # HTTPS request fails with "TLS initialization failed")
+    "QTPLUGIN_TLS_OPENSSL|Qt6 OpenSSL TLS backend|libqopensslbackend.so|ERROR|plugins/tls|/opt/Qt6/plugins/tls /usr/lib/qt6/plugins/tls /usr/lib/${APPIMAGE_ARCH}-linux-gnu/qt6/plugins/tls"
+    "QTPLUGIN_TLS_CERTONLY|Qt6 cert-only TLS backend|libqcertonlybackend.so|WARNING|plugins/tls|/opt/Qt6/plugins/tls /usr/lib/qt6/plugins/tls /usr/lib/${APPIMAGE_ARCH}-linux-gnu/qt6/plugins/tls"
     
     # Wayland dependencies (required for wayland plugin)
     "WAYLAND_CLIENT|libwayland-client|libwayland-client.so|WARNING||/usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
@@ -381,11 +390,21 @@ SCANNER_CANDIDATES=(
 	"/opt/gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner"
 	"/opt/gstreamer/lib/${ARCH}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
 	"/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+	"/usr/lib/${APPIMAGE_ARCH}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
+	"/usr/lib/${APPIMAGE_ARCH}-linux-gnu/gstreamer-1.0/gst-plugin-scanner"
+	"/usr/lib/${APPIMAGE_ARCH}-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
 	"/usr/lib/${ARCH}-linux-gnu/libexec/gstreamer-1.0/gst-plugin-scanner"
 	"/usr/lib/${ARCH}-linux-gnu/gstreamer-1.0/gst-plugin-scanner"
+	"/usr/lib64/gstreamer-1.0/gst-plugin-scanner"
 	"/usr/lib/gstreamer-1.0/gst-plugin-scanner"
 	"/usr/bin/gst-plugin-scanner"
 )
+# Debian/Ubuntu multiarch and Fedora layouts differ enough that a static list
+# keeps missing the helper; fall back to whatever is on PATH, then to a find.
+_SCANNER_ON_PATH=$(command -v gst-plugin-scanner 2>/dev/null || true)
+if [ -n "${_SCANNER_ON_PATH}" ]; then
+	SCANNER_CANDIDATES=("${_SCANNER_ON_PATH}" "${SCANNER_CANDIDATES[@]}")
+fi
 SCANNER_FOUND=""
 for c in "${SCANNER_CANDIDATES[@]}"; do
 	if [ -x "$c" ]; then
@@ -396,6 +415,17 @@ for c in "${SCANNER_CANDIDATES[@]}"; do
 		break
 	fi
 done
+
+# Last resort: search the filesystem (restricted depth to stay fast)
+if [ -z "$SCANNER_FOUND" ]; then
+	_FOUND_BY_FIND=$(find /opt /usr -maxdepth 6 -type f -name gst-plugin-scanner 2>/dev/null | head -n1 || true)
+	if [ -n "${_FOUND_BY_FIND}" ] && [ -x "${_FOUND_BY_FIND}" ]; then
+		echo "   ✅ Found gst-plugin-scanner via find at: ${_FOUND_BY_FIND}"
+		cp -avP "${_FOUND_BY_FIND}" "${APPDIR}/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+		chmod +x "${APPDIR}/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+		SCANNER_FOUND="${_FOUND_BY_FIND}"
+	fi
+fi
 
 if [ -z "$SCANNER_FOUND" ]; then
 	echo "   ❌ ERROR: No gst-plugin-scanner found in common locations."
@@ -899,6 +929,32 @@ if [ ${#MISSING_LIBS[@]} -gt 0 ]; then
 	echo "⚠️  CRITICAL: C++ runtime libraries may not have been copied to AppDir before linuxdeploy!"
 	echo "   Check that copy_libraries() function is working correctly."
 	echo ""
+fi
+
+# Move the bundled C/C++/OpenSSL runtime out of the default search path.
+# The bundled libstdc++ (GLIBCXX_3.4.30) and libssl (OpenSSL 3.0) are frozen at
+# build time. Keeping them in usr/lib means they shadow the host equivalents for
+# the whole process, so dlopen() of a distro library built against a newer
+# toolchain fails, e.g. on Fedora 43:
+#   "libstdc++.so.6: version `GLIBCXX_3.4.32' not found (required by libtesseract)"
+#   "libssl.so.3: version `OPENSSL_3.2.0' not found (required by libcurl.so.4)"
+# Both break OCR (libtesseract is dlopen'ed at runtime). AppRun puts this
+# directory back on LD_LIBRARY_PATH only when the host runtime is too old.
+FALLBACK_RUNTIME_DIR="${APPDIR}/usr/lib/host-fallback"
+rm -rf "${FALLBACK_RUNTIME_DIR}"
+mkdir -p "${FALLBACK_RUNTIME_DIR}"
+shopt -s nullglob
+for lib_glob in "libstdc++" "libgcc_s" "libssl.so.3" "libcrypto.so.3"; do
+	for f in "${APPDIR}/usr/lib/${lib_glob}"*; do
+		mv -f "$f" "${FALLBACK_RUNTIME_DIR}/" && echo "  ➜ Moved $(basename "$f") to usr/lib/host-fallback"
+	done
+done
+shopt -u nullglob
+if [ -n "$(ls -A "${FALLBACK_RUNTIME_DIR}" 2>/dev/null)" ]; then
+	echo "✅ Bundled runtime kept as fallback in usr/lib/host-fallback (host libraries win by default)"
+else
+	echo "⚠️  No bundled C++/OpenSSL runtime found; AppImage will rely on the host libraries only"
+	rmdir "${FALLBACK_RUNTIME_DIR}" 2>/dev/null || true
 fi
 
 # After linuxdeploy, clean up coreutils libraries that have incompatible GLIBC versions
