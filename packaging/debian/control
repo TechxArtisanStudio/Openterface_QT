@@ -5,7 +5,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: TechxArtisan <info@techxartisan.com>
 Depends: libegl1, libgles2-mesa | libgles2, libpulse0,
- libv4l-0, libxkbcommon0, libwayland-client0 | libwayland-client,
+ libv4l-0 | libv4l-0t64, libxkbcommon0, libwayland-client0 | libwayland-client,
  libxcb1, libx11-6,
  libgl1-mesa-glx | libgl1, libglx0, libglvnd0, zlib1g
 Suggests: libva2, libva-drm2, libva-x11-2, libvdpau1
