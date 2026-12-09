@@ -34,6 +34,12 @@ Requires:       libva
 Recommends:     libva-drm
 Recommends:     libva-x11
 
+# OCR for the AI chat "screen_to_markdown" tool. libtesseract is resolved with
+# QLibrary at runtime, so these are weak dependencies: without them the app
+# still runs and only the OCR tools report themselves as unavailable.
+Recommends:     tesseract-libs
+Recommends:     tesseract-langpack-eng
+
 # Keyboard input (works for both Wayland and X11)
 # libxkbcommon is available on all Fedora versions
 Requires:       libxkbcommon

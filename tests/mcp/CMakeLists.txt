@@ -83,9 +83,8 @@ if(UNIX AND NOT APPLE)
     target_compile_options(openterface_lib PRIVATE -U_POSIX_C_SOURCE)
 endif()
 
-if(TESSERACT_FOUND AND LEPTONICA_FOUND)
-    target_compile_definitions(openterface_lib PRIVATE HAVE_TESSERACT)
-endif()
+# Tesseract is dlopen()ed at runtime, so no build dependency is needed here.
+target_compile_definitions(openterface_lib PRIVATE HAVE_TESSERACT)
 
 # Link the same libraries as the main app (minus Widgets for tests that don't need GUI)
 target_link_libraries(openterface_lib PUBLIC
@@ -108,11 +107,6 @@ target_link_libraries(openterface_lib PUBLIC
 
 if(TARGET Qt6::HttpServer)
     target_link_libraries(openterface_lib PUBLIC Qt6::HttpServer)
-endif()
-
-if(TESSERACT_FOUND AND LEPTONICA_FOUND)
-    target_link_libraries(openterface_lib PUBLIC ${TESSERACT_LIBRARIES} ${LEPTONICA_LIBRARIES})
-    target_include_directories(openterface_lib PUBLIC ${TESSERACT_INCLUDE_DIRS} ${LEPTONICA_INCLUDE_DIRS})
 endif()
 
 if(TURBOJPEG_FOUND)

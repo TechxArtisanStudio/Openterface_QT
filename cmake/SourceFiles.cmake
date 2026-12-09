@@ -167,6 +167,7 @@ set(SERVER_SOURCES
     server/mcp/mcpConstants.h
     server/mcp/mcpSseTransport.cpp server/mcp/mcpSseTransport.h
     server/mcp/screenAnalyzer.cpp server/mcp/screenAnalyzer.h
+    server/mcp/tesseractApi.cpp server/mcp/tesseractApi.h
 )
 
 # Target sources
