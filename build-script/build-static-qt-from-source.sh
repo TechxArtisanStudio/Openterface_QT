@@ -341,6 +341,37 @@ for m in "${MODULES[@]}"; do
   download_and_extract "$m"
 done
 
+# ---------------------------------------------------------------------------
+# Qt 6.6.3 predates OpenSSL 3.5, which made asn1_string_st (ASN1_STRING /
+# ASN1_INTEGER / ASN1_OCTET_STRING) opaque. qtbase's OpenSSL TLS backend still
+# reads ->data / ->length directly, so compiling against a newer OpenSSL aborts
+# with "member access into incomplete type". Rewrite those accesses to the
+# public accessors; both spellings are available on older OpenSSL as well.
+# ---------------------------------------------------------------------------
+patch_qt_openssl_asn1_opaque() {
+  local f="${BUILD_DIR}/qtbase/src/plugins/tls/openssl/qx509_openssl.cpp"
+  [ -f "$f" ] || return 0
+  if ! grep -q -- '->keyid->data' "$f" && ! grep -q -- 'serialNumber->length' "$f"; then
+    echo "qtbase already uses the OpenSSL accessors; nothing to patch."
+    return 0
+  fi
+  echo "Patching qtbase TLS backend for OpenSSL 3.5 opaque ASN.1 structs..."
+  sed -i \
+    -e 's/reinterpret_cast<quint32 \*>(genName->d\.iPAddress->data)/reinterpret_cast<const quint32 *>(ASN1_STRING_get0_data(genName->d.iPAddress))/g' \
+    -e 's/reinterpret_cast<quint8 \*>(genName->d\.iPAddress->data)/reinterpret_cast<const quint8 *>(ASN1_STRING_get0_data(genName->d.iPAddress))/g' \
+    -e 's/auth_key->keyid->data/ASN1_STRING_get0_data(auth_key->keyid)/g' \
+    -e 's/auth_key->keyid->length/ASN1_STRING_length(auth_key->keyid)/g' \
+    -e 's/serialNumber->length/ASN1_STRING_length(serialNumber)/g' \
+    -e 's/serialNumber->data\[a\]/ASN1_STRING_get0_data(serialNumber)[a]/g' \
+    "$f"
+  if grep -q -e '->keyid->data' -e 'serialNumber->length' "$f"; then
+    echo "WARNING: some OpenSSL 3.5 incompatible accesses are still present in $f" >&2
+  else
+    echo "qtbase TLS backend patched for OpenSSL 3.5+."
+  fi
+}
+patch_qt_openssl_asn1_opaque
+
 # Build qtbase first
 echo "Building qtbase..."
 # Ensure qtbase has a CMakeLists.txt; try to auto-fix before failing
