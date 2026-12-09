@@ -466,6 +466,15 @@ private:
     // One port reset per initialization sequence / per scheduled hotplug retry.
     int m_usbRecoverCount = 0;
     static constexpr int MAX_USB_RECOVERIES = 1;
+    // How often a dead fd may be reopened on a node that still exists. A
+    // re-enumeration destroys the fd but recreates the name, so EIO is not a
+    // reason to wait for a removal; a genuinely wedged chip still gives up.
+    static constexpr int MAX_NODE_REOPENS = 5;
+    int m_nodeReopenCount = 0;
+    std::atomic<bool> m_nodeRecoveryPending{false};
+    // Re-resolve the tty and reopen it after the fd died. The node may come back
+    // seconds later (ch341 rebinds asynchronously), so this polls a few times.
+    void scheduleNodeRecovery(bool restart = true);
     // resolvedPortName receives the tty that exists AFTER the reset: the kernel
     // may re-probe ch341-uart as ttyUSB1 when ttyUSB0 is still being torn down,
     // so the caller must not keep using the old name.
@@ -474,11 +483,13 @@ private:
     // busnum/devnum), and the reverse lookup by that path.
     static QString usbDeviceSysPathForTty(const QString &ttyName);
     static QString ttyForUsbDeviceSysPath(const QString &usbDevSysPath);
-    // st_rdev of the opened node. A re-enumeration can recreate the SAME name
-    // (ttyUSB0) as a different device; the old fd is dead while the path still
-    // exists, so name/path comparison alone cannot detect it.
-    static quint64 deviceNumberForPath(const QString &path);
-    quint64 m_currentSerialRdev = 0;
+    // USB address (sysfs devnum) of the opened node. A re-enumeration can recreate
+    // the SAME name (ttyUSB0) as a different device; the old fd is dead while the
+    // path still exists, so name/path comparison alone cannot detect it. st_rdev is
+    // useless for this: /dev/ttyUSB0 is always 188:0 no matter which physical device
+    // it points at, while devnum is reassigned on every enumeration.
+    static int usbDevNumForTty(const QString &ttyName);
+    int m_currentSerialDevNum = -1;
     // Last known USB device path; survives tty renames so recovery can still
     // address /dev/bus/usb even when the old /dev/ttyUSB* is already gone.
     QString m_lastUsbDevSysPath;
