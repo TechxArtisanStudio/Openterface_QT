@@ -53,11 +53,16 @@ static constexpr uint8_t SCANCODE_SCROLLLOCK = 0x47;
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
-#include <QProcess>
 #include <memory>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+
+#ifdef __linux__
+#include <string.h>
+#include <sys/ioctl.h>
+#include <linux/usbdevice_fs.h>
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1175,37 +1180,36 @@ void SerialPortManager::initializeCH32V208Sync(const QString &portName) {
 }
 
 // Improved async CH9329 connection attempt
-// On this hardware the CH9329 sits behind a CH340 bridge whose RTS/DTR outputs are not
-// wired to the chip's reset pin: A/B testing showed the chip keeps answering CMD_GET_INFO
-// while either line is held, so a modem-line pulse cannot recover a wedged chip.
-// The only software lever left is to force the converter to re-enumerate: drop
-// "authorized" on its USB device node, then restore it. That tears the tty down and
-// re-probes ch341-uart, which resets the UART state on the bridge side. The device node
-// name is preserved (same USB path), and the sibling UVC device on the same hub is
-// untouched.
-bool SerialPortManager::performUsbPortReenumeration(const QString &portName)
+// The CH9329 sits behind a CH340 bridge whose RTS/DTR outputs are not wired to the
+// chip's reset pin: A/B testing showed the chip keeps answering CMD_GET_INFO while
+// either line is held, so a modem-line pulse cannot recover a wedged chip.
+// The remaining software lever is a kernel-level USB port reset (USBDEVFS_RESET), which
+// tears the tty down and makes the kernel re-probe ch341-uart, resetting the bridge's
+// UART state. On this hardware that needs no privilege escalation: the packaged udev
+// rule tags 1a86:7523 with "uaccess", so the logged-in user already owns the
+// /dev/bus/usb node. If that access is missing the call reports once and falls through
+// to the normal retry path -- the app never asks for a password and never spawns a
+// privileged helper.
+bool SerialPortManager::performUsbPortReset(const QString &portName)
 {
 #ifdef __linux__
     const QString ttyName = QFileInfo(portName).fileName();
     if (ttyName.isEmpty()) {
-        qCWarning(log_core_serial_conn) << "USB recovery skipped: cannot derive tty name from" << portName;
+        qCWarning(log_core_serial_conn) << "USB reset skipped: cannot derive tty name from" << portName;
         return false;
     }
 
-    // /sys/class/tty/ttyUSB0/device resolves to .../1-1.2/1-1.2:1.0/ttyUSB0 — the tty child of the
-    // interface. Both the interface node and the tty dir either lack an "authorized" attribute or
-    // would only unbind the driver without re-enumerating, so climb to the USB device node, which
-    // is the one whose "authorized" attribute actually drives re-enumeration.
-    const QString sysPath = QFileInfo("/sys/class/tty/" + ttyName + "/device").canonicalFilePath();
-    if (sysPath.isEmpty()) {
-        qCWarning(log_core_serial_conn) << "USB recovery skipped: no sysfs entry for" << portName;
+    // /sys/class/tty/ttyUSB0/device resolves to .../1-1.2/1-1.2:1.0/ttyUSB0 -- the tty child of
+    // the interface. Climb to the USB device node: only that directory carries busnum/devnum,
+    // which is what /dev/bus/usb/<bus>/<dev> is addressed by.
+    QString devPath = QFileInfo("/sys/class/tty/" + ttyName + "/device").canonicalFilePath();
+    if (devPath.isEmpty()) {
+        qCWarning(log_core_serial_conn) << "USB reset skipped: no sysfs entry for" << portName;
         return false;
     }
-
-    QString devPath = sysPath;
     for (int hop = 0; hop < 6; ++hop) {
         const QString name = QFileInfo(devPath).fileName();
-        if (!name.contains(':') && QFileInfo::exists(devPath + "/authorized")) {
+        if (!name.contains(':') && QFileInfo::exists(devPath + "/busnum") && QFileInfo::exists(devPath + "/devnum")) {
             break;  // <bus>-<port>: the USB device node
         }
         const int slash = devPath.lastIndexOf('/');
@@ -1215,69 +1219,66 @@ bool SerialPortManager::performUsbPortReenumeration(const QString &portName)
         }
         devPath = devPath.left(slash);
     }
-
-    const QString authFile = devPath + "/authorized";
-    if (!QFileInfo::exists(authFile)) {
-        qCWarning(log_core_serial_conn) << "USB recovery skipped: no authorized attribute at" << authFile;
+    if (devPath.isEmpty() || !QFileInfo::exists(devPath + "/busnum")) {
+        qCWarning(log_core_serial_conn) << "USB reset skipped: cannot locate USB device node for" << portName;
         return false;
     }
 
-    // Release the tty first: deauthorizing a node that is still open leaves the ch341
-    // driver in a half-torn state and the re-probe can fail.
+    auto readSysfsInt = [&devPath](const char *attr) -> int {
+        QFile f(devPath + "/" + QLatin1String(attr));
+        if (!f.open(QIODevice::ReadOnly)) {
+            return -1;
+        }
+        bool ok = false;
+        const int v = QString::fromLatin1(f.readAll()).trimmed().toInt(&ok);
+        return ok ? v : -1;
+    };
+    const int busNum = readSysfsInt("busnum");
+    const int devNum = readSysfsInt("devnum");
+    if (busNum < 0 || devNum < 0) {
+        qCWarning(log_core_serial_conn) << "USB reset skipped: cannot read bus/dev numbers from" << devPath;
+        return false;
+    }
+    const QString usbNode = QString("/dev/bus/usb/%1/%2")
+                                .arg(busNum, 3, 10, QLatin1Char('0'))
+                                .arg(devNum, 3, 10, QLatin1Char('0'));
+
+    // Release the tty first: the kernel has to unbind ch341 before the port reset can
+    // re-probe it, and an open handle would keep reading from the stale state.
     closePortInternal();
 
-    auto setAuthorized = [&authFile](const char *value) -> bool {
-        // Plain POSIX write: sysfs attributes reject ftruncate, so avoid QFile's truncating open.
-        const QByteArray payload(value);
-        const QByteArray path = authFile.toLocal8Bit();
-        const int fd = ::open(path.constData(), O_WRONLY);
-        if (fd >= 0) {
-            const ssize_t written = ::write(fd, payload.constData(), static_cast<size_t>(payload.size()));
-            ::close(fd);
-            if (written == payload.size()) {
-                return true;
-            }
-        }
-        // sysfs attributes are root-only 0644, so the normal desktop case needs an escalation
-        // path. sudo -n never prompts; if it is unavailable we simply fall back to the retry loop.
-        QProcess p;
-        p.start("sudo", {"-n", "tee", authFile});
-        if (!p.waitForStarted(2000)) {
-            qCWarning(log_core_serial_conn) << "USB recovery: cannot write" << authFile
-                                            << "and sudo is unavailable:" << p.errorString();
-            return false;
-        }
-        p.write(payload);
-        p.closeWriteChannel();
-        p.waitForFinished(3000);
-        if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
-            qCWarning(log_core_serial_conn) << "USB recovery: escalating write to" << authFile
-                                            << "failed, stderr:" << QString::fromLocal8Bit(p.readAllStandardError()).trimmed();
-            return false;
-        }
-        return true;
-    };
-
-    qCWarning(log_core_serial_conn) << "CH9329 not answering at any baudrate - forcing USB re-enumeration of" << devPath;
-
-    if (!setAuthorized("0")) {
+    const QByteArray nodePath = usbNode.toLocal8Bit();
+    int fd = ::open(nodePath.constData(), O_WRONLY);
+    if (fd < 0) {
+        fd = ::open(nodePath.constData(), O_RDWR);
+    }
+    if (fd < 0) {
+        const int err = errno;
+        qCWarning(log_core_serial_conn) << "USB reset skipped: cannot open" << usbNode
+                                        << ":" << QString::fromLocal8Bit(strerror(err))
+                                        << "- the uaccess tag on 1a86:7523 is what grants this";
         return false;
     }
-    QThread::msleep(1500);
 
-    if (!setAuthorized("1")) {
-        qCWarning(log_core_serial_conn) << "USB recovery: device left deauthorized, re-authorizing failed";
+    errno = 0;
+    const int rc = ::ioctl(fd, USBDEVFS_RESET, 0);
+    const int err = errno;
+    ::close(fd);
+    if (rc < 0) {
+        qCWarning(log_core_serial_conn) << "USB reset of" << usbNode << "failed:"
+                                        << QString::fromLocal8Bit(strerror(err));
         return false;
     }
+
     // Give the kernel time to re-probe ch341-uart and recreate the tty node.
-    QThread::msleep(2000);
+    QThread::msleep(2500);
 
     if (!QFileInfo::exists("/sys/class/tty/" + ttyName)) {
-        qCWarning(log_core_serial_conn) << "USB recovery: tty" << ttyName << "did not come back after re-enumeration";
+        qCWarning(log_core_serial_conn) << "USB reset: tty" << ttyName << "did not come back";
         return false;
     }
 
-    qCInfo(log_core_serial_conn) << "USB re-enumeration completed - retrying CH9329 initialization from scratch";
+    qCInfo(log_core_serial_conn) << "USB port reset completed - retrying CH9329 initialization from scratch";
     return true;
 #else
     Q_UNUSED(portName);
@@ -1295,10 +1296,10 @@ void SerialPortManager::attemptCH9329Connection(const QString &portName, const Q
         qCWarning(log_core_serial_config) << "CH9329 initialization failed after" << maxCycles << "cycles";
 
         // WEDGED-CHIP RECOVERY: nothing is answered at any baudrate, so reopening the same port
-        // can never bring the chip back. Force a USB re-enumeration of the bridge once, then
-        // start over from cycle 0. Recovering this way is capped so an absent or genuinely dead
-        // device still falls through to the existing retry/give-up path.
-        if (m_usbRecoverCount < MAX_USB_RECOVERIES && performUsbPortReenumeration(portName)) {
+        // can never bring the chip back. Force one kernel-level USB port reset of the bridge
+        // (unprivileged, see performUsbPortReset) and start over from cycle 0. Capped so an
+        // absent or genuinely dead device still falls through to the retry/give-up path.
+        if (m_usbRecoverCount < MAX_USB_RECOVERIES && performUsbPortReset(portName)) {
             ++m_usbRecoverCount;
             attemptCH9329Connection(portName, baudOrder, 0, 0, maxCycles);
             return;
