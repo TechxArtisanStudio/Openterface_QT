@@ -298,6 +298,7 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     # Qt6 plugins -> ${RPMTOP}/SOURCES/qt6/plugins/imageformats and iconengines
     # Using common Qt6 plugin search directories
     "QTPLUGIN_SVG|Qt6 SVG image format plugin|libqsvg.so|WARNING|qt6/plugins/imageformats|${QT_PLUGIN_SEARCH_DIRS}"
+    "QTPLUGIN_JPEG|Qt6 JPEG image format plugin|libqjpeg.so|ERROR|qt6/plugins/imageformats|${QT_PLUGIN_SEARCH_DIRS}"
     "QTPLUGIN_SVGICON|Qt6 SVG icon engine plugin|libqsvgicon.so|WARNING|qt6/plugins/iconengines|${QT_PLUGIN_SEARCH_DIRS}"
     
     # Qt6 platform plugins -> ${RPMTOP}/SOURCES/qt6/plugins/platforms
