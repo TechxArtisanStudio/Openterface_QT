@@ -18,6 +18,20 @@ endif()
 
 project(openterfaceQT VERSION 1.0 LANGUAGES C CXX)
 
+# Application version reported by the binary (title bar / About / update check).
+# resources/version.h carries the default; packaging passes the same value it
+# uses for the package so both agree. Accept -DOPENTERFACE_VERSION=... or the
+# VERSION environment variable used by build-script/docker-build-deb.sh.
+if(NOT DEFINED OPENTERFACE_VERSION AND DEFINED ENV{VERSION} AND NOT "$ENV{VERSION}" STREQUAL "")
+    set(OPENTERFACE_VERSION "$ENV{VERSION}")
+endif()
+if(DEFINED OPENTERFACE_VERSION AND NOT "${OPENTERFACE_VERSION}" STREQUAL "")
+    add_compile_definitions(APP_VERSION="${OPENTERFACE_VERSION}")
+    message(STATUS "Application version override: ${OPENTERFACE_VERSION}")
+else()
+    message(STATUS "Application version: default from resources/version.h")
+endif()
+
 # Option to control static vs dynamic linking
 option(OPENTERFACE_BUILD_STATIC "Link libraries statically where possible" ON)
 option(OPENTERFACE_BUILD_UNIT_TESTS "Build the unit tests in tests/unit (needs Qt6::Test)" OFF)

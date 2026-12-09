@@ -884,6 +884,34 @@ QString VideoHid::getCurrentHIDPortChain() const
     return m_currentHIDPortChain;
 }
 
+void VideoHid::refreshHIDDevicePath()
+{
+    const QString chain = m_currentHIDPortChain.isEmpty()
+                              ? GlobalSetting::instance().getOpenterfacePortChain()
+                              : m_currentHIDPortChain;
+    if (chain.isEmpty()) {
+        return;
+    }
+
+    const QString previous = m_currentHIDDevicePath;
+    // Drop both the binding and the lookup cache; otherwise findMatchingHIDDevice
+    // hands back the same dead name it cached for this chain.
+    m_currentHIDDevicePath.clear();
+    m_cachedDevicePath.clear();
+    m_cachedPortChain.clear();
+
+    const QString hidPath = findMatchingHIDDevice(chain);
+    if (hidPath.isEmpty()) {
+        qCWarning(log_hid_device) << "HID device path refresh failed - no device for port chain:" << chain
+                                  << "(previous path:" << previous << ")";
+        return;
+    }
+
+    m_currentHIDDevicePath = hidPath;
+    qCInfo(log_hid_device) << "HID device path re-resolved:" << previous << "->" << hidPath
+                           << "port chain:" << chain;
+}
+
 bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
 {
     if (portChain.isEmpty()) {

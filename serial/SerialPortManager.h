@@ -466,7 +466,22 @@ private:
     // One port reset per initialization sequence / per scheduled hotplug retry.
     int m_usbRecoverCount = 0;
     static constexpr int MAX_USB_RECOVERIES = 1;
-    bool performUsbPortReset(const QString &portName);
+    // resolvedPortName receives the tty that exists AFTER the reset: the kernel
+    // may re-probe ch341-uart as ttyUSB1 when ttyUSB0 is still being torn down,
+    // so the caller must not keep using the old name.
+    bool performUsbPortReset(const QString &portName, QString *resolvedPortName = nullptr);
+    // /sys path of the USB device behind a tty (the directory that owns
+    // busnum/devnum), and the reverse lookup by that path.
+    static QString usbDeviceSysPathForTty(const QString &ttyName);
+    static QString ttyForUsbDeviceSysPath(const QString &usbDevSysPath);
+    // st_rdev of the opened node. A re-enumeration can recreate the SAME name
+    // (ttyUSB0) as a different device; the old fd is dead while the path still
+    // exists, so name/path comparison alone cannot detect it.
+    static quint64 deviceNumberForPath(const QString &path);
+    quint64 m_currentSerialRdev = 0;
+    // Last known USB device path; survives tty renames so recovery can still
+    // address /dev/bus/usb even when the old /dev/ttyUSB* is already gone.
+    QString m_lastUsbDevSysPath;
 
     // Port chain delayed clear to prevent race conditions during rapid hotplug
     QTimer* m_portChainClearTimer = nullptr;

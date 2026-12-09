@@ -57,6 +57,9 @@ static constexpr uint8_t SCANCODE_SCROLLLOCK = 0x47;
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#ifdef __linux__
+#include <sys/stat.h>
+#endif
 
 #ifdef __linux__
 #include <string.h>
@@ -819,7 +822,24 @@ bool SerialPortManager::switchSerialPortByPortChain(const QString& portChain)
         // Target restart detection is handled by the ConnectionWatchdog, which detects
         // communication timeouts and triggers RTS reset recovery. We don't need to force
         // close/reopen here for that case.
-        if (!m_currentSerialPortPath.isEmpty()
+        // A re-enumeration can rename the node (ttyUSB0 <-> ttyUSB1) while the device
+        // stays at the same USB port. The open fd is then attached to nothing and every
+        // write fails, so "path matches" alone is not a reason to skip the reopen.
+        const bool currentPathExists = !m_currentSerialPortPath.isEmpty()
+                                       && QFileInfo(m_currentSerialPortPath).exists();
+        // Same name can be a different device after re-enumeration: compare st_rdev.
+        const quint64 currentNodeId = deviceNumberForPath(selectedDevice.serialPortPath);
+        const bool nodeReplaced = currentNodeId != 0 && m_currentSerialRdev != 0
+                                  && currentNodeId != m_currentSerialRdev;
+        if (!m_currentSerialPortPath.isEmpty() && !currentPathExists) {
+            qCInfo(log_core_serial_conn) << "Serial node" << m_currentSerialPortPath
+                                         << "no longer exists - reopening at" << selectedDevice.serialPortPath;
+        } else if (nodeReplaced) {
+            qCInfo(log_core_serial_conn) << "Serial node" << selectedDevice.serialPortPath
+                                         << "was replaced by a new device instance - reopening";
+        }
+
+        if (currentPathExists && !nodeReplaced
             && m_currentSerialPortPath == selectedDevice.serialPortPath
             && isPortOpen() && ready.load()
             && m_portState.load() == SerialPortState::OPEN) {
@@ -1190,39 +1210,90 @@ void SerialPortManager::initializeCH32V208Sync(const QString &portName) {
 // /dev/bus/usb node. If that access is missing the call reports once and falls through
 // to the normal retry path -- the app never asks for a password and never spawns a
 // privileged helper.
-bool SerialPortManager::performUsbPortReset(const QString &portName)
+// /sys/class/tty/ttyUSB0/device resolves to .../1-1.2/1-1.2:1.0/ttyUSB0 -- the tty child of
+// the interface. Climb to the USB device node: only that directory carries busnum/devnum,
+// which is what /dev/bus/usb/<bus>/<dev> is addressed by.
+QString SerialPortManager::usbDeviceSysPathForTty(const QString &ttyName)
 {
-#ifdef __linux__
-    const QString ttyName = QFileInfo(portName).fileName();
-    if (ttyName.isEmpty()) {
-        qCWarning(log_core_serial_conn) << "USB reset skipped: cannot derive tty name from" << portName;
-        return false;
-    }
-
-    // /sys/class/tty/ttyUSB0/device resolves to .../1-1.2/1-1.2:1.0/ttyUSB0 -- the tty child of
-    // the interface. Climb to the USB device node: only that directory carries busnum/devnum,
-    // which is what /dev/bus/usb/<bus>/<dev> is addressed by.
     QString devPath = QFileInfo("/sys/class/tty/" + ttyName + "/device").canonicalFilePath();
     if (devPath.isEmpty()) {
-        qCWarning(log_core_serial_conn) << "USB reset skipped: no sysfs entry for" << portName;
-        return false;
+        return QString();
     }
     for (int hop = 0; hop < 6; ++hop) {
         const QString name = QFileInfo(devPath).fileName();
         if (!name.contains(':') && QFileInfo::exists(devPath + "/busnum") && QFileInfo::exists(devPath + "/devnum")) {
-            break;  // <bus>-<port>: the USB device node
+            return devPath;  // <bus>-<port>: the USB device node
         }
         const int slash = devPath.lastIndexOf('/');
         if (slash <= 0) {
-            devPath.clear();
-            break;
+            return QString();
         }
         devPath = devPath.left(slash);
     }
-    if (devPath.isEmpty() || !QFileInfo::exists(devPath + "/busnum")) {
-        qCWarning(log_core_serial_conn) << "USB reset skipped: cannot locate USB device node for" << portName;
-        return false;
+    return QString();
+}
+
+// Reverse of usbDeviceSysPathForTty: find the tty currently attached under a given USB
+// device path. After a port reset the kernel may hand out a different name (ttyUSB0 ->
+// ttyUSB1) while the physical port -- and therefore this sysfs path -- stays the same.
+QString SerialPortManager::ttyForUsbDeviceSysPath(const QString &usbDevSysPath)
+{
+    if (usbDevSysPath.isEmpty()) {
+        return QString();
     }
+    const QStringList names = QDir("/sys/class/tty")
+                                  .entryList(QStringList() << "ttyUSB*" << "ttyACM*",
+                                             QDir::Dirs | QDir::NoDotAndDotDot);
+    // Prefer the CH340 node; ttyACM* belongs to the CH32V208 variant.
+    for (const QString &prefix : {QStringLiteral("ttyUSB"), QStringLiteral("ttyACM")}) {
+        for (const QString &name : names) {
+            if (!name.startsWith(prefix)) {
+                continue;
+            }
+            const QString dev = QFileInfo("/sys/class/tty/" + name + "/device").canonicalFilePath();
+            if (!dev.isEmpty() && dev.startsWith(usbDevSysPath + QLatin1Char('/'))) {
+                return "/dev/" + name;
+            }
+        }
+    }
+    return QString();
+}
+
+quint64 SerialPortManager::deviceNumberForPath(const QString &path)
+{
+#ifdef __linux__
+    if (path.isEmpty()) {
+        return 0;
+    }
+    const QString full = path.startsWith("/dev/") ? path : "/dev/" + path;
+    struct stat st {};
+    if (::stat(full.toLocal8Bit().constData(), &st) != 0) {
+        return 0;
+    }
+    return static_cast<quint64>(st.st_rdev);
+#else
+    Q_UNUSED(path);
+    return 0;
+#endif
+}
+
+bool SerialPortManager::performUsbPortReset(const QString &portName, QString *resolvedPortName)
+{
+#ifdef __linux__
+    const QString ttyName = QFileInfo(portName).fileName();
+    QString devPath = ttyName.isEmpty() ? QString() : usbDeviceSysPathForTty(ttyName);
+    if (devPath.isEmpty()) {
+        // The node can already be gone by the time we get here (a previous reset
+        // renamed it, or udev re-created it with the next free number). Fall back to
+        // the USB device path captured while the port was still usable.
+        devPath = m_lastUsbDevSysPath;
+        if (devPath.isEmpty()) {
+            qCWarning(log_core_serial_conn) << "USB reset skipped: no sysfs entry for" << portName;
+            return false;
+        }
+        qCDebug(log_core_serial_conn) << "USB reset: using remembered USB device path" << devPath;
+    }
+    m_lastUsbDevSysPath = devPath;
 
     auto readSysfsInt = [&devPath](const char *attr) -> int {
         QFile f(devPath + "/" + QLatin1String(attr));
@@ -1270,18 +1341,30 @@ bool SerialPortManager::performUsbPortReset(const QString &portName)
         return false;
     }
 
-    // Give the kernel time to re-probe ch341-uart and recreate the tty node.
+    // Give the kernel time to re-probe ch341-uart and create the tty node again.
     QThread::msleep(2500);
 
-    if (!QFileInfo::exists("/sys/class/tty/" + ttyName)) {
-        qCWarning(log_core_serial_conn) << "USB reset: tty" << ttyName << "did not come back";
+    // Do not assume the old name is valid afterwards: the kernel hands out the next
+    // free index, and re-probing while ttyUSB0 is still being torn down often yields
+    // ttyUSB1. Resolve by the USB device path we just reset.
+    const QString newTty = ttyForUsbDeviceSysPath(devPath);
+    if (newTty.isEmpty()) {
+        qCWarning(log_core_serial_conn) << "USB reset: no tty came back under" << devPath;
         return false;
     }
-
-    qCInfo(log_core_serial_conn) << "USB port reset completed - retrying CH9329 initialization from scratch";
+    if (resolvedPortName) {
+        *resolvedPortName = newTty;
+    }
+    if (newTty != portName) {
+        qCInfo(log_core_serial_conn) << "USB port reset completed - serial node renamed"
+                                     << portName << "->" << newTty;
+    } else {
+        qCInfo(log_core_serial_conn) << "USB port reset completed - retrying CH9329 initialization from scratch";
+    }
     return true;
 #else
     Q_UNUSED(portName);
+    Q_UNUSED(resolvedPortName);
     return false;
 #endif
 }
@@ -1299,10 +1382,16 @@ void SerialPortManager::attemptCH9329Connection(const QString &portName, const Q
         // can never bring the chip back. Force one kernel-level USB port reset of the bridge
         // (unprivileged, see performUsbPortReset) and start over from cycle 0. Capped so an
         // absent or genuinely dead device still falls through to the retry/give-up path.
-        if (m_usbRecoverCount < MAX_USB_RECOVERIES && performUsbPortReset(portName)) {
-            ++m_usbRecoverCount;
-            attemptCH9329Connection(portName, baudOrder, 0, 0, maxCycles);
-            return;
+        if (m_usbRecoverCount < MAX_USB_RECOVERIES) {
+            QString recoveredPort;
+            if (performUsbPortReset(portName, &recoveredPort)) {
+                ++m_usbRecoverCount;
+                // The reset may have produced a different node name; carrying on with the
+                // old one would fail with ENOENT forever.
+                attemptCH9329Connection(recoveredPort.isEmpty() ? portName : recoveredPort,
+                                        baudOrder, 0, 0, maxCycles);
+                return;
+            }
         }
 
         // HOTPLUG FIX: Instead of leaving ready=false permanently, schedule a delayed retry
@@ -1344,6 +1433,12 @@ void SerialPortManager::attemptCH9329Connection(const QString &portName, const Q
             // HOTPLUG FIX: Reset retry counter on success
             m_initRetryCount = 0;
             m_usbRecoverCount = 0;
+            // Remember which USB port this tty sits on: after a later reset the node may
+            // come back under a new name, and this path is what we use to find it.
+            const QString workingDevPath = usbDeviceSysPathForTty(QFileInfo(portName).fileName());
+            if (!workingDevPath.isEmpty()) {
+                m_lastUsbDevSysPath = workingDevPath;
+            }
             m_pendingInitPortName.clear();
             m_pendingInitBaudrate = 0;
 
@@ -2250,6 +2345,9 @@ void SerialPortManager::openSerialPortInThread(bool& openResult, QSerialPort::Se
             // triggering USB bus reset (which causes USB drive to drop on shared hub).
             // RTS is kept enabled — used by factory reset and hardware recovery.
             serialPort->setDataTerminalReady(false);
+            // Remember which device instance this fd belongs to; a later reopen check
+            // compares st_rdev because a re-enumeration can reuse the same node name.
+            m_currentSerialRdev = deviceNumberForPath(serialPort->portName());
             break;
         }
         
@@ -2293,6 +2391,8 @@ void SerialPortManager::closePortInternal(bool deleteAfterClose) {
     // ZOMBIE STATE FIX: Reset TX failure counter when port is closed.
     // This ensures fresh start after recovery or hotplug reconnect.
     m_consecutiveTxFailures.store(0);
+    // The device instance this fd belonged to is gone with the close.
+    m_currentSerialRdev = 0;
 
     // CRITICAL: Transition to CLOSING state immediately to block new open attempts
     SerialPortState previousState = m_portState.exchange(SerialPortState::CLOSING);
@@ -2410,40 +2510,35 @@ void SerialPortManager::completePortCloseCleanup() {
         m_hotplugHandler->CancelAutoConnectAttempts();
     }
 
-    // Check if there are any available ports before emitting the status signal
-    // This prevents showing "NA" when the system is simply transitioning between ports
-    bool hasAvailablePorts = false;
-    QString firstAvailablePort;
+    // Only report the KVM serial bridge, never "the first serial port on the system".
+    // Most desktops also expose a built-in /dev/ttyS0, and that is what the status bar
+    // used to show after a disconnect even though nothing was connected to it.
+    QString kvmSerialPort;
     for (const QSerialPortInfo &info : QSerialPortInfo::availablePorts()) {
-        if (!info.portName().isEmpty()) {
-            hasAvailablePorts = true;
-            firstAvailablePort = info.portName();
+        if (info.portName().isEmpty()) {
+            continue;
+        }
+        const quint16 vid = info.vendorIdentifier();
+        const quint16 pid = info.productIdentifier();
+        if (vid == 0x1A86 && (pid == 0x7523 || pid == 0xFE0C)) {
+            kvmSerialPort = info.portName();
             break;
         }
     }
 
-    // Only emit "NA" if no ports are available, otherwise emit the first available port
-    if (!hasAvailablePorts) {
-        // Notify listeners that port is not available
+    if (kvmSerialPort.isEmpty()) {
+        // Notify listeners that no KVM serial port is present
         emit connectedPortChanged("NA", 0);
     } else {
-        // Find and emit the first available port with its baudrate instead of "Searching" to reduce delay
-        for (const QSerialPortInfo &info : QSerialPortInfo::availablePorts()) {
-            if (!info.portName().isEmpty()) {
-                // Emit the actual port name and baudrate immediately to reduce UI delay
-                int currentBaud = (serialPort && serialPort->isOpen()) ? serialPort->baudRate() : 0;
-                emit connectedPortChanged(info.portName(), currentBaud);
-                
-                // Schedule a timeout to revert to "Not Connected" if no device connects within a reasonable time
-                QTimer::singleShot(3000, this, [this, info]() {
-                    // Only update status if we're still in the disconnected state and no actual connection happened
-                    if (ready == false && serialPort && serialPort->isOpen() == false) {
-                        emit connectedPortChanged("NA", 0);
-                    }
-                });
-                break;
+        int currentBaud = (serialPort && serialPort->isOpen()) ? serialPort->baudRate() : 0;
+        emit connectedPortChanged(kvmSerialPort, currentBaud);
+
+        // Schedule a timeout to revert to "Not Connected" if no device connects within a reasonable time
+        QTimer::singleShot(3000, this, [this, kvmSerialPort]() {
+            if (ready == false && serialPort && serialPort->isOpen() == false) {
+                emit connectedPortChanged("NA", 0);
             }
-        }
+        });
     }
     
     // Stop watchdog while port is closed (thread-safe)
@@ -4093,6 +4188,25 @@ void SerialPortManager::handleSerialError(QSerialPort::SerialPortError error)
         qCWarning(log_core_serial_conn) << "Device present but malfunctioning (error code 8) —"
                                           << "awaiting ResourceError to trigger RTS recovery";
         // Don't change port state — error 6 will follow and trigger recovery
+    } else if (errorString.contains("No such file or directory") || errorString.contains("No such device")) {
+        // A re-enumeration renumbered the tty (ttyUSB0 <-> ttyUSB1) and this fd now
+        // refers to nothing. The device itself is still there, so no hotplug "change"
+        // is emitted; without this branch the worker keeps reading a dead fd until the
+        // application restarts. Follow the remembered USB port to the current node.
+        const QString currentName = serialPort ? serialPort->portName() : QString();
+        const QString currentNode = currentName.startsWith("/dev/") ? currentName : "/dev/" + currentName;
+        const QString renamed = ttyForUsbDeviceSysPath(m_lastUsbDevSysPath);
+        const bool currentNodeGone = currentName.isEmpty() || !QFileInfo(currentNode).exists();
+        if (currentNodeGone && !renamed.isEmpty() && QFileInfo(renamed).fileName() != QFileInfo(currentNode).fileName()) {
+            qCInfo(log_core_serial_conn) << "Serial node renamed after re-enumeration:" << currentName
+                                         << "->" << renamed << "- reinitializing";
+            closePortInternal();
+            m_initRetryCount = 0;
+            m_usbRecoverCount = 0;
+            initializeCH9329Async(renamed, GlobalSetting::instance().getSerialPortBaudrate());
+        } else {
+            qCDebug(log_core_serial_conn) << "Transient serial error logged but state machine not changed:" << errorString;
+        }
     } else {
         // Other transient errors (UnknownError, TimeoutError, etc.)
         qCDebug(log_core_serial_conn) << "Transient serial error logged but state machine not changed:" << errorString;
