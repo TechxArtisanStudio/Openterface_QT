@@ -313,7 +313,7 @@ QList<TextElement> ScreenAnalyzer::extractTextWithPositions(const QImage& frame)
             int left, top, right, bottom;
             ri->BoundingBox(level, &left, &top, &right, &bottom);
 
-            const char* word = ri->GetUTF8Text(level);
+            char* word = ri->GetUTF8Text(level);
             float confidence = ri->Confidence(level);
 
             if (word && strlen(word) > 0) {
@@ -341,7 +341,7 @@ QList<TextElement> ScreenAnalyzer::extractTextWithPositions(const QImage& frame)
                 }
             }
 
-            delete[] word;
+            tesseract::TessBaseAPI::DeleteText(word);
         }
 
         // Move to next word
@@ -846,7 +846,7 @@ QString ScreenAnalyzer::extractTerminalText(const QImage& frame)
 
     if (outText) {
         terminalText = QString::fromUtf8(outText);
-        delete[] outText;
+        tesseract::TessBaseAPI::DeleteText(outText);
     }
 
     // Restore default PSM mode for subsequent general OCR calls
@@ -906,7 +906,7 @@ QString ScreenAnalyzer::extractTextFromRegion(const QImage& region)
     char* outText = m_tesseract->GetUTF8Text();
     if (outText) {
         text = QString::fromUtf8(outText);
-        delete[] outText;
+        tesseract::TessBaseAPI::DeleteText(outText);
     }
 
     m_tesseract->SetPageSegMode(savedPSM);
@@ -1901,7 +1901,7 @@ bool ScreenAnalyzer::detectShellPrompt(const QImage& frame, QString& promptText)
     }
 
     QString text = QString::fromUtf8(outText).trimmed();
-    delete[] outText;
+    tesseract::TessBaseAPI::DeleteText(outText);
 
     if (text.isEmpty()) {
         return false;

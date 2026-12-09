@@ -81,8 +81,9 @@ public:
     bool IsAtBeginningOf(PageIteratorLevel level) const;
     void BoundingBox(PageIteratorLevel level, int *left, int *top,
                      int *right, int *bottom) const;
-    /// Returns a NUL terminated UTF-8 string the caller must release with
-    /// delete[] (same contract as TessResultIteratorGetUTF8Text).
+    /// Returns a NUL terminated UTF-8 string; release it with
+    /// TessBaseAPI::DeleteText, which routes the free back to the library's
+    /// own allocator (same contract as TessResultIteratorGetUTF8Text).
     char *GetUTF8Text(PageIteratorLevel level) const;
     float Confidence(PageIteratorLevel level) const;
     bool Next(PageIteratorLevel level);
@@ -117,8 +118,13 @@ public:
                   int bytes_per_pixel, int bytes_per_line);
     int Recognize(void *monitor);
     ResultIterator *GetIterator();
-    /// Caller releases the result with delete[].
+    /// Caller releases the result with DeleteText().
     char *GetUTF8Text();
+    /// Releases a string handed out by GetUTF8Text() or the iterator version.
+    /// The buffer is allocated inside libtesseract, so free it there: on Windows
+    /// the DLL is MSVC-built while the app is MinGW, and a local delete[] would
+    /// corrupt the heap (0xc0000374) instead of returning memory to its owner.
+    static void DeleteText(char *text);
     bool SetVariable(const char *name, const char *value);
     void SetPageSegMode(PageSegMode mode);
     PageSegMode GetPageSegMode() const;

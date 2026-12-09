@@ -40,6 +40,7 @@ using SetImageFn = void (*)(void *, const unsigned char *, int, int, int, int);
 using RecognizeFn = int (*)(void *, void *);
 using GetIteratorFn = void *(*)(void *);
 using GetTextFn = char *(*)(void *);
+using DeleteTextFn = void (*)(char *);
 using SetVariableFn = bool (*)(void *, const char *, const char *);
 using SetPsmFn = void (*)(void *, int);
 using GetPsmFn = int (*)(void *);
@@ -68,6 +69,7 @@ struct Backend {
     RecognizeFn recognize = nullptr;
     GetIteratorFn getIterator = nullptr;
     GetTextFn getText = nullptr;
+    DeleteTextFn deleteText = nullptr;
     SetVariableFn setVariable = nullptr;
     SetPsmFn setPsm = nullptr;
     GetPsmFn getPsm = nullptr;
@@ -156,6 +158,7 @@ struct Backend {
                             && grab("TessBaseAPIRecognize", &recognize)
                             && grab("TessBaseAPIGetIterator", &getIterator)
                             && grab("TessBaseAPIGetUTF8Text", &getText)
+                            && grab("TessDeleteText", &deleteText)
                             && grab("TessBaseAPISetVariable", &setVariable)
                             && grab("TessBaseAPISetPageSegMode", &setPsm)
                             && grab("TessBaseAPIGetPageSegMode", &getPsm)
@@ -381,6 +384,18 @@ char *TessBaseAPI::GetUTF8Text()
     if (!m_handle || !b.ok || !b.getText)
         return nullptr;
     return b.getText(m_handle);
+}
+
+void TessBaseAPI::DeleteText(char *text)
+{
+    if (!text)
+        return;
+    Backend &b = backend();
+    if (b.ok && b.deleteText)
+        b.deleteText(text);
+    // Without the symbol the string is deliberately leaked: releasing it with
+    // the application's own delete[] would corrupt the heap when the library
+    // uses a different C++ runtime (the Windows case).
 }
 
 bool TessBaseAPI::SetVariable(const char *name, const char *value)
