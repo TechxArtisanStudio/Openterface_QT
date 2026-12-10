@@ -644,6 +644,19 @@ cmake .. \
     -DFFMPEG_PREFIX=/usr/lib/aarch64-linux-gnu
 ```
 
+**Gentoo:**
+```bash
+cmake .. \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DOPENTERFACE_BUILD_STATIC=OFF \
+    -DUSE_SHARED_FFMPEG=ON \
+    -DFFMPEG_PREFIX=/usr \
+    -DUSE_GSTREAMER=ON \
+    -DCMAKE_SUPPRESS_REGENERATION=ON
+```
+
+> **Note:** do not pass `-DGSTREAMER_PREFIX` on Gentoo — the manual detection path only looks in `${prefix}/lib`, while Gentoo installs into `/usr/lib64`, so the build links without `libgstvideo`. Leaving it unset falls back to `pkg-config`. Also: `dev-qt/qtmultimedia` must be built with `USE=v4l`, or Qt enumerates zero video devices, and `CMAKE_SUPPRESS_REGENERATION=ON` avoids the CMake ≥ 4.3 / Qt ≥ 6.11 `regenerate-during-build` loop. See [Gentoo Build Guide](gentoo_installation.md) for the whole flow, including the ebuild.
+
 ---
 
 ## Troubleshooting
