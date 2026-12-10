@@ -218,6 +218,12 @@ private:
     QString m_currentCameraPortChain;  // Track the port chain of current camera device
     QString m_lastActiveCameraPortChain;  // HOTPLUG FIX (修复十一): Saved port chain before deactivation
     qint64 m_lastFrameTimestamp = 0;   // Timestamp (ms since epoch) of last received frame
+    // Capture mode of the backend that was running before a runtime backend
+    // switch. The new backend reuses it instead of its own default mode, which
+    // the connected bridge may not support (MS2109 hands back a stream that does
+    // not match 1280x720 caps and the pane stays black).
+    QSize m_preservedSwitchResolution;
+    int m_preservedSwitchFps = 0;
     QList<QCameraDevice> m_availableCameraDevices;
     QTimer* m_frameTimeoutTimer = nullptr;  // Detects when no frames are received
     bool m_frameTimeoutWarningShown = false;  // Only warn once per session

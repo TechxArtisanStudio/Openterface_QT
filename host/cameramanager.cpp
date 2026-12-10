@@ -523,6 +523,24 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
     qCInfo(log_ui_camera) << "Switching multimedia backend"
                           << backendIdString(current) << "->" << backendIdString(wanted);
 
+    // Remember the mode the running backend actually negotiated. GStreamer's
+    // direct-capture path otherwise falls back to its built-in 1280x720 default,
+    // and a bridge that is streaming 1080p (MS2109) then returns data that does
+    // not match those caps: jpegdec reports "Not a JPEG file" and the pipeline
+    // never prerolls.
+    const int activeWidth = GlobalVar::instance().getCaptureWidth();
+    const int activeHeight = GlobalVar::instance().getCaptureHeight();
+    const int activeFps = GlobalVar::instance().getCaptureFps();
+    if (activeWidth > 0 && activeHeight > 0) {
+        m_preservedSwitchResolution = QSize(activeWidth, activeHeight);
+        m_preservedSwitchFps = activeFps > 0 ? activeFps : 0;
+        qCInfo(log_ui_camera) << "Preserving capture mode across the switch:"
+                              << m_preservedSwitchResolution << m_preservedSwitchFps;
+    } else {
+        m_preservedSwitchResolution = QSize();
+        m_preservedSwitchFps = 0;
+    }
+
     // Tear down the current capture and handler.
     stopCamera();
     if (m_backendHandler) {
@@ -576,6 +594,11 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
 
     qCInfo(log_ui_camera) << "Backend switch to" << backendIdString(wanted)
                           << (ok ? "completed" : "created, but capture did not start");
+
+    // The switch is over: later capture starts (hotplug, device change) go back
+    // to selecting their own mode.
+    m_preservedSwitchResolution = QSize();
+    m_preservedSwitchFps = 0;
 
     if (!ok && errorMessage) {
         *errorMessage = QStringLiteral("Backend '%1' is active but capture could not be restarted")
@@ -2188,9 +2211,18 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
                 gstHandler->setCurrentDevicePortChain(detectedPortChain);
                 gstHandler->setCurrentDevice(devicePath);
                 // Ensure the GStreamer backend has sensible defaults for resolution and framerate
-                // if not otherwise configured. Use 1280x720@30 as a safe default.
+                // if not otherwise configured. Use 1280x720@30 as a safe default, but keep the
+                // mode of the backend we are switching away from when we have one.
                 QSize defaultResolution(1280, 720);
                 int defaultFramerate = 30;
+                if (m_preservedSwitchResolution.isValid()) {
+                    defaultResolution = m_preservedSwitchResolution;
+                    if (m_preservedSwitchFps > 0) {
+                        defaultFramerate = m_preservedSwitchFps;
+                    }
+                    qCDebug(log_ui_camera) << "Reusing pre-switch capture mode"
+                                           << defaultResolution << defaultFramerate;
+                }
                 gstHandler->setResolutionAndFramerate(defaultResolution, defaultFramerate);
                 qCDebug(log_ui_camera) << "GStreamer default resolution/framerate set to" << defaultResolution << defaultFramerate;
                 gstHandler->startCamera();
