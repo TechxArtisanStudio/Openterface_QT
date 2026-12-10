@@ -142,7 +142,10 @@ public:
     // Switch the multimedia backend at runtime: persists the preference,
     // recreates the backend handler and re-attaches the current video output
     // on the same device. Returns false and fills errorMessage on failure.
-    bool switchBackend(const QString& name, QString* errorMessage = nullptr);
+    // forceRestart re-opens capture even when the requested backend is already
+    // active, so a capture-mode change can be applied without changing backend.
+    bool switchBackend(const QString& name, QString* errorMessage = nullptr,
+                       bool forceRestart = false);
     // Mode the active backend asked the device for (invalid when unknown).
     QSize currentCaptureResolution() const;
     int currentCaptureFramerate() const;
@@ -195,7 +198,7 @@ private:
     // Body of switchBackend(). allowRollback is false for the rollback attempt
     // itself, so a rollback that also fails cannot recurse forever.
     bool applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
-                            QString* errorMessage, bool allowRollback);
+                            QString* errorMessage, bool allowRollback, bool forceRestart = false);
     // True when this build can actually create a handler for the type and the
     // platform has a capture path for it.
     static bool isBackendSupported(MultimediaBackendType type);

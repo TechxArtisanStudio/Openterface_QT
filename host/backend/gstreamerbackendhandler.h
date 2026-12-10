@@ -95,6 +95,9 @@ public:
     
     // Resolution and framerate configuration
     void setResolutionAndFramerate(const QSize& resolution, int framerate);
+
+    QSize captureResolution() const override { return m_currentResolution; }
+    int captureFramerate() const override { return m_currentFramerate; }
     
     // Video scaling and render rectangle configuration
     void updateVideoRenderRectangle(const QSize& widgetSize);

@@ -519,15 +519,26 @@ bool CameraManager::isBackendSupported(MultimediaBackendType type)
 #endif
 }
 
-bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
+bool CameraManager::switchBackend(const QString& name, QString* errorMessage, bool forceRestart)
 {
     const QString target = name.trimmed().toLower();
     return applyBackendSwitch(MultimediaBackendFactory::parseBackendType(target), name,
-                              errorMessage, /*allowRollback=*/true);
+                              errorMessage, /*allowRollback=*/true, forceRestart);
+}
+
+QSize CameraManager::currentCaptureResolution() const
+{
+    return m_backendHandler ? m_backendHandler->captureResolution() : QSize();
+}
+
+int CameraManager::currentCaptureFramerate() const
+{
+    return m_backendHandler ? m_backendHandler->captureFramerate() : 0;
 }
 
 bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
-                                       QString* errorMessage, bool allowRollback)
+                                       QString* errorMessage, bool allowRollback,
+                                       bool forceRestart)
 {
     const QString target = requestedName.trimmed().toLower();
 #ifdef Q_OS_WIN
@@ -565,25 +576,38 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // Persist first so a freshly created handler (and the next launch) picks it up.
     GlobalSetting::instance().setMediaBackend(target);
 
-    if (m_backendHandler && current == wanted) {
+    if (m_backendHandler && current == wanted && !forceRestart) {
         qCInfo(log_ui_camera) << "Multimedia backend already" << backendIdString(wanted)
                               << "- nothing to switch";
         return true;
     }
 
-    qCInfo(log_ui_camera) << "Switching multimedia backend"
-                          << backendIdString(current) << "->" << backendIdString(wanted);
+    if (forceRestart && m_backendHandler && current == wanted) {
+        qCInfo(log_ui_camera) << "Restarting capture on" << backendIdString(wanted)
+                              << "to apply the capture mode change";
+    } else {
+        qCInfo(log_ui_camera) << "Switching multimedia backend"
+                              << backendIdString(current) << "->" << backendIdString(wanted);
+    }
 
-    // Remember the mode the running backend actually negotiated. GStreamer's
+    // Remember the mode the running backend actually opened. GStreamer's
     // direct-capture path otherwise falls back to its built-in 1280x720 default,
     // and a bridge that is streaming 1080p (MS2109) then returns data that does
     // not match those caps: jpegdec reports "Not a JPEG file" and the pipeline
     // never prerolls.
-    const int activeWidth = GlobalVar::instance().getCaptureWidth();
-    const int activeHeight = GlobalVar::instance().getCaptureHeight();
-    const int activeFps = GlobalVar::instance().getCaptureFps();
-    if (activeWidth > 0 && activeHeight > 0) {
-        m_preservedSwitchResolution = QSize(activeWidth, activeHeight);
+    //
+    // Use the handler's own mode, not GlobalVar: GlobalVar carries the *signal*
+    // mode reported over HID (e.g. 1024x768), which is not what FFmpeg opened in
+    // capture_mode=auto (it opens the device maximum, 1920x1080).
+    QSize activeMode = currentCaptureResolution();
+    int activeFps = currentCaptureFramerate();
+    if (!activeMode.isValid()) {
+        activeMode = QSize(GlobalVar::instance().getInputWidth(),
+                           GlobalVar::instance().getInputHeight());
+        activeFps = qRound(GlobalVar::instance().getInputFps());
+    }
+    if (activeMode.isValid() && activeMode.width() > 0 && activeMode.height() > 0) {
+        m_preservedSwitchResolution = activeMode;
         m_preservedSwitchFps = activeFps > 0 ? activeFps : 0;
         qCInfo(log_ui_camera) << "Preserving capture mode across the switch:"
                               << m_preservedSwitchResolution << m_preservedSwitchFps;
@@ -2245,9 +2269,23 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
 
                 // Get device path and configuration via helper
                 QString devicePath;
-                QSize resolution(0, 0); // Auto-detect maximum resolution  
+                // Default: let FFmpeg pick the largest mode the device offers
+                // (1920x1080 for the MS2109 bridge). In "signal" capture mode the
+                // target's own mode is requested instead, so the pipeline decodes
+                // 1024x768 natively instead of receiving the bridge's upscale.
+                QSize resolution(0, 0);
                 int framerate = 0; // Default to auto-detect
-                
+
+                if (GlobalSetting::instance().isSignalCaptureMode()) {
+                    const QSize desired(GlobalVar::instance().getInputWidth(),
+                                        GlobalVar::instance().getInputHeight());
+                    if (desired.isValid() && desired.width() > 0 && desired.height() > 0) {
+                        resolution = desired;
+                        qCDebug(log_ui_camera) << "Capture mode 'signal': requesting"
+                                               << resolution << "instead of the device maximum";
+                    }
+                }
+
                 // Try to get user-configured framerate from GlobalVar (set via videopage)
                 int configuredFps = GlobalVar::instance().getCaptureFps();
                 if (configuredFps > 0) {
@@ -2376,7 +2414,19 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
                 // mode of the backend we are switching away from when we have one.
                 QSize defaultResolution(1280, 720);
                 int defaultFramerate = 30;
-                if (m_preservedSwitchResolution.isValid()) {
+                if (GlobalSetting::instance().isSignalCaptureMode()) {
+                    const QSize signal(GlobalVar::instance().getInputWidth(),
+                                       GlobalVar::instance().getInputHeight());
+                    if (signal.isValid()) {
+                        defaultResolution = signal;
+                        const int inputFps = qRound(GlobalVar::instance().getInputFps());
+                        if (inputFps > 0) {
+                            defaultFramerate = inputFps;
+                        }
+                        qCDebug(log_ui_camera) << "Capture mode 'signal': using" << defaultResolution
+                                               << defaultFramerate << "instead of 1280x720@30";
+                    }
+                } else if (m_preservedSwitchResolution.isValid()) {
                     defaultResolution = m_preservedSwitchResolution;
                     if (m_preservedSwitchFps > 0) {
                         defaultFramerate = m_preservedSwitchFps;

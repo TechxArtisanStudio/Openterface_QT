@@ -181,6 +181,7 @@ FFmpegBackendHandler::FFmpegBackendHandler(QObject *parent)
     connect(m_performanceTimer, &QTimer::timeout, this, [this]() {
         if (m_frameCount > 0) {
             double actualFps = m_frameCount / 5.0;
+            m_measuredFps = actualFps;
             
             // Get target framerate for comparison
             int targetFps = m_currentFramerate > 0 ? m_currentFramerate : 0;
@@ -535,6 +536,7 @@ bool FFmpegBackendHandler::startDirectCapture(const QString& devicePath, const Q
     m_streamTimeBase = 0;
     m_timeSyncInitialized = false;
     m_detectedFrameIntervalMs = 0;
+    m_measuredFps = 0.0;
     m_ptsFrameCount = 0;
     m_lastForceDisplayTime = 0;
     m_frameCount = 0;
@@ -550,6 +552,12 @@ bool FFmpegBackendHandler::startDirectCapture(const QString& devicePath, const Q
     // Delegate to capture manager
     if (m_captureManager && m_captureManager->StartCapture(devicePath, resolution, framerate)) {
         m_captureRunning = true;
+
+        // Record what was actually opened: the capture manager falls back to the
+        // device maximum (or 30 fps) when the caller passes an empty/invalid mode,
+        // so asking it what it settled on keeps captureResolution() truthful.
+        m_currentResolution = m_captureManager->GetCurrentResolution();
+        m_currentFramerate = m_captureManager->GetCurrentFramerate();
         
         // Notify hotplug handler that capture is running
         if (m_hotplugHandler) {
@@ -569,9 +577,20 @@ bool FFmpegBackendHandler::startDirectCapture(const QString& devicePath, const Q
     return false;
 }
 
-void FFmpegBackendHandler::stopDirectCapture()
+int FFmpegBackendHandler::captureFramerate() const
 {
-    {
+    // m_currentFramerate is the rate we asked for, and the device may clamp it
+    // (1080p MJPEG tops out at 30 fps on the MS2109), so a report based on it
+    // claims 60 fps while frames arrive at 30. Prefer the measured rate once one
+    // 5 s window has elapsed.
+    if (m_measuredFps >= 1.0) {
+        return qRound(m_measuredFps);
+    }
+    return m_currentFramerate;
+}
+
+void FFmpegBackendHandler::stopDirectCapture()
+{    {
         QMutexLocker locker(&m_mutex);
 
         if (!m_captureRunning) {

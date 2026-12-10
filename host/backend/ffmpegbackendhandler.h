@@ -278,6 +278,7 @@ private:
     QString m_currentDevicePortChain;  // Track port chain for hotplug detection
     QSize m_currentResolution;
     int m_currentFramerate;
+    double m_measuredFps = 0.0;   // last 5 s window, 0 until the first measurement
     bool m_captureRunning;
     int m_videoStreamIndex;
     

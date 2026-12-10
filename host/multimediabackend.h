@@ -101,8 +101,7 @@ public:
     virtual void cleanupCamera();
 
     // Format and frame rate handling
-    virtual QList<int> getSupportedFrameRates(const QCameraFormat& format) const;
-    virtual bool isFrameRateSupported(const QCameraFormat& format, int frameRate) const;
+    virtual QList<int> getSupportedFrameRates(const QCameraFormat& format) const;    virtual bool isFrameRateSupported(const QCameraFormat& format, int frameRate) const;
     virtual int getOptimalFrameRate(const QCameraFormat& format, int desiredFrameRate) const;
     virtual void validateCameraFormat(const QCameraFormat& format) const;
     virtual QCameraFormat selectOptimalFormat(const QList<QCameraFormat>& formats, 

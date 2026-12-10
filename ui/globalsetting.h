@@ -65,6 +65,12 @@ public:
     
     void setHardwareAcceleration(const QString &hwAccel);
     QString getHardwareAcceleration() const;
+
+    // "auto"   - let the backend pick its own mode (FFmpeg opens the largest one)
+    // "signal" - capture at the mode the target actually sends, as reported over HID
+    void setCaptureMode(const QString &mode);
+    QString getCaptureMode() const;
+    bool isSignalCaptureMode() const;
     
     void setScalingQuality(const QString &quality);
     QString getScalingQuality() const;
