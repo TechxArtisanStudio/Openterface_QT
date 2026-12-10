@@ -195,8 +195,8 @@ under a second on a Mini-KVM at 1920x1080).
 
 ## Switching the media backend
 
-`ffmpeg` is the default. There are two ways to change it, and neither takes
-effect inside the running process:
+`ffmpeg` is the default. On a release build there are two ways to change it, and
+neither takes effect inside the running process:
 
 ```bash
 openterfaceQT --backend gstreamer    # for one launch; the choice is persisted
@@ -207,13 +207,68 @@ same `[video] mediaBackend` key and carries its own warning underneath:
 *"Changing media backend requires application restart to take effect."* Quit
 and start the application again.
 
-There is **no hot switch in 0.5.34**: that tree has no
+0.5.34 cannot switch while it runs: that tree has no
 `CameraManager::switchBackend()`, and the installed binary contains no such
-symbol (`nm -DC /usr/bin/openterfaceQT | grep -c switchBackend` → `0`). The
-`main` branch adds it and exposes it as the MCP tool `video_backend_set`, which
-tears capture down and restarts it on the same device in place (`switched:
-true`, frames return within a few seconds). That path is not reachable from the
-GUI, so with a release build a restart is required either way.
+symbol (`nm -DC /usr/bin/openterfaceQT | grep -c switchBackend` → `0`).
+
+### Live switching on the `main` branch (9999)
+
+`main` adds `CameraManager::switchBackend()` and exposes it as the MCP tool
+`video_backend_set`. It persists the choice, remembers the capture mode the
+running backend negotiated, stops capture, recreates the handler, re-attaches
+the pane and restarts capture on the same device — no restart of the
+application. On Gentoo amd64 with a Mini-KVM streaming 1024x768@60:
+
+| direction | `video_backend_set` call | first frame after the call |
+|---|---|---|
+| ffmpeg → gstreamer | 1.49–1.51 s | 1.51–1.57 s |
+| gstreamer → ffmpeg | 0.44–0.48 s | 0.50–0.54 s |
+
+Six back-to-back switches left no stale handler, no crash and no broken serial
+link (`ttyUSB0@9600` stayed up), and the GStreamer pipeline kept the device mode
+(`Creating GStreamer pipeline ... resolution: 1024 x 768 framerate: 60`, logged
+right after `Preserving capture mode across the switch: QSize(1024, 768) 60`)
+instead of falling back to its built-in 1280x720 default.
+
+Note that `--mcp-start` alone starts the **stdio** transport on this branch; the
+SSE endpoint used by the example below needs the port as well:
+
+```bash
+openterfaceQT --mcp-start --mcp-sse-port 8080
+```
+
+```jsonc
+// tools/call video_backend_get
+{"active": "ffmpeg", "configured": "ffmpeg", "supported": ["ffmpeg", "gstreamer"],
+ "source_width": 1024, "source_height": 768,        // negotiated capture mode
+ "frame_width": 1920, "frame_height": 1080,        // size delivered to the pane
+ "streaming": true, "has_frame": true}
+
+// tools/call video_backend_set
+{"backend": "gstreamer"}
+→ {"active": "gstreamer", "configured": "gstreamer", "switched": true, "has_frame": true}
+```
+
+`frame_width`/`frame_height` is what reaches the pane: GStreamer scales the
+1024x768 source to the overlay with `videoscale` (1333x748 for a 1333x748 pane),
+FFmpeg hands over the decoded 1920x1080 frame and lets the pane scale it. Read
+`source_width`/`source_height` when you need the capture mode.
+
+Only the two backends this build can actually capture with are accepted, and the
+check happens **before** anything is torn down or written to the settings file:
+
+- an unknown name (`"v4l2"`) is rejected with `Unsupported backend ...`;
+- a name that parses but has no capture path here (`"qtmultimedia"` — the legacy
+  Qt handler has no V4L2 camera backend on a stock build) is rejected with
+  `Backend 'qtmultimedia' is not available in this build (supported: ffmpeg,
+  gstreamer)`;
+- if a switch is accepted but capture does not come back within two 4 s windows,
+  the previous backend is restored and the persisted key is rolled back with it,
+  so the next launch still starts with a working picture.
+
+The GUI path is unchanged in `main`: `VideoPage::onMediaBackendChanged()` only
+stores `[video] mediaBackend`, so the combo still says a restart is required.
+Live switching is reachable through the MCP/API path only.
 
 ## Kernel requirements
 

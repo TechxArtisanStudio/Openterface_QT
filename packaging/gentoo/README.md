@@ -49,6 +49,17 @@ pipeline then fails at parse time (`no element "v4l2src"`) and the backend
 silently falls back to `videotestsrc`, showing colour bars at 30 fps while the
 log still says `Pipeline started successfully`.
 
+**The 9999 build switches backend without a restart, and that path is
+guarded.** `main` has `CameraManager::switchBackend()`, exposed as the MCP tool
+`video_backend_set` (start with `--mcp-start --mcp-sse-port 8080`; the flag
+alone only opens the stdio transport). A switch takes 0.4–1.6 s on this
+hardware. Names this build cannot capture with — including `qtmultimedia`,
+which `parseBackendType()` accepts as a legacy value — are rejected *before*
+capture is torn down or the preference is written, and a switch whose capture
+does not come back is rolled back to the previous backend together with the
+persisted key. The *Preferences* combo is unchanged and still only stores the
+setting.
+
 **`GSTREAMER_PREFIX` is intentionally not set.** `cmake/GStreamer.cmake` treats
 any existing prefix as a manual installation and searches only
 `${prefix}/lib/libgst*.so`. Gentoo installs into `/usr/lib64`, so
