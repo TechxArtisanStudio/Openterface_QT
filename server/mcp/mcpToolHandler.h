@@ -96,6 +96,8 @@ private:
     QJsonObject toolEdidSet(const QJsonObject& args);
     QJsonObject toolDeviceList(const QJsonObject& args);
     QJsonObject toolDeviceSelect(const QJsonObject& args);
+    QJsonObject toolVideoBackendGet(const QJsonObject& args);
+    QJsonObject toolVideoBackendSet(const QJsonObject& args);
 
     // --- Helpers ---
     static QJsonObject textResult(const QString& text);

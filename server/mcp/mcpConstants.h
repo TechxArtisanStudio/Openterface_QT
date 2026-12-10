@@ -78,6 +78,8 @@
 #define MCP_TOOL_EDID_SET                  "edid_set"
 #define MCP_TOOL_DEVICE_LIST               "device_list"
 #define MCP_TOOL_DEVICE_SELECT             "device_select"
+#define MCP_TOOL_VIDEO_BACKEND_GET         "video_backend_get"
+#define MCP_TOOL_VIDEO_BACKEND_SET         "video_backend_set"
 
 // Default Named Pipe Name
 #define MCP_DEFAULT_PIPE_NAME "openterface-mcp"

@@ -31,6 +31,8 @@
 #include "../device/HotplugMonitor.h"
 #include "../serial/SerialPortManager.h"
 #include <QGraphicsVideoItem>
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QThread>
 #include <algorithm>
@@ -432,6 +434,155 @@ bool CameraManager::isGStreamerBackend() const
 bool CameraManager::isFFmpegBackend() const
 {
     return m_backendHandler && m_backendHandler->getBackendType() == MultimediaBackendType::FFmpeg;
+}
+
+namespace {
+
+// Stable, machine readable identifier for a backend type ("ffmpeg", "gstreamer", ...).
+// MultimediaBackendFactory::backendTypeToString() deliberately returns display
+// names ("FFmpeg", "GStreamer") which are not suitable for config / MCP payloads.
+QString backendIdString(MultimediaBackendType type)
+{
+    switch (type) {
+        case MultimediaBackendType::FFmpeg:          return QStringLiteral("ffmpeg");
+        case MultimediaBackendType::GStreamer:       return QStringLiteral("gstreamer");
+        case MultimediaBackendType::QtMultimedia:    return QStringLiteral("qtmultimedia");
+        case MultimediaBackendType::MediaFoundation: return QStringLiteral("mediafoundation");
+        case MultimediaBackendType::Qt:              return QStringLiteral("qt");
+        default:                                     return QStringLiteral("unknown");
+    }
+}
+
+} // namespace
+
+// Spin the event loop briefly so backend worker threads / pull timers can
+// deliver a frame, and report whether one arrived.
+static bool waitForFirstFrame(CameraManager* manager, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!manager->getLatestOriginalFrame().isNull()) {
+            return true;
+        }
+        QThread::msleep(20);
+    }
+    return false;
+}
+
+QString CameraManager::currentBackendName() const
+{
+    if (!m_backendHandler) {
+        return QString();
+    }
+    return backendIdString(m_backendHandler->getBackendType());
+}
+
+QString CameraManager::configuredBackendName() const
+{
+    const QString name = GlobalSetting::instance().getMediaBackend().trimmed().toLower();
+    return name.isEmpty() ? QStringLiteral("ffmpeg") : name;
+}
+
+bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
+{
+    const QString target = name.trimmed().toLower();
+    const MultimediaBackendType wanted = MultimediaBackendFactory::parseBackendType(target);
+
+    if (wanted == MultimediaBackendType::Unknown) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Unsupported backend '%1' (supported: ffmpeg, gstreamer)")
+                                .arg(name);
+        }
+        return false;
+    }
+
+#ifdef Q_OS_WIN
+    // Windows builds force the FFmpeg backend (Media Foundation is incompatible
+    // with this camera), so switching is a no-op there.
+    if (errorMessage) {
+        *errorMessage = QStringLiteral("Backend switching is not supported on Windows "
+                                       "(FFmpeg is forced)");
+    }
+    return false;
+#else
+    const MultimediaBackendType current = m_backendHandler
+        ? m_backendHandler->getBackendType()
+        : MultimediaBackendType::Unknown;
+
+    // Persist first so a freshly created handler (and the next launch) picks it up.
+    GlobalSetting::instance().setMediaBackend(target);
+
+    if (m_backendHandler && current == wanted) {
+        qCInfo(log_ui_camera) << "Multimedia backend already" << backendIdString(wanted)
+                              << "- nothing to switch";
+        return true;
+    }
+
+    qCInfo(log_ui_camera) << "Switching multimedia backend"
+                          << backendIdString(current) << "->" << backendIdString(wanted);
+
+    // Tear down the current capture and handler.
+    stopCamera();
+    if (m_backendHandler) {
+        disconnect(m_backendHandler.get(), nullptr, this, nullptr);
+        m_backendHandler.reset();
+    }
+
+    initializeBackendHandler();
+    if (!m_backendHandler) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Failed to create the '%1' backend handler").arg(target);
+        }
+        return false;
+    }
+
+    // Reset the render mode flags so the new backend wires its own path.
+    if (m_videoPane) {
+        m_videoPane->enableDirectFFmpegMode(false);
+        m_videoPane->enableDirectGStreamerMode(false);
+    }
+
+    // Re-attach the video output and restart capture on the same device.
+    auto startCaptureNow = [this]() -> bool {
+        if (m_videoPane) {
+            return initializeCameraWithVideoOutput(m_videoPane, /*startCapture=*/true);
+        }
+        if (m_graphicsVideoOutput) {
+            return initializeCameraWithVideoOutput(m_graphicsVideoOutput);
+        }
+        return false;
+    };
+
+    bool ok = startCaptureNow();
+
+    // Some backends create their pipeline fine but deliver no buffers on the
+    // first attempt right after the previous backend released the device
+    // (observed with GStreamer on V4L2). Retry the capture once before giving up.
+    if (ok && !waitForFirstFrame(this, 4000)) {
+        qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
+                                 << "- restarting capture once";
+        stopCamera();
+        if (m_videoPane) {
+            m_videoPane->enableDirectFFmpegMode(false);
+            m_videoPane->enableDirectGStreamerMode(false);
+        }
+        ok = startCaptureNow();
+        if (ok) {
+            ok = waitForFirstFrame(this, 4000);
+        }
+    }
+
+    qCInfo(log_ui_camera) << "Backend switch to" << backendIdString(wanted)
+                          << (ok ? "completed" : "created, but capture did not start");
+
+    if (!ok && errorMessage) {
+        *errorMessage = QStringLiteral("Backend '%1' is active but capture could not be restarted")
+                            .arg(target);
+    }
+    return ok;
+#endif
 }
 
 #ifdef Q_OS_WIN
@@ -1883,6 +2034,9 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
         qCWarning(log_ui_camera) << "Cannot initialize camera with null VideoPane";
         return false;
     }
+
+    // Remember the pane so a runtime backend switch can re-attach it.
+    m_videoPane = videoPane;
 
     // Wire up frame timestamp tracking (for test framework and streaming detection)
     connect(videoPane, &VideoPane::newVideoFrameReceived,

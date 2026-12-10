@@ -125,6 +125,17 @@ public:
     
     // Video output refresh and hotplug support
     void refreshVideoOutput();
+
+    // --- Multimedia backend (FFmpeg / GStreamer) runtime control ---
+    // Identifier of the backend actually in use: "ffmpeg", "gstreamer", ...
+    // Empty when no backend handler exists yet.
+    QString currentBackendName() const;
+    // Identifier of the persisted preference (may differ from the active one).
+    QString configuredBackendName() const;
+    // Switch the multimedia backend at runtime: persists the preference,
+    // recreates the backend handler and re-attaches the current video output
+    // on the same device. Returns false and fills errorMessage on failure.
+    bool switchBackend(const QString& name, QString* errorMessage = nullptr);
     
 signals:
     void cameraActiveChanged(bool active);
@@ -194,6 +205,7 @@ private:
     // Member variables - FFmpeg backend only
     std::unique_ptr<MultimediaBackendHandler> m_backendHandler;
     QGraphicsVideoItem* m_graphicsVideoOutput;
+    VideoPane* m_videoPane = nullptr;   // last VideoPane wired to the backend
     int m_video_width;
     int m_video_height;
     QString filePath;
