@@ -528,11 +528,11 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
-        tool["description"] = "Switch the video backend at runtime, e.g. between \"ffmpeg\" and \"gstreamer\". Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Use video_backend_get to see the supported values and the current state. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Use video_backend_get to see the supported values and the current state. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
-        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" or \"gstreamer\""},
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" / \"gstreamer\" (Linux), \"ffmpeg\" / \"mediafoundation\" (Windows)"},
                                        {"enum", QJsonArray{"ffmpeg", "gstreamer"}}};
         schema["properties"] = props;
         schema["required"] = QJsonArray{"backend"};
@@ -1536,10 +1536,8 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
     }
     out["configured"] = m_cameraManager->configuredBackendName();
 #ifdef Q_OS_WIN
-    // Windows builds force the FFmpeg backend (Media Foundation is incompatible
-    // with this camera and GStreamer is not linked), so do not advertise a
-    // backend the switch tool will always reject.
-    out["supported"]  = QJsonArray{"ffmpeg"};
+    // Windows links FFmpeg (DirectShow) and Media Foundation only.
+    out["supported"]  = QJsonArray{"ffmpeg", "mediafoundation"};
 #else
     out["supported"]  = QJsonArray{"ffmpeg", "gstreamer"};
 #endif

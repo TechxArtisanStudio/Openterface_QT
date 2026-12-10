@@ -499,14 +499,18 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
     }
 
 #ifdef Q_OS_WIN
-    // Windows builds force the FFmpeg backend (Media Foundation is incompatible
-    // with this camera), so switching is a no-op there.
-    if (errorMessage) {
-        *errorMessage = QStringLiteral("Backend switching is not supported on Windows "
-                                       "(FFmpeg is forced)");
+    // Windows links two capture paths: FFmpeg (DirectShow) and Media Foundation.
+    // GStreamer and the legacy Qt paths are not available on this platform.
+    if (wanted != MultimediaBackendType::FFmpeg
+        && wanted != MultimediaBackendType::MediaFoundation) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Unsupported backend '%1' on Windows "
+                                           "(supported: ffmpeg, mediafoundation)")
+                                .arg(name);
+        }
+        return false;
     }
-    return false;
-#else
+#endif
     const MultimediaBackendType current = m_backendHandler
         ? m_backendHandler->getBackendType()
         : MultimediaBackendType::Unknown;
@@ -605,7 +609,6 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
                             .arg(target);
     }
     return ok;
-#endif
 }
 
 #ifdef Q_OS_WIN
@@ -623,10 +626,13 @@ bool CameraManager::isMediaFoundationBackend() const
 QImage CameraManager::getLatestOriginalFrame()
 {
 #ifdef Q_OS_WIN
-    // Windows: only the FFmpeg backend supports frame retrieval.
-    // QtBackendHandler and MfBackendHandler do not implement getLatestOriginalFrame().
+    // Windows: FFmpeg keeps its own frame buffer; Media Foundation delivers
+    // frames as QImage, cached in m_lastMfFrame.
     if (FFmpegBackendHandler* ffmpeg = getFFmpegBackend()) {
         return ffmpeg->getLatestOriginalFrame();
+    }
+    if (isMediaFoundationBackend() && !m_lastMfFrame.isNull()) {
+        return m_lastMfFrame;
     }
 #else
     // Linux / other platforms: dispatch based on the active backend type.
@@ -803,6 +809,21 @@ void CameraManager::initializeBackendHandler()
             // Qt backend setup - no longer needed for FFmpeg-only approach
 #ifdef Q_OS_WIN
             qCDebug(log_ui_camera) << "Windows platform - using FFmpeg backend";
+
+            // Media Foundation only hands frames over as QImage, so keep the last
+            // one and keep the frame-alive timestamp fresh. Without this the
+            // stream looks dead to has_frame / streaming checks and a backend
+            // switch would time out waiting for the first frame.
+            if (auto mfHandler = qobject_cast<MfBackendHandler*>(m_backendHandler.get())) {
+                connect(mfHandler, &MfBackendHandler::frameReadyImage, this,
+                        [this](const QImage& frame) {
+                            if (!frame.isNull()) {
+                                m_lastMfFrame = frame;
+                            }
+                            onNewVideoFrameReceived();
+                        }, Qt::UniqueConnection);
+                qCDebug(log_ui_camera) << "Media Foundation frame tracking connected";
+            }
 #endif
         } else {
             qCCritical(log_ui_camera) << "Failed to create backend handler - returned nullptr";
@@ -932,6 +953,12 @@ void CameraManager::stopCamera()
     if (m_frameTimeoutTimer) {
         m_frameTimeoutTimer->stop();
     }
+
+#ifdef Q_OS_WIN
+    // Drop the cached Media Foundation frame so has_frame does not keep
+    // reporting a stale picture after the capture was stopped.
+    m_lastMfFrame = QImage();
+#endif
 
     try {
         if (m_backendHandler) {

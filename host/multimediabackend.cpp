@@ -205,12 +205,17 @@ MultimediaBackendConfig MultimediaBackendHandler::getDefaultConfig() const
 
 MultimediaBackendType MultimediaBackendFactory::detectBackendType()
 {
-    // HOTPLUG FIX (2026-09): Force FFmpeg backend on Windows.
-    // Media Foundation backend fails with "Failed to set any media type" for the
-    // Openterface camera, causing complete video failure and broken hotplug recovery.
-    // FFmpeg backend is the only one that works reliably with this camera on Windows.
+    // FFmpeg (DirectShow) stays the default on Windows because Media Foundation
+    // rejects some bridge formats ("Failed to set any media type"), but the user
+    // can pick Media Foundation explicitly and switch at runtime.
 #ifdef Q_OS_WIN
-    qCDebug(log_multimedia_backend) << "Windows platform: forcing FFmpeg backend (MF is incompatible)";
+    const QString configured = GlobalSetting::instance().getMediaBackend().trimmed().toLower();
+    const MultimediaBackendType configuredType = parseBackendType(configured);
+    if (configuredType == MultimediaBackendType::MediaFoundation) {
+        qCDebug(log_multimedia_backend) << "Windows platform: using configured Media Foundation backend";
+        return MultimediaBackendType::MediaFoundation;
+    }
+    qCDebug(log_multimedia_backend) << "Windows platform: using FFmpeg (DirectShow) backend";
     return MultimediaBackendType::FFmpeg;
 #else
     QString backendName = GlobalSetting::instance().getMediaBackend();

@@ -9,6 +9,7 @@
 #include <QRect>
 #include <QList>
 #include <QSize>
+#include <QImage>
 #include <QVideoFrameFormat>
 #include "host/multimediabackend.h"
 #include "../device/DeviceInfo.h"
@@ -224,6 +225,11 @@ private:
     // not match 1280x720 caps and the pane stays black).
     QSize m_preservedSwitchResolution;
     int m_preservedSwitchFps = 0;
+#ifdef Q_OS_WIN
+    // Media Foundation pushes decoded frames through frameReadyImage() only, so
+    // keep the last one for has_frame / screenshot queries.
+    QImage m_lastMfFrame;
+#endif
     QList<QCameraDevice> m_availableCameraDevices;
     QTimer* m_frameTimeoutTimer = nullptr;  // Detects when no frames are received
     bool m_frameTimeoutWarningShown = false;  // Only warn once per session
