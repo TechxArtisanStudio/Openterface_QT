@@ -1535,7 +1535,14 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
         out["active"] = active;
     }
     out["configured"] = m_cameraManager->configuredBackendName();
+#ifdef Q_OS_WIN
+    // Windows builds force the FFmpeg backend (Media Foundation is incompatible
+    // with this camera and GStreamer is not linked), so do not advertise a
+    // backend the switch tool will always reject.
+    out["supported"]  = QJsonArray{"ffmpeg"};
+#else
     out["supported"]  = QJsonArray{"ffmpeg", "gstreamer"};
+#endif
     out["port_chain"] = m_cameraManager->getCurrentCameraPortChain();
     out["streaming"]  = m_cameraManager->isCameraStreaming();
 
