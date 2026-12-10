@@ -212,8 +212,15 @@ logind or elogind; on a plain OpenRC system without either it is a no-op and
 you have to use groups instead:
 
 ```bash
-usermod -aG usb,dialout "$USER"     # usb for hidraw, dialout for ttyUSB/ttyACM
+usermod -aG usb,dialout,uucp "$USER"   # usb: hidraw, dialout: ttyUSB/ttyACM, uucp: lock file
 ```
+
+`uucp` is not about the device node itself: `QSerialPort` creates a lock file
+`/run/lock/LCK..ttyUSB0` before opening the port, and Gentoo ships `/run/lock`
+as `root:uucp 0775`. Without that group the serial connection fails with
+`Permission error while locking the device`, which reads like a device
+permission problem but is not — see
+[the serial lock entry](#permission-error-while-locking-the-device-on-the-serial-port).
 
 Log out and back in, then re-plug the device. The IDs covered are
 `534d:2109` (Mini-KVM capture), `345f:2109` and `345f:2132` (KVM-GO capture),
@@ -288,6 +295,26 @@ recording is supported.
 
 `uaccess` did not apply (no logind/elogind, or you have not re-logged in).
 Use the group approach above and confirm with `ls -l /dev/hidraw*`.
+
+### `Permission error while locking the device` on the serial port
+
+The application logs `Open port failure: Permission denied (Error: 2)` right
+after `Found 1 available camera devices`, and the line above it says
+`Permission error while locking the device`. This is **not** the device node:
+opening `/dev/ttyUSB0` by hand works, because the failure happens on
+`/run/lock/LCK..ttyUSB0` that `QSerialPort` writes before it opens the port.
+Gentoo ships `/run/lock` as `root:uucp 0775`, so an unprivileged user needs the
+`uucp` group:
+
+```bash
+usermod -aG uucp "$USER"                          # then log out and back in
+sudo rm -f /run/lock/LCK..ttyUSB0                 # stale lock, left by a root run
+ls -ld /run/lock                                  # expect root:uucp drwxrwxr-x
+```
+
+The stale lock matters if the application was ever started with `sudo`: the lock
+file is created as `root` and a normal user cannot remove or replace it, so the
+error survives the group change until the file is deleted.
 
 ### Serial port disappears right after boot (Ubuntu/Mint only)
 

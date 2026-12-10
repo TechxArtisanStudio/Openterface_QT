@@ -57,9 +57,10 @@ the ebuild skips them. Add the dependency locally if you want translated UI.
 ## Open items before this could go to the Gentoo tree
 
 - `uaccess` only works with logind/elogind. On plain OpenRC the rules are a
-  no-op and users need `usermod -aG usb,dialout`. Either ship a group-based
-  rule variant behind a USE flag, or document the group fallback (currently in
-  `pkg_postinst`).
+  no-op and users need `usermod -aG usb,dialout,uucp` — `uucp` because
+  `QSerialPort` writes `/run/lock/LCK..ttyUSB0` and Gentoo ships `/run/lock` as
+  `root:uucp`. Either ship a group-based rule variant behind a USE flag, or
+  document the group fallback (currently in `pkg_postinst`).
 - No kernel `CONFIG_CHECK`: the three modules that can genuinely be missing are
   `USB_VIDEO_CLASS`, `USB_SERIAL_CH341` and `USB_ACM`, but a `linux-info`
   check would fail on systems without configured kernel sources. They are
