@@ -153,6 +153,11 @@ void MfBackendHandler::stopCamera()
     frameCounter_.store(0, std::memory_order_relaxed);
     emit fpsChanged(0.0);
 
+    {
+        QMutexLocker locker(&m_frameMutex);
+        m_lastFrame = QImage();
+    }
+
     if (captureManager_) {
         captureManager_->stopCapture();
     }
@@ -166,6 +171,11 @@ void MfBackendHandler::cleanupCamera()
         fpsTimer_->stop();
     }
     frameCounter_.store(0, std::memory_order_relaxed);
+
+    {
+        QMutexLocker locker(&m_frameMutex);
+        m_lastFrame = QImage();
+    }
 
     if (captureManager_) {
         captureManager_->stopCapture();
@@ -233,7 +243,25 @@ QStringList MfBackendHandler::getAvailableHardwareAccelerations() const
 void MfBackendHandler::onFrameReady(const QImage& frame)
 {
     frameCounter_.fetch_add(1, std::memory_order_relaxed);
+
+    if (!frame.isNull()) {
+        {
+            QMutexLocker locker(&m_frameMutex);
+            m_lastFrame = frame;
+        }
+        // The base class signal keeps CameraManager's frame-alive timestamp and
+        // the frame-timeout watchdog happy (Media Foundation renders outside the
+        // Qt graphics path, exactly like the GStreamer overlay case).
+        emit frameReceived();
+    }
+
     emit frameReadyImage(frame);
+}
+
+QImage MfBackendHandler::latestFrame() const
+{
+    QMutexLocker locker(&m_frameMutex);
+    return m_lastFrame;
 }
 
 void MfBackendHandler::onFpsTimerTick()

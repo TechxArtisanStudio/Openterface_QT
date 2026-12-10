@@ -627,11 +627,18 @@ QImage CameraManager::getLatestOriginalFrame()
 {
 #ifdef Q_OS_WIN
     // Windows: FFmpeg keeps its own frame buffer; Media Foundation delivers
-    // frames as QImage, cached in m_lastMfFrame.
+    // frames as QImage, so ask the handler that owns the capture session.
     if (FFmpegBackendHandler* ffmpeg = getFFmpegBackend()) {
         return ffmpeg->getLatestOriginalFrame();
     }
-    if (isMediaFoundationBackend() && !m_lastMfFrame.isNull()) {
+    if (isMediaFoundationBackend()) {
+        if (auto mf = qobject_cast<MfBackendHandler*>(m_backendHandler.get())) {
+            const QImage frame = mf->latestFrame();
+            if (!frame.isNull()) {
+                m_lastMfFrame = frame;
+                return frame;
+            }
+        }
         return m_lastMfFrame;
     }
 #else
@@ -814,6 +821,13 @@ void CameraManager::initializeBackendHandler()
             // one and keep the frame-alive timestamp fresh. Without this the
             // stream looks dead to has_frame / streaming checks and a backend
             // switch would time out waiting for the first frame.
+            //
+            // NOTE: Qt rejects Qt::UniqueConnection for functor connections
+            // ("unique connections require a pointer to member function of a
+            // QObject subclass" is logged and the connection is dropped), so
+            // this one stays a plain connect. The handler is recreated by
+            // initializeBackendHandler(), and Qt removes the connection when the
+            // old sender is destroyed, so duplicates cannot accumulate.
             if (auto mfHandler = qobject_cast<MfBackendHandler*>(m_backendHandler.get())) {
                 connect(mfHandler, &MfBackendHandler::frameReadyImage, this,
                         [this](const QImage& frame) {
@@ -821,7 +835,7 @@ void CameraManager::initializeBackendHandler()
                                 m_lastMfFrame = frame;
                             }
                             onNewVideoFrameReceived();
-                        }, Qt::UniqueConnection);
+                        });
                 qCDebug(log_ui_camera) << "Media Foundation frame tracking connected";
             }
 #endif

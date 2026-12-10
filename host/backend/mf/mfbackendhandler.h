@@ -8,6 +8,8 @@
 #include <QSize>
 #include <QMetaObject>
 #include <QTimer>
+#include <QImage>
+#include <QMutex>
 #include <atomic>
 #include <memory>
 
@@ -44,6 +46,11 @@ public:
     void setResolution(const QSize& resolution);
     void setFramerate(int framerate);
 
+    // Media Foundation is the only backend that hands frames over as QImage
+    // only, so the handler is the single place that owns the latest frame.
+    // CameraManager asks for it when a screenshot / has_frame probe arrives.
+    QImage latestFrame() const;
+
 signals:
     void frameReadyImage(const QImage& frame);
 
@@ -72,6 +79,11 @@ private:
     // must be atomic. The timer fires on the main thread to read and reset it.
     QTimer* fpsTimer_ = nullptr;
     std::atomic<qint64> frameCounter_{0};
+
+    // Last frame handed to onFrameReady. Guarded because the MCP tool handlers
+    // and the capture thread can both touch it.
+    mutable QMutex m_frameMutex;
+    QImage m_lastFrame;
 };
 
 #endif // MFBACKENDHANDLER_H
