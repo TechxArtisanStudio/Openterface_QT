@@ -240,7 +240,9 @@ openterfaceQT --mcp-start --mcp-sse-port 8080
 ```jsonc
 // tools/call video_backend_get
 {"active": "ffmpeg", "configured": "ffmpeg", "supported": ["ffmpeg", "gstreamer"],
- "source_width": 1024, "source_height": 768,        // negotiated capture mode
+ "capture_mode": "auto",
+ "signal_width": 1024, "signal_height": 768,        // mode the target sends (HID)
+ "capture_width": 1920, "capture_height": 1080,    // mode opened on the device
  "frame_width": 1920, "frame_height": 1080,        // size delivered to the pane
  "streaming": true, "has_frame": true}
 
@@ -249,10 +251,60 @@ openterfaceQT --mcp-start --mcp-sse-port 8080
 → {"active": "gstreamer", "configured": "gstreamer", "switched": true, "has_frame": true}
 ```
 
-`frame_width`/`frame_height` is what reaches the pane: GStreamer scales the
-1024x768 source to the overlay with `videoscale` (1333x748 for a 1333x748 pane),
-FFmpeg hands over the decoded 1920x1080 frame and lets the pane scale it. Read
-`source_width`/`source_height` when you need the capture mode.
+Three sizes are reported and they are not interchangeable:
+
+| field | meaning |
+|---|---|
+| `signal_width`/`signal_height` | the mode the target actually sends, read from the KVM's HID timing report. On a 1024x768 target this stays 1024x768 whatever the backend does |
+| `capture_width`/`capture_height` | the mode the active backend opened on `/dev/video0` |
+| `frame_width`/`frame_height` | the `QImage` handed to the pane. GStreamer has already scaled it to the overlay (`videoscale`), FFmpeg passes the decoded frame through, so both differ from the other two in different situations |
+
+In the default `capture_mode: "auto"` the two capture numbers disagree with the
+signal on purpose: FFmpeg's direct path asks for the largest mode the device
+offers (1920x1080 on the MS2109), so a 1024x768 target is captured as an upscale.
+GStreamer cannot auto-detect and instead receives the mode preserved across the
+switch, which is the signal mode (1024x768@60). See *Capture mode* below to make
+FFmpeg behave the same way.
+
+### Capture mode: `auto` vs `signal`
+
+On a release build FFmpeg always requests the device maximum, which on a
+Mini-KVM is 1920x1080 even when the target runs at 1024x768: the capture chip
+upscales the picture, so you pay to decode a 1080p frame that carries no extra
+detail. Set `[video] captureMode` to `signal` to capture at the target's own
+mode instead:
+
+```jsonc
+// tools/call video_backend_set — mode only, backend stays as it is
+{"capture_mode": "signal"}
+→ {"active": "ffmpeg", "capture_mode": "signal", "capture_width": 1024, "capture_height": 768}
+
+// both at once
+{"backend": "gstreamer", "capture_mode": "signal"}
+```
+
+The equivalent in the settings file is `[video] captureMode=signal` in
+`~/.config/Techxartisan/Openterface.conf`; `auto` is the default and keeps the
+previous behaviour. Because the mode is applied when capture is opened, the MCP
+call restarts capture even if the backend itself does not change.
+
+On a launch the target's mode is unknown until the KVM reports it over HID, a
+second or so after the camera opens, so the first capture always uses the device
+maximum. In `signal` mode that report triggers one re-open with the correct mode
+(`Capture mode 'signal': target is QSize(1024, 768) but capture runs at
+QSize(1920, 1080) - re-opening capture`). If the device then fails to deliver
+that mode, the app goes back to `auto` on its own rather than leaving a black
+window.
+
+`capture_fps` is measured over a 5 s window, not the value that was requested:
+asking for 1080p@60 on this bridge yields 30 fps, and the report says 30.
+
+`signal` is worth it mostly with GStreamer or on a slow host: 1024x768@60 is
+both sharper (no upscale) and cheaper to decode than 1920x1080@30. A mode the
+device cannot produce fails to open, in which case the previous mode is
+restored and capture is re-opened so the picture comes back.
+
+### Rejected values and rollback
 
 Only the two backends this build can actually capture with are accepted, and the
 check happens **before** anything is torn down or written to the settings file:

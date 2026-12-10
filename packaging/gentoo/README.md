@@ -60,6 +60,17 @@ does not come back is rolled back to the previous backend together with the
 persisted key. The *Preferences* combo is unchanged and still only stores the
 setting.
 
+**`video/captureMode` picks between the device maximum and the target's
+mode.** `auto` (default) is the historic behaviour: FFmpeg opens the largest
+mode the device offers, so a 1024x768 target is captured as a 1920x1080 upscale
+by the bridge. `signal` opens the mode reported over HID instead, which is
+sharper and cheaper to decode. Set it through `video_backend_set
+{"capture_mode": "signal"}` or `[video] captureMode=signal`; it restarts capture
+even when the backend stays the same. `video_backend_get` therefore reports
+`signal_width` (what the target sends), `capture_width` (what the backend opened)
+and `frame_width` (what reaches the pane) separately — they are three different
+numbers and conflating them is how the 1024x768/1920x1080 confusion starts.
+
 **`GSTREAMER_PREFIX` is intentionally not set.** `cmake/GStreamer.cmake` treats
 any existing prefix as a manual installation and searches only
 `${prefix}/lib/libgst*.so`. Gentoo installs into `/usr/lib64`, so
