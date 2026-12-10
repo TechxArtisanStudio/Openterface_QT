@@ -28,6 +28,17 @@ fi
 LICENSE="AGPL-3.0-only"
 SLOT="0"
 
+# GStreamer is always compiled in (see src_configure) and the backend can be
+# selected at run time with --backend or the Video Backend menu, so its
+# libraries and plugins are genuine run-time dependencies.
+# media-libs/gst-plugins-base supplies videoconvert and the ximagesink /
+# xvimagesink sinks; media-plugins/gst-plugins-v4l2 supplies v4l2src and
+# media-plugins/gst-plugins-jpeg supplies jpegdec. The two plugin packages are
+# easy to forget because neither the build nor the link step needs them: without
+# them the primary pipeline fails to parse with `no element "v4l2src"` and the
+# backend silently falls back to videotestsrc, so the window shows colour bars
+# at a healthy frame rate while the log still prints
+# "Pipeline started successfully".
 RDEPEND="
 	dev-libs/glib:2
 	dev-libs/libgudev
@@ -37,8 +48,12 @@ RDEPEND="
 	dev-qt/qtmultimedia:6[ffmpeg,v4l]
 	dev-qt/qtserialport:6
 	dev-qt/qtsvg:6
+	media-libs/gst-plugins-base:1.0
+	media-libs/gstreamer:1.0
 	media-libs/libglvnd
 	media-libs/libv4l
+	media-plugins/gst-plugins-jpeg:1.0
+	media-plugins/gst-plugins-v4l2:1.0
 	media-video/ffmpeg:=
 	virtual/libudev
 	virtual/udev
@@ -48,10 +63,7 @@ RDEPEND="
 	x11-libs/libxcb
 	x11-libs/libxkbcommon
 "
-DEPEND="${RDEPEND}
-	media-libs/gstreamer
-	media-libs/gst-plugins-base
-"
+DEPEND="${RDEPEND}"
 BDEPEND="
 	virtual/pkgconfig
 "

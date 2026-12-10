@@ -37,7 +37,16 @@ includes `<gst/gst.h>` and `<gst/app/gstappsink.h>` unconditionally, and AUTOMOC
 compiles that header into `mocs_compilation.cpp`, so
 `-DUSE_GSTREAMER=OFF` does not remove the dependency — it only removes a
 fallback backend while still requiring the headers. `media-libs/gstreamer` and
-`media-libs/gst-plugins-base` are therefore in `DEPEND`.
+`media-libs/gst-plugins-base` are therefore in `RDEPEND`.
+
+**The GStreamer plugins are run-time dependencies, not optional extras.** The
+backend is always compiled in and can be selected at any time from `--backend`
+or the *Video Backend* menu, so `media-plugins/gst-plugins-v4l2` (`v4l2src`)
+and `media-plugins/gst-plugins-jpeg` (`jpegdec`) belong in `RDEPEND`. They are
+easy to leave out because the build and link succeed without them: the primary
+pipeline then fails at parse time (`no element "v4l2src"`) and the backend
+silently falls back to `videotestsrc`, showing colour bars at 30 fps while the
+log still says `Pipeline started successfully`.
 
 **`GSTREAMER_PREFIX` is intentionally not set.** `cmake/GStreamer.cmake` treats
 any existing prefix as a manual installation and searches only

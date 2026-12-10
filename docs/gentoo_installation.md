@@ -1,8 +1,8 @@
 # Gentoo Linux — Building OpenterfaceQT from Source
 
 This guide covers Gentoo-specific build and install steps: the USE flags that
-actually matter, the exact CMake invocation, the kernel bits, and the four build
-traps that cost real time on a fresh (stable) amd64 system.
+actually matter, the exact CMake invocation, the kernel bits, and the build and
+run-time traps that cost real time on a fresh (stable) amd64 system.
 
 Verified on: Gentoo amd64, OpenRC, kernel `6.18.67-gentoo-dist-bin`,
 `qtbase-6.11.3-r2`, `qtmultimedia-6.11.3`, CMake 4.3.5, GCC 16.2.1.
@@ -75,11 +75,12 @@ emerge --ask --oneshot \
     dev-qt/qtbase dev-qt/qtmultimedia dev-qt/qtsvg dev-qt/qtserialport \
     dev-libs/libgudev dev-libs/libserialport dev-libs/libusb \
     media-libs/libv4l media-libs/gstreamer media-libs/gst-plugins-base \
+    media-plugins/gst-plugins-v4l2 media-plugins/gst-plugins-jpeg \
     media-video/ffmpeg x11-libs/libXi x11-libs/libXv x11-libs/libxkbcommon \
     dev-build/cmake virtual/pkgconfig
 ```
 
-Two of these are easy to miss and both break the build outright:
+Three of these are easy to miss and each one breaks something:
 
 - `dev-qt/qtbase` must be built with `USE=opengl`. The stable binpkg defaults
   to `-opengl`, and `Configuration.cmake` requires `Qt6::OpenGL` and
@@ -92,6 +93,11 @@ Two of these are easy to miss and both break the build outright:
   into `mocs_compilation.cpp`. `-DUSE_GSTREAMER=OFF` does not avoid it.
   On Gentoo this drags in `pango → freetype[harfbuzz]`; if portage complains,
   `echo 'media-libs/freetype harfbuzz png' >> /etc/portage/package.use/openterfaceqt`.
+- `media-plugins/gst-plugins-v4l2` and `media-plugins/gst-plugins-jpeg` are
+  **run-time** dependencies of the GStreamer backend — they provide `v4l2src`
+  and `jpegdec`. Neither the build nor the link needs them, so nothing fails at
+  install time; the symptom appears later as a colour-bar picture. See
+  [GStreamer backend shows colour bars](#gstreamer-backend-shows-colour-bars-instead-of-the-target-screen).
 
 ### 2. Configure
 
@@ -117,7 +123,7 @@ Why each non-obvious flag:
 | Flag | Why |
 |---|---|
 | `OPENTERFACE_BUILD_STATIC=OFF`, `USE_SHARED_FFMPEG=ON`, `FFMPEG_PREFIX=/usr` | Without them CMake looks for a static FFmpeg at `/opt/ffmpeg/lib/libavdevice.a` — the Windows packaging path — and configuration fails with `FFmpeg not found`. |
-| `USE_GSTREAMER=ON` | The GStreamer headers are included unconditionally (see above), so the backend is compiled in. Turning it off changes nothing at build time and only removes a fallback path. |
+| `USE_GSTREAMER=ON` | The GStreamer headers are included unconditionally (see above), so the backend is compiled in. Turning it off changes nothing at build time and only removes a fallback path. Because the backend is always there and always selectable from `--backend` or the *Video Backend* menu, its plugins are run-time dependencies, not optional extras. |
 | `CMAKE_SUPPRESS_REGENERATION=ON` | CMake ≥ 4.3 against Qt ≥ 6.11 can enter a `regenerate-during-build` loop: every ninja invocation re-runs CMake and the build sits at `[0/46]` for tens of minutes without compiling anything. This flag stops it. |
 | `ENABLE_QT_DEPLOY=OFF` | Skips windeployqt-style deployment, which is meaningless on Gentoo. |
 | *(no `GSTREAMER_PREFIX`)* | `cmake/GStreamer.cmake` treats an existing prefix as a manual installation and looks for `${prefix}/lib/libgst*.so` only. Gentoo keeps them in `/usr/lib64`, so passing `-DGSTREAMER_PREFIX=/usr` links without `libgstvideo` and the build dies at link time with `undefined reference to gst_video_overlay_set_window_handle`. Leaving the prefix unset falls through to `pkg-config`, which resolves the correct paths. |
@@ -239,6 +245,9 @@ ls /dev/video* /dev/ttyUSB* /dev/ttyACM* /dev/hidraw*
 # headless smoke test
 QT_QPA_PLATFORM=offscreen timeout 15 openterfaceQT 2>&1 | grep -E 'camera devices|first frame'
 # expect: Found 1 available camera devices … delivered its first frame
+
+# GStreamer backend only: the elements its primary pipeline needs
+gst-inspect-1.0 v4l2src >/dev/null && gst-inspect-1.0 jpegdec >/dev/null && echo "gst ok"
 ```
 
 ## Troubleshooting
@@ -290,6 +299,46 @@ A subtle one: `ffmpeg -devices` prints `DE video4linux2,v4l2 … output device`.
 `DE` means the format supports demux *and* mux, so V4L2 capture input is
 present; the "output device" wording misleads people into thinking only
 recording is supported.
+
+### GStreamer backend shows colour bars instead of the target screen
+
+You switched to the GStreamer backend (`--backend gstreamer` or *Control →
+Video Backend → GStreamer*) and the window now shows the `videotestsrc`
+colour-bar pattern — a stable picture at a healthy frame rate. The log explains
+it, but at warning level and only in the first second:
+
+```
+[W][opf.backend.gstreamer.pipelinefactory] Primary pipeline parse failed: "no element \"v4l2src\""
+[D][opf.backend.gstreamer.pipelinefactory] PipelineFactory: trying fallback pipeline "videotestsrc pattern=0 ..."
+[D][opf.backend.gstreamer] Pipeline started successfully with sink: "xvimagesink"
+[D][opf.backend.gstreamer] Realtime GStreamer FPS (last interval): 30
+```
+
+The fallback is a deliberate health path in the application, and it never
+surfaces a message in the UI, so a missing plugin is indistinguishable from a
+broken KVM unless you read the log. A stock Gentoo install only has
+`media-libs/gstreamer` and `media-libs/gst-plugins-base` (the build needs those
+headers), while `v4l2src` and `jpegdec` live in separate packages:
+
+```bash
+gst-inspect-1.0 v4l2src        # "No such element or plugin 'v4l2src'" = missing
+gst-inspect-1.0 jpegdec
+emerge -a media-plugins/gst-plugins-v4l2 media-plugins/gst-plugins-jpeg
+```
+
+After installing them and restarting the application, a working backend logs
+the primary pipeline and the sink it settled on:
+
+```
+PipelineFactory: trying primary pipeline "v4l2src device=/dev/video0 ... ! jpegdec ! videoconvert ... ! xvimagesink ..."
+PipelineFactory: primary pipeline created
+Pipeline started successfully with sink: "xvimagesink"
+```
+
+`xvimagesink` is expected on Gentoo: no Qt6 GStreamer sink is packaged, so the
+pipeline renders into an X window instead of a widget. The measured rate is
+23–25 fps at 1920×1080, slightly below the FFmpeg backend, which stays the
+default and is unaffected by any of this.
 
 ### `Permission denied` on `/dev/hidraw0` or `/dev/ttyUSB0`
 
