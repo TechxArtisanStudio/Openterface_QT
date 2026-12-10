@@ -28,9 +28,10 @@ fi
 LICENSE="AGPL-3.0-only"
 SLOT="0"
 
-# GStreamer is always compiled in (see src_configure) and the backend can be
-# selected at run time with --backend or the Video Backend menu, so its
-# libraries and plugins are genuine run-time dependencies.
+# GStreamer is always compiled in (see src_configure) and the backend is
+# selectable at the next start (--backend, or Preferences -> Video -> Media
+# Backend, which only stores the setting), so its libraries and plugins are
+# genuine run-time dependencies.
 # media-libs/gst-plugins-base supplies videoconvert and the ximagesink /
 # xvimagesink sinks; media-plugins/gst-plugins-v4l2 supplies v4l2src and
 # media-plugins/gst-plugins-jpeg supplies jpegdec. The two plugin packages are

@@ -14,6 +14,7 @@ The compile takes roughly 10 minutes on 4 cores, plus a minute for
 - [Option 1: ebuild from this repository (recommended)](#option-1-ebuild-from-this-repository-recommended)
 - [Option 2: Manual build](#option-2-manual-build)
 - [The one USE flag that decides whether video works](#the-one-use-flag-that-decides-whether-video-works)
+- [Switching the media backend](#switching-the-media-backend)
 - [Kernel requirements](#kernel-requirements)
 - [Device permissions](#device-permissions)
 - [Verify the installation](#verify-the-installation)
@@ -123,7 +124,7 @@ Why each non-obvious flag:
 | Flag | Why |
 |---|---|
 | `OPENTERFACE_BUILD_STATIC=OFF`, `USE_SHARED_FFMPEG=ON`, `FFMPEG_PREFIX=/usr` | Without them CMake looks for a static FFmpeg at `/opt/ffmpeg/lib/libavdevice.a` — the Windows packaging path — and configuration fails with `FFmpeg not found`. |
-| `USE_GSTREAMER=ON` | The GStreamer headers are included unconditionally (see above), so the backend is compiled in. Turning it off changes nothing at build time and only removes a fallback path. Because the backend is always there and always selectable from `--backend` or the *Video Backend* menu, its plugins are run-time dependencies, not optional extras. |
+| `USE_GSTREAMER=ON` | The GStreamer headers are included unconditionally (see above), so the backend is compiled in. Turning it off changes nothing at build time and only removes a fallback path. Because the backend is always there and selectable at the next start from `--backend` or the *Preferences → Video → Media Backend* combo, its plugins are run-time dependencies, not optional extras. |
 | `CMAKE_SUPPRESS_REGENERATION=ON` | CMake ≥ 4.3 against Qt ≥ 6.11 can enter a `regenerate-during-build` loop: every ninja invocation re-runs CMake and the build sits at `[0/46]` for tens of minutes without compiling anything. This flag stops it. |
 | `ENABLE_QT_DEPLOY=OFF` | Skips windeployqt-style deployment, which is meaningless on Gentoo. |
 | *(no `GSTREAMER_PREFIX`)* | `cmake/GStreamer.cmake` treats an existing prefix as a manual installation and looks for `${prefix}/lib/libgst*.so` only. Gentoo keeps them in `/usr/lib64`, so passing `-DGSTREAMER_PREFIX=/usr` links without `libgstvideo` and the build dies at link time with `undefined reference to gst_video_overlay_set_window_handle`. Leaving the prefix unset falls through to `pkg-config`, which resolves the correct paths. |
@@ -191,6 +192,28 @@ emerge --oneshot media-libs/libv4l dev-qt/qtmultimedia
 OpenterfaceQT does not need rebuilding — the multimedia plugin is loaded at
 runtime. After the rebuild, video appears immediately (first frame in well
 under a second on a Mini-KVM at 1920x1080).
+
+## Switching the media backend
+
+`ffmpeg` is the default. There are two ways to change it, and neither takes
+effect inside the running process:
+
+```bash
+openterfaceQT --backend gstreamer    # for one launch; the choice is persisted
+```
+
+or *Preferences* (`Ctrl+P`) → *Video* → **Media Backend**. The combo writes the
+same `[video] mediaBackend` key and carries its own warning underneath:
+*"Changing media backend requires application restart to take effect."* Quit
+and start the application again.
+
+There is **no hot switch in 0.5.34**: that tree has no
+`CameraManager::switchBackend()`, and the installed binary contains no such
+symbol (`nm -DC /usr/bin/openterfaceQT | grep -c switchBackend` → `0`). The
+`main` branch adds it and exposes it as the MCP tool `video_backend_set`, which
+tears capture down and restarts it on the same device in place (`switched:
+true`, frames return within a few seconds). That path is not reachable from the
+GUI, so with a release build a restart is required either way.
 
 ## Kernel requirements
 
@@ -302,9 +325,10 @@ recording is supported.
 
 ### GStreamer backend shows colour bars instead of the target screen
 
-You switched to the GStreamer backend (`--backend gstreamer` or *Control →
-Video Backend → GStreamer*) and the window now shows the `videotestsrc`
-colour-bar pattern — a stable picture at a healthy frame rate. The log explains
+You switched to the GStreamer backend (`--backend gstreamer`, or *Preferences →
+Video → Media Backend* followed by a restart — the combo only stores the
+setting) and the window now shows the `videotestsrc` colour-bar pattern — a
+stable picture at a healthy frame rate. The log explains
 it, but at warning level and only in the first second:
 
 ```

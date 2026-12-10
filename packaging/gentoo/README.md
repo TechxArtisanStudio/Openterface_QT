@@ -40,8 +40,9 @@ fallback backend while still requiring the headers. `media-libs/gstreamer` and
 `media-libs/gst-plugins-base` are therefore in `RDEPEND`.
 
 **The GStreamer plugins are run-time dependencies, not optional extras.** The
-backend is always compiled in and can be selected at any time from `--backend`
-or the *Video Backend* menu, so `media-plugins/gst-plugins-v4l2` (`v4l2src`)
+backend is always compiled in and can be selected from `--backend` or
+*Preferences → Video → Media Backend* (effective on the next start), so
+`media-plugins/gst-plugins-v4l2` (`v4l2src`)
 and `media-plugins/gst-plugins-jpeg` (`jpegdec`) belong in `RDEPEND`. They are
 easy to leave out because the build and link succeed without them: the primary
 pipeline then fails at parse time (`no element "v4l2src"`) and the backend
