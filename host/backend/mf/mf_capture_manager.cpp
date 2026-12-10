@@ -288,6 +288,11 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
     // needed). Fall back to NV12, then YUY2 if the device doesn't support RGB24.
     // NOTE: order matters — the frame processor is initialized with whatever
     // format we actually got from MF, so we must track the chosen format.
+    //
+    // Cameras from bridge chips (MS2109 and similar) only expose a fixed set of
+    // native modes, and SourceReader rejects an output type that no native mode
+    // can be converted to. So relax the mode step by step instead of giving up on
+    // the first "Failed to set any media type".
     struct FormatEntry {
         GUID subtype;
         const char* name;
@@ -297,29 +302,58 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         { MFVideoFormat_NV12,  "NV12"  },
         { MFVideoFormat_YUY2,  "YUY2"  },
     };
+
+    struct ModeEntry {
+        QSize size;
+        int fps;
+        const char* label;
+    };
+    ModeEntry modes[] = {
+        { resolution, framerate, "requested size and fps" },
+        { resolution, 0,         "requested size, auto fps" },
+        { QSize(),    0,         "auto size and fps" },
+    };
+
     bool typeSet = false;
     const char* chosenFormatName = nullptr;
 
     for (const auto& entry : subtypes) {
-        hr = mediaType->SetGUID(MF_MT_SUBTYPE, entry.subtype);
-        if (FAILED(hr)) continue;
+        for (const auto& mode : modes) {
+            hr = mediaType->SetGUID(MF_MT_SUBTYPE, entry.subtype);
+            if (FAILED(hr)) continue;
 
-        hr = MFSetAttributeSize(mediaType, MF_MT_FRAME_SIZE, resolution.width(), resolution.height());
-        if (FAILED(hr)) continue;
+            if (mode.size.isValid() && mode.size.width() > 0 && mode.size.height() > 0) {
+                hr = MFSetAttributeSize(mediaType, MF_MT_FRAME_SIZE,
+                                        static_cast<UINT32>(mode.size.width()),
+                                        static_cast<UINT32>(mode.size.height()));
+                if (FAILED(hr)) continue;
+            } else {
+                mediaType->DeleteItem(MF_MT_FRAME_SIZE);
+            }
 
-        hr = MFSetAttributeRatio(mediaType, MF_MT_FRAME_RATE, framerate, 1);
-        if (FAILED(hr)) continue;
+            if (mode.fps > 0) {
+                hr = MFSetAttributeRatio(mediaType, MF_MT_FRAME_RATE,
+                                         static_cast<UINT32>(mode.fps), 1);
+                if (FAILED(hr)) continue;
+            } else {
+                mediaType->DeleteItem(MF_MT_FRAME_RATE);
+            }
 
-        hr = MFSetAttributeRatio(mediaType, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-        if (FAILED(hr)) continue;
+            hr = MFSetAttributeRatio(mediaType, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+            if (FAILED(hr)) continue;
 
-        hr = sourceReader_->SetCurrentMediaType(0, nullptr, mediaType);
-        if (SUCCEEDED(hr)) {
-            typeSet = true;
-            chosenFormatName = entry.name;
-            qCInfo(log_multimedia_backend) << "Media type set successfully:" << entry.name;
-            break;
+            hr = sourceReader_->SetCurrentMediaType(0, nullptr, mediaType);
+            if (SUCCEEDED(hr)) {
+                typeSet = true;
+                chosenFormatName = entry.name;
+                qCInfo(log_multimedia_backend) << "Media type set successfully:" << entry.name
+                                               << "(" << mode.label << ")";
+                break;
+            }
+            qCDebug(log_multimedia_backend) << "Media type rejected:" << entry.name
+                                            << "(" << mode.label << ")" << Qt::hex << hr;
         }
+        if (typeSet) break;
     }
 
     mediaType->Release();
@@ -330,11 +364,28 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         return false;
     }
 
+    // Read back the negotiated type: MF may have picked a different frame size
+    // than the one we asked for, and the frame processor must know the truth.
+    QSize actualResolution = resolution;
+    {
+        IMFMediaType* current = nullptr;
+        if (SUCCEEDED(sourceReader_->GetCurrentMediaType(0, &current)) && current) {
+            UINT32 w = 0, h = 0;
+            if (SUCCEEDED(MFGetAttributeSize(current, MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
+                actualResolution = QSize(static_cast<int>(w), static_cast<int>(h));
+            }
+            current->Release();
+        }
+    }
+    resolution_ = actualResolution;
+    qCInfo(log_multimedia_backend) << "Negotiated capture mode:" << actualResolution
+                                   << chosenFormatName;
+
     // Initialize frame processor with the ACTUAL format MF is producing.
     // This is critical — passing the wrong format to sws_scale causes
     // color corruption / invalid images.
     frameProcessor_ = new MfFrameProcessor();
-    if (!frameProcessor_->initialize(resolution.width(), resolution.height(),
+    if (!frameProcessor_->initialize(actualResolution.width(), actualResolution.height(),
                                      QString::fromUtf8(chosenFormatName))) {
         qCCritical(log_multimedia_backend) << "Failed to initialize frame processor for"
                                            << chosenFormatName;

@@ -513,6 +513,33 @@ QJsonArray McpToolHandler::listTools() const
         tools.append(tool);
     }
 
+    // ---- Video backend tools ----
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_VIDEO_BACKEND_GET;
+        tool["description"] = "Report the multimedia backend used for the video stream: the backend actually decoding right now (active), the persisted preference (configured, used on the next launch), the list of supported values, and live stream stats (frame size, fps, whether frames are arriving).";
+        QJsonObject schema;
+        schema["type"] = "object";
+        schema["properties"] = QJsonObject();
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Use video_backend_get to see the supported values and the current state. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" / \"gstreamer\" (Linux), \"ffmpeg\" / \"mediafoundation\" (Windows)"},
+                                       {"enum", QJsonArray{"ffmpeg", "gstreamer"}}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray{"backend"};
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+
     return tools;
 }
 
@@ -548,6 +575,8 @@ QJsonObject McpToolHandler::callTool(const QString& name, const QJsonObject& arg
     if (name == MCP_TOOL_EDID_SET)                   return toolEdidSet(arguments);
     if (name == MCP_TOOL_DEVICE_LIST)                return toolDeviceList(arguments);
     if (name == MCP_TOOL_DEVICE_SELECT)              return toolDeviceSelect(arguments);
+    if (name == MCP_TOOL_VIDEO_BACKEND_GET)          return toolVideoBackendGet(arguments);
+    if (name == MCP_TOOL_VIDEO_BACKEND_SET)          return toolVideoBackendSet(arguments);
 
     return errorResult("Unknown tool: " + name);
 }
@@ -1484,6 +1513,91 @@ QJsonObject McpToolHandler::toolNavigateToMenuItem(const QJsonObject& args)
     QJsonObject result = SharedToolExecutor::instance().navigateToMenuItem(args);
     // Same wrapping requirement as toolScreenDiff: never return a bare JSON object.
     return jsonResult(result);
+}
+
+// ==========================================================================
+// Video backend (FFmpeg / GStreamer)
+// ==========================================================================
+
+QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
+{
+    Q_UNUSED(args);
+
+    if (!m_cameraManager) {
+        return errorResult("Camera manager is not available in this mode");
+    }
+
+    QJsonObject out;
+    const QString active = m_cameraManager->currentBackendName();
+    if (active.isEmpty()) {
+        out["active"] = QJsonValue(QJsonValue::Null);
+    } else {
+        out["active"] = active;
+    }
+    out["configured"] = m_cameraManager->configuredBackendName();
+#ifdef Q_OS_WIN
+    // Windows links FFmpeg (DirectShow) and Media Foundation only.
+    out["supported"]  = QJsonArray{"ffmpeg", "mediafoundation"};
+#else
+    out["supported"]  = QJsonArray{"ffmpeg", "gstreamer"};
+#endif
+    out["port_chain"] = m_cameraManager->getCurrentCameraPortChain();
+    out["streaming"]  = m_cameraManager->isCameraStreaming();
+
+    const QImage frame = m_cameraManager->getLatestOriginalFrame();
+    out["has_frame"] = !frame.isNull();
+    if (!frame.isNull()) {
+        out["frame_width"]  = frame.width();
+        out["frame_height"] = frame.height();
+    }
+
+    // Backend specific knobs that affect how frames reach the screen.
+    if (active == QLatin1String("gstreamer")) {
+        out["gstreamer_sink_priority"] =
+            QJsonArray::fromStringList(GlobalSetting::instance().getGStreamerSinkPriority());
+        out["note"] = "GStreamer renders through VideoPane (QImage). Sink order is "
+                      "'video/gstreamerSinkPriority' in the settings file.";
+    } else if (active == QLatin1String("ffmpeg")) {
+        out["ffmpeg_hw_accel"] = GlobalSetting::instance().getHardwareAcceleration();
+        out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "
+                      "'video/hardwareAcceleration' in the settings file.";
+    }
+
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
+{
+    if (!m_cameraManager) {
+        return errorResult("Camera manager is not available in this mode");
+    }
+
+    const QString requested = args.value("backend").toString().trimmed().toLower();
+    if (requested.isEmpty()) {
+        return errorResult("Missing required argument: backend (\"ffmpeg\" or \"gstreamer\")");
+    }
+
+    QString error;
+    const bool ok = m_cameraManager->switchBackend(requested, &error);
+    const QString active = m_cameraManager->currentBackendName();
+
+    if (!ok) {
+        return errorResult(QString("Backend switch to '%1' failed: %2 (active: %3, configured: %4)")
+                               .arg(requested,
+                                    error.isEmpty() ? QStringLiteral("unknown error") : error,
+                                    active.isEmpty() ? QStringLiteral("none") : active,
+                                    m_cameraManager->configuredBackendName()));
+    }
+
+    QJsonObject out;
+    out["requested"]  = requested;
+    out["active"]     = active;
+    out["configured"] = m_cameraManager->configuredBackendName();
+    out["switched"]   = true;
+    out["has_frame"]  = !m_cameraManager->getLatestOriginalFrame().isNull();
+    out["note"] = "Capture restarted on the same device. Frames may take a few seconds to "
+                  "reappear; call video_backend_get to confirm.";
+    return jsonResult(out);
 }
 
 // ==========================================================================

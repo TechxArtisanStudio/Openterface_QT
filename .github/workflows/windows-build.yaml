@@ -646,10 +646,34 @@ jobs:
             echo "✗✗✗ CRITICAL: no zlib DLL found in /mingw64/bin (FFmpeg requires it)"
             exit 1
           fi
-          cp /mingw64/bin/libmfx-1.dll ${{ env.PACKAGE_DIR }} || echo "Warning: libmfx-1.dll not found"
-          # libssp-0.dll may live outside /mingw64/bin depending on MSYS2 layout — search broadly
+          # libmfx-1.dll is the Intel Media SDK (QSV) runtime and is only needed
+          # when FFmpeg was configured with --enable-libmfx. That build sets
+          # ENABLE_LIBMFX=0 (MSYS2 does not even ship the DLL), so probe the
+          # real imports instead of blindly copying and always printing a
+          # "cp: cannot stat" warning.
+          if command -v objdump >/dev/null 2>&1 \
+             && objdump -p ${{ env.PACKAGE_DIR }}/avcodec-*.dll 2>/dev/null | grep -q "DLL Name: libmfx-1.dll"; then
+            cp /mingw64/bin/libmfx-1.dll ${{ env.PACKAGE_DIR }} && echo "✓ Copied libmfx-1.dll (QSV enabled)"
+          else
+            echo "libmfx-1.dll not required (FFmpeg built without QSV) - skipped"
+          fi
+          # libssp-0.dll (stack protector runtime) ships with the compiler
+          # toolchain, not with MSYS2's mingw64 tree. Prefer the pinned MinGW
+          # 11.2.0 that Qt and FFmpeg were built with so the ABI matches; the
+          # old broad search could pick up unrelated copies (it grabbed
+          # /c/Julia/bin/libssp-0.dll on the hosted runner).
           if [ ! -f "${{ env.PACKAGE_DIR }}/libssp-0.dll" ]; then
-            SSP_DLL=$(find /mingw64 /usr /c -name "libssp-0.dll" 2>/dev/null | head -1)
+            SSP_DLL=""
+            for cand in "${QT_MINGW_MSYS:-/nonexistent}/libssp-0.dll" \
+                        "/mingw64/bin/libssp-0.dll"; do
+              if [ -f "$cand" ]; then
+                SSP_DLL="$cand"
+                break
+              fi
+            done
+            if [ -z "$SSP_DLL" ]; then
+              SSP_DLL=$(find /mingw64 /usr /c -name "libssp-0.dll" 2>/dev/null | head -1)
+            fi
             if [ -n "$SSP_DLL" ]; then
               cp "$SSP_DLL" ${{ env.PACKAGE_DIR }} && echo "✓ Copied libssp-0.dll from $SSP_DLL"
             else

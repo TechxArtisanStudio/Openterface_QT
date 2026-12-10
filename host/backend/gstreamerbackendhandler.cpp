@@ -2922,6 +2922,17 @@ bool GStreamerBackendHandler::createCaptureAppSink()
     gst_bin_add(GST_BIN(m_pipeline), m_captureCapsFilter);
     gst_bin_add(GST_BIN(m_pipeline), m_captureQueue);
 
+    // gst_bin_add() sinks the floating reference returned by
+    // gst_element_factory_make(), so after the calls above the bin is the only
+    // owner. destroyCaptureAppSink() does gst_bin_remove() + gst_object_unref()
+    // for each element, which is only balanced if we hold a reference of our
+    // own -- without this, the second unref frees an element the bin still
+    // owns and the next teardown crashes inside g_object_unref().
+    gst_object_ref(m_captureAppSink);
+    gst_object_ref(m_captureVideoConvert);
+    gst_object_ref(m_captureCapsFilter);
+    gst_object_ref(m_captureQueue);
+
     // Link tee -> videoconvert -> capsfilter -> queue -> appsink
     bool linkOk = true;
     if (!gst_element_link(tee, m_captureVideoConvert)) {

@@ -9,6 +9,7 @@
 #include <QRect>
 #include <QList>
 #include <QSize>
+#include <QImage>
 #include <QVideoFrameFormat>
 #include "host/multimediabackend.h"
 #include "../device/DeviceInfo.h"
@@ -125,6 +126,17 @@ public:
     
     // Video output refresh and hotplug support
     void refreshVideoOutput();
+
+    // --- Multimedia backend (FFmpeg / GStreamer) runtime control ---
+    // Identifier of the backend actually in use: "ffmpeg", "gstreamer", ...
+    // Empty when no backend handler exists yet.
+    QString currentBackendName() const;
+    // Identifier of the persisted preference (may differ from the active one).
+    QString configuredBackendName() const;
+    // Switch the multimedia backend at runtime: persists the preference,
+    // recreates the backend handler and re-attaches the current video output
+    // on the same device. Returns false and fills errorMessage on failure.
+    bool switchBackend(const QString& name, QString* errorMessage = nullptr);
     
 signals:
     void cameraActiveChanged(bool active);
@@ -194,6 +206,7 @@ private:
     // Member variables - FFmpeg backend only
     std::unique_ptr<MultimediaBackendHandler> m_backendHandler;
     QGraphicsVideoItem* m_graphicsVideoOutput;
+    VideoPane* m_videoPane = nullptr;   // last VideoPane wired to the backend
     int m_video_width;
     int m_video_height;
     QString filePath;
@@ -206,6 +219,17 @@ private:
     QString m_currentCameraPortChain;  // Track the port chain of current camera device
     QString m_lastActiveCameraPortChain;  // HOTPLUG FIX (修复十一): Saved port chain before deactivation
     qint64 m_lastFrameTimestamp = 0;   // Timestamp (ms since epoch) of last received frame
+    // Capture mode of the backend that was running before a runtime backend
+    // switch. The new backend reuses it instead of its own default mode, which
+    // the connected bridge may not support (MS2109 hands back a stream that does
+    // not match 1280x720 caps and the pane stays black).
+    QSize m_preservedSwitchResolution;
+    int m_preservedSwitchFps = 0;
+#ifdef Q_OS_WIN
+    // Media Foundation pushes decoded frames through frameReadyImage() only, so
+    // keep the last one for has_frame / screenshot queries.
+    QImage m_lastMfFrame;
+#endif
     QList<QCameraDevice> m_availableCameraDevices;
     QTimer* m_frameTimeoutTimer = nullptr;  // Detects when no frames are received
     bool m_frameTimeoutWarningShown = false;  // Only warn once per session
