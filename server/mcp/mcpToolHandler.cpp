@@ -23,6 +23,7 @@
 #include "mcpToolHandler.h"
 #include "mcpProtocol.h"
 #include "screenAnalyzer.h"
+#include "global.h"
 #include "ai/SharedToolExecutor.h"
 #include "host/HostManager.h"
 #include "ui/globalsetting.h"
@@ -572,7 +573,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_GET;
-        tool["description"] = "Report the multimedia backend used for the video stream: the backend actually decoding right now (active), the persisted preference (configured, used on the next launch), the list of supported values, and live stream stats (frame size, fps, whether frames are arriving).";
+        tool["description"] = "Report the multimedia backend used for the video stream: the backend actually decoding right now (active), the persisted preference (configured, used on the next launch), the list of supported values, and live stream stats (frame size as delivered to the pane, the negotiated source size, whether frames and streams are alive).";
         QJsonObject schema;
         schema["type"] = "object";
         schema["properties"] = QJsonObject();
@@ -583,12 +584,19 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
-        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Use video_backend_get to see the supported values and the current state. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
-        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" / \"gstreamer\" (Linux), \"ffmpeg\" / \"mediafoundation\" (Windows)"},
+#ifdef Q_OS_WIN
+        // Keep the advertised enum identical to what this platform can switch to;
+        // a stale list makes well-behaved clients reject the valid values.
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" (DirectShow) or \"mediafoundation\""},
+                                       {"enum", QJsonArray{"ffmpeg", "mediafoundation"}}};
+#else
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" or \"gstreamer\""},
                                        {"enum", QJsonArray{"ffmpeg", "gstreamer"}}};
+#endif
         schema["properties"] = props;
         schema["required"] = QJsonArray{"backend"};
         tool["inputSchema"] = schema;
@@ -1632,12 +1640,25 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
         out["capture_format"] = captureFormat;
     }
 
+    // Size the backend actually negotiated on the device. This is what the target
+    // is streaming; frame_width/frame_height is the QImage handed to the pane,
+    // which GStreamer has already scaled to the overlay (videoscale), so the two
+    // differ by the window size on that backend.
+    const int sourceWidth = GlobalVar::instance().getCaptureWidth();
+    const int sourceHeight = GlobalVar::instance().getCaptureHeight();
+    if (sourceWidth > 0 && sourceHeight > 0) {
+        out["source_width"]  = sourceWidth;
+        out["source_height"] = sourceHeight;
+    }
+
     // Backend specific knobs that affect how frames reach the screen.
     if (active == QLatin1String("gstreamer")) {
         out["gstreamer_sink_priority"] =
             QJsonArray::fromStringList(GlobalSetting::instance().getGStreamerSinkPriority());
         out["note"] = "GStreamer renders through VideoPane (QImage). Sink order is "
-                      "'video/gstreamerSinkPriority' in the settings file.";
+                      "'video/gstreamerSinkPriority' in the settings file. "
+                      "frame_width/frame_height is the scaled overlay size; "
+                      "source_width/source_height is the negotiated capture mode.";
     } else if (active == QLatin1String("ffmpeg")) {
         out["ffmpeg_hw_accel"] = GlobalSetting::instance().getHardwareAcceleration();
         out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "

@@ -504,32 +504,60 @@ QString CameraManager::currentCaptureFormatName() const
     return m_backendHandler ? m_backendHandler->captureFormatName() : QString();
 }
 
-bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
+bool CameraManager::isBackendSupported(MultimediaBackendType type)
 {
-    const QString target = name.trimmed().toLower();
-    const MultimediaBackendType wanted = MultimediaBackendFactory::parseBackendType(target);
-
-    if (wanted == MultimediaBackendType::Unknown) {
-        if (errorMessage) {
-            *errorMessage = QStringLiteral("Unsupported backend '%1' (supported: ffmpeg, gstreamer)")
-                                .arg(name);
-        }
-        return false;
-    }
-
 #ifdef Q_OS_WIN
     // Windows links two capture paths: FFmpeg (DirectShow) and Media Foundation.
     // GStreamer and the legacy Qt paths are not available on this platform.
-    if (wanted != MultimediaBackendType::FFmpeg
-        && wanted != MultimediaBackendType::MediaFoundation) {
+    return type == MultimediaBackendType::FFmpeg || type == MultimediaBackendType::MediaFoundation;
+#else
+    // Only these two handlers are compiled with a working V4L2 capture path.
+    // QtMultimediaBackendHandler exists in the tree but cannot open the device
+    // (its Qt Multimedia plugin has no v4l2 camera backend on a stock build), so
+    // selecting it would leave the window without any picture.
+    return type == MultimediaBackendType::FFmpeg || type == MultimediaBackendType::GStreamer;
+#endif
+}
+
+bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
+{
+    const QString target = name.trimmed().toLower();
+    return applyBackendSwitch(MultimediaBackendFactory::parseBackendType(target), name,
+                              errorMessage, /*allowRollback=*/true);
+}
+
+bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
+                                       QString* errorMessage, bool allowRollback)
+{
+    const QString target = requestedName.trimmed().toLower();
+#ifdef Q_OS_WIN
+    const QString supportedList = QStringLiteral("ffmpeg, mediafoundation");
+#else
+    const QString supportedList = QStringLiteral("ffmpeg, gstreamer");
+#endif
+
+    if (wanted == MultimediaBackendType::Unknown) {
         if (errorMessage) {
-            *errorMessage = QStringLiteral("Unsupported backend '%1' on Windows "
-                                           "(supported: ffmpeg, mediafoundation)")
-                                .arg(name);
+            *errorMessage = QStringLiteral("Unsupported backend '%1' (supported: %2)")
+                                .arg(requestedName, supportedList);
         }
         return false;
     }
-#endif
+
+    // parseBackendType() also accepts the legacy Qt names. They parse to a known
+    // enum value, so they used to slip past the check above: the handler was
+    // created, could not capture, the preference had already been persisted and
+    // the *next* launch picked the same dead backend. Reject them before anything
+    // is torn down or written to the settings file.
+    if (!isBackendSupported(wanted)) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Backend '%1' is not available in this build "
+                                           "(supported: %2)")
+                                .arg(requestedName, supportedList);
+        }
+        return false;
+    }
+
     const MultimediaBackendType current = m_backendHandler
         ? m_backendHandler->getBackendType()
         : MultimediaBackendType::Unknown;
@@ -563,6 +591,17 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
         m_preservedSwitchResolution = QSize();
         m_preservedSwitchFps = 0;
     }
+
+    // Snapshot the device tracking state before the teardown. Stopping the old
+    // backend can run through onFFmpegCaptureError(), which clears
+    // m_currentCameraDevice / m_currentCameraDeviceId; the restart below re-opens
+    // the same device but does not always put those members back. Without this
+    // snapshot hasActiveCameraDevice() and isCameraStreaming() keep reporting "no
+    // camera" (and recording / hotplug refuse to work) although frames flow.
+    const QCameraDevice previousDevice = m_currentCameraDevice;
+    const QString previousDeviceId = m_currentCameraDeviceId;
+    const QString previousPortChain = m_currentCameraPortChain;
+    const bool hadActiveDevice = hasActiveCameraDevice();
 
     // Tear down the current capture and handler.
     stopCamera();
@@ -615,6 +654,22 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
         }
     }
 
+    if (ok) {
+        // Put the tracking state back if the teardown cleared it (see snapshot).
+        if (m_currentCameraDevice.isNull() && !previousDevice.isNull()) {
+            m_currentCameraDevice = previousDevice;
+            m_currentCameraDeviceId = previousDeviceId;
+            qCInfo(log_ui_camera) << "Restored camera tracking state after the switch:"
+                                  << previousDevice.description();
+        }
+        if (m_currentCameraPortChain.isEmpty() && !previousPortChain.isEmpty()) {
+            m_currentCameraPortChain = previousPortChain;
+        }
+        if (!hadActiveDevice && hasActiveCameraDevice()) {
+            emit cameraActiveChanged(true);
+        }
+    }
+
     qCInfo(log_ui_camera) << "Backend switch to" << backendIdString(wanted)
                           << (ok ? "completed" : "created, but capture did not start");
 
@@ -623,11 +678,30 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
     m_preservedSwitchResolution = QSize();
     m_preservedSwitchFps = 0;
 
-    if (!ok && errorMessage) {
-        *errorMessage = QStringLiteral("Backend '%1' is active but capture could not be restarted")
-                            .arg(target);
+    if (ok) {
+        return true;
     }
-    return ok;
+
+    // Do not leave the machine on a backend it cannot run: the preference is
+    // already persisted, so a failed switch would also break the next launch.
+    bool rolledBack = false;
+    if (allowRollback && current != MultimediaBackendType::Unknown && current != wanted) {
+        qCWarning(log_ui_camera) << "Backend" << backendIdString(wanted)
+                                 << "cannot capture here - rolling back to"
+                                 << backendIdString(current);
+        rolledBack = applyBackendSwitch(current, backendIdString(current), nullptr,
+                                        /*allowRollback=*/false);
+    }
+
+    if (errorMessage) {
+        *errorMessage = rolledBack
+            ? QStringLiteral("Backend '%1' is not usable on this machine (capture did not "
+                             "start); rolled back to '%2'")
+                  .arg(target, backendIdString(current))
+            : QStringLiteral("Backend '%1' is active but capture could not be restarted")
+                  .arg(target);
+    }
+    return false;
 }
 
 #ifdef Q_OS_WIN

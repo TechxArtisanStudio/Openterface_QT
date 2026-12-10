@@ -191,6 +191,14 @@ private:
     // Backend handler management
     void initializeBackendHandler();
     void updateBackendHandler();
+
+    // Body of switchBackend(). allowRollback is false for the rollback attempt
+    // itself, so a rollback that also fails cannot recurse forever.
+    bool applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
+                            QString* errorMessage, bool allowRollback);
+    // True when this build can actually create a handler for the type and the
+    // platform has a capture path for it.
+    static bool isBackendSupported(MultimediaBackendType type);
     
     // Helper method to convert Qt camera device to platform-specific device path
     QString convertCameraDeviceToPath(const QCameraDevice& device) const;
