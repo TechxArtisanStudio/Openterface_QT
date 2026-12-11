@@ -175,7 +175,7 @@ public:
     // GStreamer overlay widget: that widget would cover the widget QPainter
     // paints into and the picture stays frozen on the first frame while the
     // pipeline keeps running.
-    bool prefersFrameRendering() const { return m_preferFrameRendering || m_frameRenderingFallback; }
+    bool prefersFrameRendering() const;
 
     // Tell a freshly created handler that the window is already up and laid out,
     // so the pipeline can be created immediately instead of waiting out the

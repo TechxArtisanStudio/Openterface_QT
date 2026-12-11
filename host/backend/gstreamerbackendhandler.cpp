@@ -81,24 +81,32 @@ static const char* qEventTypeName(QEvent::Type t)
     }
 }
 
-// GstVideoOverlay embedding needs a real X11 window handle. Wayland sessions
-// (including XWayland, where Qt runs as xcb but the X server is nested) either
-// expose no XID at all or lack the Xv extension used by xvimagesink, so the
-// pipeline can run without anything ever reaching the screen. In those
-// environments frames are rendered through VideoPane's QImage path instead.
+// Decides whether decoded frames are handed to a display sink (which embeds a
+// native child window through GstVideoOverlay) or painted by VideoPane.
 static bool platformRequiresFrameRenderingFallback()
 {
+    // Escape hatch for bringing the native overlay path back for a test run.
+    if (!qgetenv("OPENTERFX_GST_OVERLAY").isEmpty()) {
+        return false;
+    }
+
     const QString platform = QGuiApplication::platformName();
     if (platform.isEmpty()) {
         return false;
     }
 
-    const bool isWaylandSession = platform.contains("wayland", Qt::CaseInsensitive)
-                                  || !qgetenv("WAYLAND_DISPLAY").isEmpty();
-    const bool isXcb = platform.contains("xcb", Qt::CaseInsensitive);
-    const bool hasXDisplay = !qgetenv("DISPLAY").isEmpty();
-
-    return isWaylandSession || !isXcb || !hasXDisplay;
+    // Render through VideoPane on every platform this app runs on. Embedding a
+    // display sink needs a native child window that the sink draws into with
+    // XvShmPutImage; on a composited desktop that produces no damage the
+    // compositor can see, and once an overlay widget has been created and
+    // destroyed (a backend switch does exactly that) the pane is left with a
+    // stale native window and the picture freezes on the last frame while the
+    // pipeline keeps running at 30 fps. The QImage path the FFmpeg backend
+    // already uses has none of that: VideoPane paints the frames as pixmaps.
+    qCInfo(log_gstreamer_backend) << "Native video overlay disabled on platform"
+                                  << platform
+                                  << "- delivering GStreamer frames through VideoPane QImage rendering";
+    return true;
 }
 
 QList<int> GStreamerBackendHandler::getSupportedFrameRates(const QCameraFormat& format) const
@@ -1024,6 +1032,12 @@ bool GStreamerBackendHandler::prerollStalled() const
 #else
     return false;
 #endif
+}
+
+bool GStreamerBackendHandler::prefersFrameRendering() const
+{
+    return m_preferFrameRendering || m_frameRenderingFallback
+           || platformRequiresFrameRenderingFallback();
 }
 
 bool GStreamerBackendHandler::switchToFrameRendering(const QString& reason)
