@@ -170,6 +170,11 @@ public:
     // this session proved the display path cannot deliver a frame here.
     void setPreferFrameRendering(bool on) { m_preferFrameRendering = on; }
 
+    // Tell a freshly created handler that the window is already up and laid out,
+    // so the pipeline can be created immediately instead of waiting out the
+    // startup delay (see startDirectPipeline()).
+    void setLayoutSettled(bool on) { m_layoutSettled = on; }
+
     // True when the pipeline was pushed to PLAYING but the state change is still
     // ASYNC in PAUSED. That means the source never prerolled: no sample will
     // ever arrive, so a caller waiting for a first frame can stop immediately
@@ -259,6 +264,7 @@ private:
     bool m_frameRenderingFallback{false};
     // Set by the backend switch once a display sink was measured not to render.
     bool m_preferFrameRendering{false};
+    bool m_layoutSettled{false};
     QTimer* m_framePullTimer{nullptr};
     // Cached display size used when creating the current pipeline (for resize-triggered rebuilds)
     QSize m_pipelineDisplaySize;

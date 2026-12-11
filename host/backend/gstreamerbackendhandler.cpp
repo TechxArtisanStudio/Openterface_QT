@@ -584,22 +584,15 @@ bool GStreamerBackendHandler::startDirectPipeline()
     // than the widget, the video will be clipped.
     //
     // That only ever applies to the *startup* pipeline. A runtime backend switch
-    // creates a brand new handler, so a bare "!m_initialPipelineCreated" check made
-    // every switch pay the delay again, with the caller already polling for a first
-    // frame: measured on the Mint box the pipeline had barely one second of runtime
-    // before the probe window closed, which read as "no frame", tore down a pipeline
-    // that was still prerolling and cost a rebuild. The condition that matters is
-    // whether the overlay has a laid-out size, so test exactly that.
-    bool layoutSettled = false;
-    if (m_videoPane) {
-        const QWidget* overlay = m_videoPane->getOverlayWidget();
-        // Also require the top-level window to be up: the startup pipeline is
-        // created before the main window is shown, so it still takes the
-        // deferred path, and the size read here is then the laid-out one.
-        layoutSettled = overlay && overlay->isVisible() && overlay->window()
-                        && overlay->window()->isVisible() && !overlay->size().isEmpty();
-    }
-    if (!m_initialPipelineCreated && !layoutSettled) {
+    // creates a brand new handler with a brand new overlay widget that is not
+    // shown yet, so a bare "!m_initialPipelineCreated" check (and any test of the
+    // overlay's own visibility) made every switch pay the delay again - while the
+    // caller was already polling for a first frame. Measured on the Mint box the
+    // pipeline had barely one second of runtime before the probe window closed,
+    // which read as "no frame", tore down a pipeline that was still prerolling
+    // and cost a rebuild. The switcher knows the window has been up and laid out
+    // for a while and says so through setLayoutSettled().
+    if (!m_initialPipelineCreated && !m_layoutSettled) {
         qCDebug(log_gstreamer_backend) << "Deferring initial pipeline creation until layout settles";
         QTimer::singleShot(1000, this, [this]() {
             if (!m_isDestructing && !m_currentDevicePath.isEmpty() && !m_initialPipelineCreated) {

@@ -729,6 +729,13 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // for a display sink that never prerolls costs the full frame timeout.
     applySessionFrameRenderingPreference();
 
+    // A switch happens with the window up and laid out, so the new handler can
+    // build its pipeline straight away instead of paying the startup delay for a
+    // layout that settled minutes ago (see startDirectPipeline()).
+    if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
+        gst->setLayoutSettled(true);
+    }
+
     // Reset the render mode flags so the new backend wires its own path.
     if (m_videoPane) {
         m_videoPane->enableDirectFFmpegMode(false);
@@ -793,6 +800,7 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
                     break;
                 }
                 gst->setPreferFrameRendering(true);
+                gst->setLayoutSettled(true);
                 if (m_videoPane) {
                     m_videoPane->enableDirectFFmpegMode(false);
                     m_videoPane->enableDirectGStreamerMode(false);
