@@ -661,9 +661,6 @@ bool GStreamerBackendHandler::startGStreamerPipeline()
 {
     qCDebug(log_gstreamer_backend) << "Starting GStreamer pipeline";
 #ifdef HAVE_GSTREAMER
-    // Must happen before the pipeline is set to PLAYING: the truncated first
-    // buffer arrives immediately and would otherwise kill the pipeline.
-    attachSoiGuardProbe();
     const QString platform = QGuiApplication::platformName();
 
     auto candidatesForMode = [this, &platform]() {
@@ -705,6 +702,10 @@ bool GStreamerBackendHandler::startGStreamerPipeline()
                     // get bus for error diagnostics
                     m_bus = gst_element_get_bus(m_pipeline);
                 }
+
+                // The guard must be in place before the pipeline starts: the
+                // truncated buffer is usually the very first one.
+                attachSoiGuardProbe();
 
                 // Try start in-process first
                 if (m_inProcessRunner) {
@@ -936,6 +937,8 @@ bool GStreamerBackendHandler::retryWithRelaxedCaps()
         m_selectedSink = sink;
         m_selectedCapsProfile = profile;
         m_bus = gst_element_get_bus(m_pipeline);
+        // This path starts the runner directly, so install the guard here as well.
+        attachSoiGuardProbe();
 
         QString err;
         if (!m_inProcessRunner->start(m_pipeline, 5000, &err)) {
