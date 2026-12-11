@@ -74,25 +74,29 @@ QString PipelineBuilder::buildFlexiblePipeline(const QString& device, const QSiz
 
 QString PipelineBuilder::buildVideotestMjpegFallback(const QSize& resolution, int framerate, const QString& videoSink)
 {
+    // framerate 0 means "do not constrain the rate"; "framerate=0/1" is not a
+    // caps the source can ever produce, so drop the field instead of writing 0.
+    QString rateCaps = framerate > 0 ? QString(",framerate=%1/1").arg(framerate) : QString();
     QString tmpl(
         "videotestsrc pattern=0 is-live=true ! "
-        "video/x-raw,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! "
+        "video/x-raw,width=%WIDTH%,height=%HEIGHT%%RATE% ! "
         "videoconvert ! "
         "tee name=t ! queue name=display-queue max-size-buffers=5 leaky=downstream ! %SINK% name=videosink sync=false "
         "t. ! valve name=recording-valve drop=true ! queue name=recording-queue max-size-buffers=10 leaky=upstream ! identity name=recording-ready");
 
     tmpl.replace("%WIDTH%", QString::number(resolution.width()));
     tmpl.replace("%HEIGHT%", QString::number(resolution.height()));
-    tmpl.replace("%FRAMERATE%", QString::number(framerate));
+    tmpl.replace("%RATE%", rateCaps);
     tmpl.replace("%SINK%", videoSink);
     return tmpl;
 }
 
 QString PipelineBuilder::buildV4l2JpegFallback(const QString& device, const QSize& resolution, int framerate, const QString& videoSink)
 {
+    QString rateCaps = framerate > 0 ? QString(",framerate=%1/1").arg(framerate) : QString();
     QString tmpl(
         "v4l2src device=%DEVICE% ! "
-        "image/jpeg,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! "
+        "image/jpeg,width=%WIDTH%,height=%HEIGHT%%RATE% ! "
         "jpegdec ! "
         "videoconvert ! "
         "tee name=t ! queue name=display-queue max-size-buffers=5 leaky=downstream ! %SINK% name=videosink sync=false "
@@ -101,16 +105,17 @@ QString PipelineBuilder::buildV4l2JpegFallback(const QString& device, const QSiz
     tmpl.replace("%DEVICE%", device);
     tmpl.replace("%WIDTH%", QString::number(resolution.width()));
     tmpl.replace("%HEIGHT%", QString::number(resolution.height()));
-    tmpl.replace("%FRAMERATE%", QString::number(framerate));
+    tmpl.replace("%RATE%", rateCaps);
     tmpl.replace("%SINK%", videoSink);
     return tmpl;
 }
 
 QString PipelineBuilder::buildV4l2RawFallback(const QString& device, const QSize& resolution, int framerate, const QString& videoSink)
 {
+    QString rateCaps = framerate > 0 ? QString(",framerate=%1/1").arg(framerate) : QString();
     QString tmpl(
         "v4l2src device=%DEVICE% ! "
-        "video/x-raw,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! "
+        "video/x-raw,width=%WIDTH%,height=%HEIGHT%%RATE% ! "
         "videoconvert ! "
         "tee name=t ! queue name=display-queue max-size-buffers=5 leaky=downstream ! %SINK% name=videosink sync=false "
         "t. ! valve name=recording-valve drop=true ! queue name=recording-queue max-size-buffers=10 leaky=upstream ! identity name=recording-ready");
@@ -118,7 +123,7 @@ QString PipelineBuilder::buildV4l2RawFallback(const QString& device, const QSize
     tmpl.replace("%DEVICE%", device);
     tmpl.replace("%WIDTH%", QString::number(resolution.width()));
     tmpl.replace("%HEIGHT%", QString::number(resolution.height()));
-    tmpl.replace("%FRAMERATE%", QString::number(framerate));
+    tmpl.replace("%RATE%", rateCaps);
     tmpl.replace("%SINK%", videoSink);
     return tmpl;
 }
