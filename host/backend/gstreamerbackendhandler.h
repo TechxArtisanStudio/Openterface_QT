@@ -159,6 +159,12 @@ public:
     // Returns true on successful create + start, false otherwise
     // NOTE: moved to private section
 
+    // Jump straight to QImage rendering (fakesink + appsink) instead of walking
+    // the sink ladder. A display sink that cannot render in this session would
+    // otherwise burn every retry and end in a rollback. Public for the backend
+    // switch, which knows the first attempt produced no frame.
+    bool switchToFrameRendering(const QString& reason);
+
 private slots:
     void onPipelineMessage();
     void checkPipelineHealth();
@@ -298,10 +304,6 @@ private:
     // Tear the pipeline down and start it again on the given sink, relaxing the
     // source caps one profile at a time. Returns true on success.
     bool restartPipelineWithSink(const QString& sink, int firstProfile);
-    // Jump straight to QImage rendering (fakesink + appsink) instead of walking
-    // the sink ladder. A display sink that cannot render in this session would
-    // otherwise burn every retry and end in a rollback.
-    bool switchToFrameRendering(const QString& reason);
 
     // Frame-based rendering fallback (used when native video overlay is unavailable)
     void enableFrameRenderingFallback(const QString& reason);
