@@ -35,11 +35,6 @@
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QThread>
-
-#ifdef Q_OS_LINUX
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -500,48 +495,54 @@ static int openV4l2DescriptorCount(const QString& devicePath = QString())
 // block the UI on a dead USB device). Opening /dev/videoN again while the old
 // descriptor is still alive lets v4l2src negotiate its caps but never receive a
 // buffer: the pipeline stays in PAUSED with an ASYNC transition, the first-frame
-// wait fails after 4 s, the retry races the same way and the switch rolls back.
+// wait fails, the retry races the same way and the switch rolls back.
 //
-// This waits (bounded) for two conditions instead of guessing a sleep:
+// So wait (bounded) until this process has no descriptor left on the node
+// instead of guessing a sleep, then let the node stay quiet for a moment before
+// the next backend opens it. The wait deliberately does *not* probe the node by
+// opening it: on the MS2109 bridge an extra open/close in this window wedges the
+// next STREAMON, and every ffmpeg -> gstreamer switch then needed the retry
+// ladder (measured on Fedora 45: 3 of 3 first attempts failed with the probe,
+// against 1 of 4 without it). Watching /proc/self/fd is passive and sees the
+// same release.
 //
-//  1. no descriptor in this process points at the node any more, and
-//  2. the node accepts a fresh open.
-//
-// The second half is what a descriptor count cannot see: close() only unlinks
-// the descriptor, while the driver's release callbacks (vb2_queue_release ->
-// uvc_video_stop_streaming) run through task_work on the closing thread. The
-// descriptor can therefore be gone from /proc/self/fd while uvcvideo is still
-// tearing the stream down, which is exactly the window that produced the
-// "negotiated, never delivered a buffer" switch on Fedora 45.
-static bool waitForV4l2Release(const QString& devicePath, int timeoutMs,
-                               qint64* waitedMs = nullptr)
+// The quiet period is not padding: uvcvideo has to send a zero-bandwidth commit
+// when the stream stops and negotiate the alt setting again when it starts, and
+// a node reopened a few dozen milliseconds after the previous close stalls in
+// STREAMON on some hosts (Fedora 45, MS2109 at 1080p), delivering one partial
+// JPEG and then nothing. OPENTERFX_V4L2_SETTLE_MS overrides the default when a
+// host needs more room.
+static int v4l2ReleaseSettleMs()
 {
+    static const int settleMs = []() {
+        bool ok = false;
+        const int value = qEnvironmentVariableIntValue("OPENTERFX_V4L2_SETTLE_MS", &ok);
+        if (ok && value >= 0 && value <= 5000) {
+            return value;
+        }
+        return 250;
+    }();
+    return settleMs;
+}
+
+static bool waitForV4l2Release(const QString& devicePath, int timeoutMs,
+                               qint64* waitedMs = nullptr, int settleMs = -1)
+{
+    const int quietMs = settleMs < 0 ? v4l2ReleaseSettleMs() : settleMs;
     QElapsedTimer timer;
     timer.start();
-    bool openable = devicePath.isEmpty(); // nothing to probe without a path
-
     while (timer.elapsed() < timeoutMs) {
         if (openV4l2DescriptorCount(devicePath) != 0) {
-            QThread::msleep(25);
+            QThread::msleep(20);
             continue;
         }
 
-        if (!openable) {
-            const QByteArray nativePath = QFile::encodeName(devicePath);
-            const int fd = ::open(nativePath.constData(), O_RDWR | O_NONBLOCK);
-            if (fd < 0) {
-                // EBUSY: another session still owns the queue. Keep waiting.
-                QThread::msleep(25);
-                continue;
-            }
-            ::close(fd);
-            openable = true;
+        // The descriptor is gone, which means close() has been called. Leave the
+        // node alone for the settle period, then re-check: a backend that restarts
+        // its own capture in between (hotplug) must be seen, not raced.
+        if (quietMs > 0) {
+            QThread::msleep(quietMs);
         }
-
-        // Let the deferred release callbacks of the previous session run before
-        // the next backend starts streaming on the same queue. One scheduling
-        // slot is enough; the check below re-tests rather than trusting it.
-        QThread::msleep(50);
         if (openV4l2DescriptorCount(devicePath) == 0) {
             if (waitedMs) {
                 *waitedMs = timer.elapsed();
@@ -1355,7 +1356,9 @@ bool CameraManager::confirmCaptureDeviceReleased(const QCameraDevice& device)
     qint64 waited = 0;
     const bool released = waitForV4l2Release(path, 2000, &waited);
     if (released) {
-        if (waited > 250) {
+        // The settle period makes every successful wait at least
+        // v4l2ReleaseSettleMs() long, so only report waits that went past it.
+        if (waited > v4l2ReleaseSettleMs() + 200) {
             qCInfo(log_ui_camera) << "Capture device"
                                   << (path.isEmpty() ? QStringLiteral("/dev/video*") : path)
                                   << "released after" << waited << "ms";
@@ -1403,9 +1406,12 @@ void CameraManager::stopCamera()
 #ifdef Q_OS_LINUX
             // The capture thread and its device descriptor outlive stopCamera();
             // whoever starts the next capture needs the node free. 2 s is a hard
-            // ceiling so a wedged thread can never freeze the UI here.
+            // ceiling so a wedged thread can never freeze the UI here, and no
+            // settle time is spent: this is a diagnostic, the switch path calls
+            // confirmCaptureDeviceReleased() with the quiet period before it opens
+            // the node again.
             qint64 waited = 0;
-            if (!waitForV4l2Release(QString(), 2000, &waited)) {
+            if (!waitForV4l2Release(QString(), 2000, &waited, 0)) {
                 qCWarning(log_ui_camera) << "Device still open"
                                          << openV4l2DescriptorCount() << "time(s)"
                                          << waited << "ms after stopping the capture";

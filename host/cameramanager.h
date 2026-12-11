@@ -62,11 +62,11 @@ public:
     void startCamera();
     void stopCamera();
 
-    // Wait (bounded) until the capture node of `device` is free again, i.e. no
-    // descriptor is left on it and the node accepts a fresh open. Called before
-    // a backend switch hands the device to a new handler, because both backends
-    // release the node from their own streaming thread. Returns false when the
-    // node was still busy after the timeout - reported, never fatal.
+    // Wait (bounded) until the capture node of `device` is free again, i.e. this
+    // process holds no descriptor on it any more. Called before a backend switch
+    // hands the device to a new handler, because both backends release the node
+    // from their own streaming thread. Returns false when the node was still busy
+    // after the timeout - reported, never fatal.
     bool confirmCaptureDeviceReleased(const QCameraDevice& device);
     
     // Image capture - uses FFmpeg backend
