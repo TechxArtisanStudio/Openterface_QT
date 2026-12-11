@@ -280,6 +280,14 @@ private:
     static constexpr int MAX_HOTPLUG_CAMERA_RESTART_RETRIES = 3;
     QTimer* m_hotplugDebounceTimer = nullptr;  // Coalesces rapid hotplug events
 
+    // True while applyBackendSwitch() is running. The switch pumps the event loop
+    // (waitForFirstFrame) so a second request - an MCP call over the SSE transport,
+    // a UI click - can arrive and re-enter the switch while the old FFmpeg/GStreamer
+    // context is half torn down. Two overlapping teardowns free the same AVFrame
+    // buffers twice: measured on Arch as SIGSEGV in av_frame_free -> av_buffer_unref,
+    // with the v4l2 release callback as the top frame.
+    bool m_backendSwitchInProgress = false;
+
     // Recording management
     QString m_currentRecordingPath;  // Path to the current recording file
 

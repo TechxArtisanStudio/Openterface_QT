@@ -583,6 +583,25 @@ bool CameraManager::isBackendSupported(MultimediaBackendType type)
 
 bool CameraManager::switchBackend(const QString& name, QString* errorMessage, bool forceRestart)
 {
+    // A switch pumps the event loop while it waits for the first frame, so the
+    // same request can arrive again from the MCP transport before the previous
+    // one finished. Letting both run tears the capture down twice and frees the
+    // same frame buffers twice - a segfault inside av_frame_free on Arch. Reject
+    // the nested call and let the caller report "busy".
+    if (m_backendSwitchInProgress) {
+        qCWarning(log_ui_camera) << "Ignoring a nested backend switch to" << name
+                                 << "- one is already in progress";
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("another backend switch is already in progress");
+        }
+        return false;
+    }
+    struct SwitchGuard {
+        bool& flag;
+        explicit SwitchGuard(bool& f) : flag(f) { flag = true; }
+        ~SwitchGuard() { flag = false; }
+    } guard(m_backendSwitchInProgress);
+
     const QString target = name.trimmed().toLower();
     return applyBackendSwitch(MultimediaBackendFactory::parseBackendType(target), name,
                               errorMessage, /*allowRollback=*/true, forceRestart);
