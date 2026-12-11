@@ -711,21 +711,35 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     if (ok && !waitForFirstFrame(this, 4000)) {
         // GStreamer has a second path that does not depend on a display sink
         // rendering into the overlay window: fakesink plus the appsink branch,
-        // with VideoPane painting the frames the way FFmpeg does. A sink that
-        // cannot render in this session (measured on Mint after the FFmpeg
-        // backend owned the device) keeps the pipeline in ASYNC forever, so
-        // taking that path here is cheaper and more reliable than repeating the
-        // same failing start.
+        // with VideoPane painting the frames the way FFmpeg does. Measured on
+        // the Mint box, rebuilding the pipeline inside the handler that just
+        // failed is unreliable (the stuck sink keeps something wedged), while a
+        // fresh handler started on the frame-rendering path is; so tear the
+        // handler down and build a new one that skips the display sink.
         bool recovered = false;
-        if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
-            if (gst->switchToFrameRendering(QStringLiteral("no frame after the backend switch"))) {
-                recovered = waitForFirstFrame(this, 4000);
+        if (wanted == MultimediaBackendType::GStreamer) {
+            qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
+                                     << "- restarting it on the QImage rendering path";
+            stopCamera();
+            if (m_backendHandler) {
+                disconnect(m_backendHandler.get(), nullptr, this, nullptr);
+                m_backendHandler.reset();
+            }
+            initializeBackendHandler();
+            if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
+                gst->setPreferFrameRendering(true);
+                if (m_videoPane) {
+                    m_videoPane->enableDirectFFmpegMode(false);
+                    m_videoPane->enableDirectGStreamerMode(false);
+                }
+                recovered = startCaptureNow() && waitForFirstFrame(this, 4000);
+            }
+            if (recovered) {
+                qCInfo(log_ui_camera) << "Capture recovered on" << backendIdString(wanted)
+                                      << "through QImage frame rendering";
             }
         }
-        if (recovered) {
-            qCInfo(log_ui_camera) << "Capture recovered on" << backendIdString(wanted)
-                                  << "through QImage frame rendering";
-        } else {
+        if (!recovered) {
             qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
                                      << "- restarting capture once";
             stopCamera();

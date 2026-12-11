@@ -165,6 +165,11 @@ public:
     // switch, which knows the first attempt produced no frame.
     bool switchToFrameRendering(const QString& reason);
 
+    // Make the next pipeline skip the display sinks entirely and render through
+    // VideoPane. Set before the capture starts; used when a previous attempt in
+    // this session proved the display path cannot deliver a frame here.
+    void setPreferFrameRendering(bool on) { m_preferFrameRendering = on; }
+
 private slots:
     void onPipelineMessage();
     void checkPipelineHealth();
@@ -246,6 +251,8 @@ private:
     // sink, or an X11 embedding error). Frames are then delivered to VideoPane as
     // QImages through the appsink capture branch instead.
     bool m_frameRenderingFallback{false};
+    // Set by the backend switch once a display sink was measured not to render.
+    bool m_preferFrameRendering{false};
     QTimer* m_framePullTimer{nullptr};
     // Cached display size used when creating the current pipeline (for resize-triggered rebuilds)
     QSize m_pipelineDisplaySize;

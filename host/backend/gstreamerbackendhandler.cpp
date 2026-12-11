@@ -408,8 +408,11 @@ bool GStreamerBackendHandler::createGStreamerPipeline(const QString& device, con
 
     // Do not clear a fallback decision made earlier in this session (e.g. an
     // overlay embedding failure), only decide it when none has been made yet.
+    // A caller that already measured the display path failing pins the decision
+    // through setPreferFrameRendering().
     if (!m_frameRenderingFallback) {
-        m_frameRenderingFallback = m_videoPane && platformRequiresFrameRenderingFallback();
+        m_frameRenderingFallback = m_videoPane
+            && (m_preferFrameRendering || platformRequiresFrameRenderingFallback());
     }
 
     // Without native overlay support no display sink is required: frames are
