@@ -957,6 +957,39 @@ bool GStreamerBackendHandler::restartPipelineWithSink(const QString& sink, int f
     return false;
 }
 
+// A display sink that never prerolled can be blocked inside its own render call
+// with the queue downstream of it full. Setting the pipeline to NULL cannot
+// interrupt that, so the V4L2 node stays streaming and the *next* pipeline (even
+// one with fakesink) is doomed to the same fate. Give the node a moment to come
+// back before the next pipeline opens it.
+static bool waitForV4l2NodeRelease(int timeoutMs)
+{
+#ifdef Q_OS_LINUX
+    const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + timeoutMs;
+    while (QDateTime::currentMSecsSinceEpoch() <= deadline) {
+        bool busy = false;
+        QDir fdDir(QStringLiteral("/proc/self/fd"));
+        const QStringList entries = fdDir.entryList(QDir::Files | QDir::System);
+        for (const QString& entry : entries) {
+            const QString target = QFile::symLinkTarget(fdDir.filePath(entry));
+            if (target.contains(QStringLiteral("/dev/video"))) {
+                busy = true;
+                break;
+            }
+        }
+        if (!busy) {
+            return true;
+        }
+        QThread::msleep(100);
+    }
+    qCWarning(log_gstreamer_backend) << "V4L2 node still open" << timeoutMs << "ms after the pipeline was stopped";
+    return false;
+#else
+    Q_UNUSED(timeoutMs);
+    return true;
+#endif
+}
+
 bool GStreamerBackendHandler::switchToFrameRendering(const QString& reason)
 {
 #ifdef HAVE_GSTREAMER
@@ -976,6 +1009,11 @@ bool GStreamerBackendHandler::switchToFrameRendering(const QString& reason)
     if (!m_videoPane->isDirectFFmpegModeEnabled() || m_videoPane->isDirectGStreamerModeEnabled()) {
         m_videoPane->enableDirectFFmpegMode(true);
     }
+
+    // Take the failing pipeline down completely first: its sink may be stuck and
+    // still holding the device, which would starve the fakesink pipeline too.
+    stopGStreamerPipeline();
+    waitForV4L2NodeRelease(1500);
 
     return restartPipelineWithSink(QStringLiteral("fakesink"), 0);
 #else
@@ -1015,6 +1053,10 @@ bool GStreamerBackendHandler::retryWithNextSink()
                                          << "produced no frames; trying sink" << sink << "instead";
         m_capsFallbackExhausted = false;
         m_noFrameHealthTicks = 0;
+        // Free the node before the next pipeline opens it: a sink blocked in its
+        // render call keeps the source streaming and would starve the new one.
+        stopGStreamerPipeline();
+        waitForV4L2NodeRelease(1500);
         if (restartPipelineWithSink(sink, 0)) {
             return true;
         }
@@ -1878,12 +1920,17 @@ void GStreamerBackendHandler::checkPipelineHealth()
             // tearing the backend down.
             // A transition that never completes means the sink never prerolled:
             // it is waiting for a buffer the source cannot supply, or it cannot
-            // render at all (xvimagesink into an obscured foreign window answers
-            // exactly like this after the FFmpeg backend owned the device).
+            // render at all (xvimagesink into a foreign window that the FFmpeg
+            // backend's QImage layer still covers answers exactly like this).
             // Relaxing the source caps cannot help there, so walk to the next
             // sink - and finally to QImage rendering - instead.
+            //
+            // The threshold is deliberately longer than the 4 s the camera
+            // manager waits for its own recovery: on a backend switch that
+            // recovery goes straight to QImage rendering, and racing it with a
+            // second display sink only risks wedging the node twice.
             ++m_asyncStateTicks;
-            if (m_asyncStateTicks >= 2 && !m_capsFallbackExhausted && retryWithNextSink()) {
+            if (m_asyncStateTicks >= 5 && !m_capsFallbackExhausted && retryWithNextSink()) {
                 return;
             }
         } else if (ret == GST_STATE_CHANGE_SUCCESS && state == GST_STATE_PLAYING) {
