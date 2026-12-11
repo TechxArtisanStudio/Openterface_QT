@@ -2576,8 +2576,21 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
     if (isGStreamerBackend() && m_backendHandler) {
         auto* gstHandler = qobject_cast<GStreamerBackendHandler*>(m_backendHandler.get());
         if (gstHandler) {
-            // Enable direct GStreamer mode in VideoPane
-            videoPane->enableDirectGStreamerMode(true);
+            // Two render paths exist. With a display sink the frames go to a
+            // native child window that the sink draws into, so the pane has to
+            // offer it one (direct GStreamer mode). Without one (fakesink plus
+            // the appsink pull timer) the pane paints the frames itself exactly
+            // like the FFmpeg backend does - and in that case it must stay a
+            // plain Qt widget: a native overlay child would cover the painted
+            // pane and freeze the picture on whatever it last showed.
+            if (gstHandler->prefersFrameRendering()) {
+                qCDebug(log_ui_camera) << "GStreamer renders through VideoPane: keeping the pane in QImage mode";
+                videoPane->enableDirectGStreamerMode(false);
+                videoPane->enableDirectFFmpegMode(true);
+            } else {
+                // Enable direct GStreamer mode in VideoPane
+                videoPane->enableDirectGStreamerMode(true);
+            }
 
             // Set VideoPane as GStreamer video output for direct rendering
             gstHandler->setVideoOutput(videoPane);

@@ -170,6 +170,13 @@ public:
     // this session proved the display path cannot deliver a frame here.
     void setPreferFrameRendering(bool on) { m_preferFrameRendering = on; }
 
+    // True when this handler renders frames into VideoPane as QImages instead of
+    // handing them to a display sink. The pane then must NOT create its native
+    // GStreamer overlay widget: that widget would cover the widget QPainter
+    // paints into and the picture stays frozen on the first frame while the
+    // pipeline keeps running.
+    bool prefersFrameRendering() const { return m_preferFrameRendering || m_frameRenderingFallback; }
+
     // Tell a freshly created handler that the window is already up and laid out,
     // so the pipeline can be created immediately instead of waiting out the
     // startup delay (see startDirectPipeline()).
