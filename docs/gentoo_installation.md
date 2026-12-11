@@ -214,7 +214,7 @@ symbol (`nm -DC /usr/bin/openterfaceQT | grep -c switchBackend` → `0`).
 ### Live switching on the `main` branch (9999)
 
 `main` adds `CameraManager::switchBackend()` and exposes it as the MCP tool
-`video_backend_set`. It persists the choice, remembers the capture mode the
+`video_backend_set`. It persists the choice, remembers the *resolution* the
 running backend negotiated, stops capture, recreates the handler, re-attaches
 the pane and restarts capture on the same device — no restart of the
 application. On Gentoo amd64 with a Mini-KVM streaming 1024x768@60:
@@ -225,10 +225,21 @@ application. On Gentoo amd64 with a Mini-KVM streaming 1024x768@60:
 | gstreamer → ffmpeg | 0.44–0.48 s | 0.50–0.54 s |
 
 Six back-to-back switches left no stale handler, no crash and no broken serial
-link (`ttyUSB0@9600` stayed up), and the GStreamer pipeline kept the device mode
-(`Creating GStreamer pipeline ... resolution: 1024 x 768 framerate: 60`, logged
-right after `Preserving capture mode across the switch: QSize(1024, 768) 60`)
+link (`ttyUSB0@9600` stayed up), and the GStreamer pipeline kept the device size
+(`Creating GStreamer pipeline ... resolution: 1024 x 768 framerate: 30`, logged
+right after `Preserving capture resolution across the switch: QSize(1024, 768)`)
 instead of falling back to its built-in 1280x720 default.
+
+Only the size is carried over, never the framerate. The framerate the old
+backend reports is a *measurement* (FFmpeg counts frames over a 5 s window), not
+a mode the camera advertises. Pinning it into
+`image/jpeg,...,framerate=N/1` makes `v4l2src` fail to negotiate whenever `N` is
+not a discrete interval of the device — measured 59 fps at 1920x1080 on the
+MS2109 turned a 1.4 s switch into an 8.9 s teardown plus rollback. With the
+framerate left to the new backend, GStreamer uses the HID signal rate in
+`capture_mode=signal` and its own default (30) in `capture_mode=auto`; if the
+device does not offer that either, its caps ladder (`30/1` pinned → size only →
+any JPEG → raw) relaxes the constraint.
 
 Note that `--mcp-start` alone starts the **stdio** transport on this branch; the
 SSE endpoint used by the example below needs the port as well:

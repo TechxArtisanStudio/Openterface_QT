@@ -599,21 +599,26 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // Use the handler's own mode, not GlobalVar: GlobalVar carries the *signal*
     // mode reported over HID (e.g. 1024x768), which is not what FFmpeg opened in
     // capture_mode=auto (it opens the device maximum, 1920x1080).
+    // Only the resolution is carried over. The framerate deliberately is not:
+    // currentCaptureFramerate() is a *measurement* (FFmpeg counts frames over a
+    // 5 s window), not a mode the camera advertises. Pinning it into
+    // "image/jpeg,width=...,height=...,framerate=N/1" makes v4l2src fail to
+    // negotiate whenever the measured value is not a discrete interval the
+    // device offers (e.g. 59 fps at 1920x1080 on the MS2109), which costs a full
+    // teardown, a retry ladder and a rollback instead of a fast switch. The new
+    // backend picks its own framerate: GStreamer uses the HID signal rate in
+    // capture_mode=signal, otherwise its default.
     QSize activeMode = currentCaptureResolution();
-    int activeFps = currentCaptureFramerate();
     if (!activeMode.isValid()) {
         activeMode = QSize(GlobalVar::instance().getInputWidth(),
                            GlobalVar::instance().getInputHeight());
-        activeFps = qRound(GlobalVar::instance().getInputFps());
     }
     if (activeMode.isValid() && activeMode.width() > 0 && activeMode.height() > 0) {
         m_preservedSwitchResolution = activeMode;
-        m_preservedSwitchFps = activeFps > 0 ? activeFps : 0;
-        qCInfo(log_ui_camera) << "Preserving capture mode across the switch:"
-                              << m_preservedSwitchResolution << m_preservedSwitchFps;
+        qCInfo(log_ui_camera) << "Preserving capture resolution across the switch:"
+                              << m_preservedSwitchResolution << "(framerate is re-negotiated)";
     } else {
         m_preservedSwitchResolution = QSize();
-        m_preservedSwitchFps = 0;
     }
 
     // Snapshot the device tracking state before the teardown. Stopping the old
@@ -700,7 +705,6 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // The switch is over: later capture starts (hotplug, device change) go back
     // to selecting their own mode.
     m_preservedSwitchResolution = QSize();
-    m_preservedSwitchFps = 0;
 
     if (ok) {
         return true;
@@ -2427,12 +2431,14 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
                                                << defaultFramerate << "instead of 1280x720@30";
                     }
                 } else if (m_preservedSwitchResolution.isValid()) {
+                    // Reuse the size the previous backend had negotiated, but let
+                    // GStreamer negotiate the framerate itself. A measured fps is
+                    // not an advertised mode and pinning it breaks caps
+                    // negotiation on some devices (see applyBackendSwitch).
                     defaultResolution = m_preservedSwitchResolution;
-                    if (m_preservedSwitchFps > 0) {
-                        defaultFramerate = m_preservedSwitchFps;
-                    }
-                    qCDebug(log_ui_camera) << "Reusing pre-switch capture mode"
-                                           << defaultResolution << defaultFramerate;
+                    qCDebug(log_ui_camera) << "Reusing pre-switch resolution"
+                                           << defaultResolution << "with framerate"
+                                           << defaultFramerate;
                 }
                 gstHandler->setResolutionAndFramerate(defaultResolution, defaultFramerate);
                 qCDebug(log_ui_camera) << "GStreamer default resolution/framerate set to" << defaultResolution << defaultFramerate;

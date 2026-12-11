@@ -260,12 +260,12 @@ private:
     QString m_currentCameraPortChain;  // Track the port chain of current camera device
     QString m_lastActiveCameraPortChain;  // HOTPLUG FIX (修复十一): Saved port chain before deactivation
     qint64 m_lastFrameTimestamp = 0;   // Timestamp (ms since epoch) of last received frame
-    // Capture mode of the backend that was running before a runtime backend
+    // Resolution of the backend that was running before a runtime backend
     // switch. The new backend reuses it instead of its own default mode, which
     // the connected bridge may not support (MS2109 hands back a stream that does
-    // not match 1280x720 caps and the pane stays black).
+    // not match 1280x720 caps and the pane stays black). Only the size is
+    // carried over - the framerate is re-negotiated by the new backend.
     QSize m_preservedSwitchResolution;
-    int m_preservedSwitchFps = 0;
 #ifdef Q_OS_WIN
     // Media Foundation pushes decoded frames through frameReadyImage() only, so
     // keep the last one for has_frame / screenshot queries.
