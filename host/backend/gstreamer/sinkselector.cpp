@@ -46,9 +46,10 @@ bool xvideoExtensionAvailable(const QString &platform)
                 << "Could not open the X11 display to probe the XVideo extension";
             return false;
         }
+        int opcode = 0;
         int eventBase = 0;
         int errorBase = 0;
-        const bool hasXv = XQueryExtension(display, "XVideo", &eventBase, &errorBase) != 0;
+        const bool hasXv = XQueryExtension(display, "XVideo", &opcode, &eventBase, &errorBase) != 0;
         XCloseDisplay(display);
         qCDebug(log_gst_sink_selector) << "XVideo extension available:" << hasXv;
         return hasXv;
