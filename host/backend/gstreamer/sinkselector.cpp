@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QDebug>
+#include <QGuiApplication>
 #include <QLoggingCategory>
 #include <QProcessEnvironment>
 
@@ -11,12 +12,67 @@
 #include <gst/gst.h>
 #endif
 
+#if defined(Q_OS_LINUX)
+#include <X11/Xlib.h>
+#endif
+
 #include "log/opflogging.h"
 OPF_LOGGING_CATEGORY(log_gst_sink_selector, "opf.backend.gstreamer.sinkselector")
 
 using namespace Openterface::GStreamer;
 
-QString SinkSelector::selectSink(const QString &/*platform*/)
+namespace {
+
+// xvimagesink needs the XVideo extension on the X server it renders into. When
+// the extension is missing the element still instantiates and even reports
+// PLAYING, but it never shows more than the first frame: XvPutImage cannot be
+// issued without an adaptor, so the sink stops taking buffers. The pipeline then
+// looks healthy (v4l2src negotiated, state PLAYING) while nothing arrives, which
+// is what cost a full teardown + rollback on the Mint test box (Xorg 1.21 without
+// the XVideo extension).
+//
+// The extension lives on the display, so ask X once and remember the answer.
+bool xvideoExtensionAvailable(const QString &platform)
+{
+#if defined(Q_OS_LINUX)
+    static const bool available = []() {
+        if (QGuiApplication::platformName() != QLatin1String("xcb")) {
+            // Wayland/offscreen: no X server to ask.
+            return false;
+        }
+        Display *display = XOpenDisplay(nullptr);
+        if (!display) {
+            qCWarning(log_gst_sink_selector)
+                << "Could not open the X11 display to probe the XVideo extension";
+            return false;
+        }
+        int eventBase = 0;
+        int errorBase = 0;
+        const bool hasXv = XQueryExtension(display, "XVideo", &eventBase, &errorBase) != 0;
+        XCloseDisplay(display);
+        qCDebug(log_gst_sink_selector) << "XVideo extension available:" << hasXv;
+        return hasXv;
+    }();
+    Q_UNUSED(platform);
+    return available;
+#else
+    Q_UNUSED(platform);
+    return true;
+#endif
+}
+
+// True when the named sink can be expected to render into the current session.
+bool sinkUsable(const QString &sinkName, const QString &platform)
+{
+    if (sinkName == QLatin1String("xvimagesink")) {
+        return xvideoExtensionAvailable(platform);
+    }
+    return true;
+}
+
+} // namespace
+
+QString SinkSelector::selectSink(const QString &platform)
 {
     // Read environment override first
     const QByteArray envOverride = qgetenv("OPENTERFACE_GST_SINK");
@@ -45,8 +101,13 @@ QString SinkSelector::selectSink(const QString &/*platform*/)
     for (const QString &sinkName : preferredList) {
         GstElementFactory* factory = gst_element_factory_find(sinkName.toUtf8().constData());
         if (factory) {
-            qCDebug(log_gst_sink_selector) << "Selected available sink:" << sinkName;
             gst_object_unref(factory);
+            if (!sinkUsable(sinkName, platform)) {
+                qCInfo(log_gst_sink_selector) << "Skipping sink" << sinkName
+                                              << "- it cannot render in this session";
+                continue;
+            }
+            qCDebug(log_gst_sink_selector) << "Selected available sink:" << sinkName;
             return sinkName;
         }
     }
@@ -59,7 +120,7 @@ QString SinkSelector::selectSink(const QString &/*platform*/)
     return QStringLiteral("autovideosink");
 }
 
-QStringList SinkSelector::candidateSinks(const QString &/*platform*/)
+QStringList SinkSelector::candidateSinks(const QString &platform)
 {
     QStringList candidates;
 
@@ -83,8 +144,13 @@ QStringList SinkSelector::candidateSinks(const QString &/*platform*/)
 
         GstElementFactory* factory = gst_element_factory_find(sinkName.toUtf8().constData());
         if (factory) {
-            candidates.append(sinkName);
             gst_object_unref(factory);
+            if (!sinkUsable(sinkName, platform)) {
+                qCInfo(log_gst_sink_selector) << "Not adding sink" << sinkName
+                                              << "to the candidates - it cannot render in this session";
+                continue;
+            }
+            candidates.append(sinkName);
         }
     }
 #else
