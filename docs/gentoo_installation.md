@@ -247,6 +247,15 @@ check now also relaxes the caps when the pipeline stays `ASYNC` for four ticks;
 previously only a `PLAYING` pipeline without buffers triggered that ladder, so a
 stuck preroll could never recover on its own.
 
+The same rule applies in `capture_mode=signal`. The rate the target reports over
+HID (`Emitting resolution update - Width: 1920 Height: 1080 FPS: 59.99`)
+describes the *source signal*, not the mode the capture bridge exposes: on the
+same bridge at 1920x1080 `v4l2src` only offers `30/1`, so pinning the HID rate
+makes the caps non-negotiable even though the size matches. Both branches now
+pass 0 and only constrain the size — a cold start and a switch therefore behave
+identically, which is what makes the failure mode below easy to misread as
+"GStreamer works here, the switch does not".
+
 Note that `--mcp-start` alone starts the **stdio** transport on this branch; the
 SSE endpoint used by the example below needs the port as well:
 
