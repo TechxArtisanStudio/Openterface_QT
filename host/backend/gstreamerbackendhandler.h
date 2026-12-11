@@ -284,6 +284,10 @@ private:
     // Common post-start work for a pipeline that reached PLAYING (overlay setup,
     // frame probe, health timer, capture appsink / frame pull timer).
     void handlePipelineStarted(const QString& sink);
+    // Read the size/rate v4l2src actually negotiated and publish them, so the
+    // reported capture mode is what the device streams (not what was requested,
+    // and not 0 when the caller left the framerate unspecified).
+    void updateNegotiatedModeFromPipeline();
     // Recreate the pipeline with successively looser source caps when it runs
     // but produces no buffers. Returns true when a new pipeline was started.
     bool retryWithRelaxedCaps();
@@ -347,6 +351,9 @@ private:
     // Recording samples are handled by RecordingManager when GStreamer is available
     // FPS probe members
     std::atomic<quint64> m_frameCount{0};
+    // Consecutive health ticks spent in the ASYNC state; used to detect a
+    // transition that will never complete (un-negotiable source caps).
+    int m_asyncStateTicks = 0;
 #ifdef HAVE_GSTREAMER
     GstPad* m_frameProbePad{nullptr};
     guint m_frameProbeId{0};

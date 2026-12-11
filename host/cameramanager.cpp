@@ -2431,14 +2431,17 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
                                                << defaultFramerate << "instead of 1280x720@30";
                     }
                 } else if (m_preservedSwitchResolution.isValid()) {
-                    // Reuse the size the previous backend had negotiated, but let
-                    // GStreamer negotiate the framerate itself. A measured fps is
-                    // not an advertised mode and pinning it breaks caps
-                    // negotiation on some devices (see applyBackendSwitch).
+                    // Reuse the size the previous backend had negotiated and let
+                    // the device keep its own interval (framerate 0 = pin
+                    // nothing). Pinning a guessed rate - the measured fps or a
+                    // hardcoded 30 - breaks negotiation whenever the bridge
+                    // streams something else at that size: it reports PLAYING but
+                    // never delivers a buffer (MS2109 at 1920x1080@60, where 30/1
+                    // is not an interval it offers).
                     defaultResolution = m_preservedSwitchResolution;
+                    defaultFramerate = 0;
                     qCDebug(log_ui_camera) << "Reusing pre-switch resolution"
-                                           << defaultResolution << "with framerate"
-                                           << defaultFramerate;
+                                           << defaultResolution << "with the device's own framerate";
                 }
                 gstHandler->setResolutionAndFramerate(defaultResolution, defaultFramerate);
                 qCDebug(log_ui_camera) << "GStreamer default resolution/framerate set to" << defaultResolution << defaultFramerate;

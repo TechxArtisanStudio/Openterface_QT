@@ -384,9 +384,13 @@ bool GStreamerBackendHandler::createGStreamerPipeline(const QString& device, con
         return false;
     }
     
-    if (framerate <= 0) {
-        qCCritical(log_gstreamer_backend) << "Cannot create pipeline: invalid framerate" << framerate;
-        return false;
+    // framerate <= 0 means "let the device decide": the caps then carry only the
+    // size and v4l2src keeps whatever interval it negotiated. A caller that has
+    // no declared mode (a switch that only knows the previous size) must use this
+    // instead of guessing 30 - the bridge may be streaming 1080p60, where 30/1 is
+    // not an interval it offers and the pipeline never prerolls.
+    if (framerate < 0) {
+        framerate = 0;
     }
     
     m_currentDevicePath = device;
@@ -518,12 +522,8 @@ QString GStreamerBackendHandler::generatePipelineString(const QString& device, c
         return generatePipelineString(device, fallbackResolution, framerate, videoSink);
     }
 
-    if (framerate <= 0) {
-        qCWarning(log_gstreamer_backend) << "Invalid framerate:" << framerate << "- using fallback 30fps";
-        return generatePipelineString(device, resolution, 30, videoSink);
-    }
-
-    // Delegate to PipelineBuilder which centralizes pipeline templates and tuning
+    // framerate 0 is valid here ("no declared mode"): the builder then leaves the
+    // interval out of the caps and the source keeps its own.
     return Openterface::GStreamer::PipelineBuilder::buildFlexiblePipeline(device, resolution, framerate, videoSink);
 }
 
@@ -754,12 +754,81 @@ bool GStreamerBackendHandler::startGStreamerPipeline()
 
 // startExternalGstProcess removed: ExternalGstRunner is used instead
 
+void GStreamerBackendHandler::updateNegotiatedModeFromPipeline()
+{
+#ifdef HAVE_GSTREAMER
+    if (!m_pipeline) {
+        return;
+    }
+
+    // The caller may have left the size and/or rate open (a backend switch only
+    // knows the previous size, and no framerate). Report what v4l2src settled on
+    // so capture_* is the truth instead of the request.
+    GstIterator* it = gst_bin_iterate_sources(GST_BIN(m_pipeline));
+    GValue item = G_VALUE_INIT;
+    bool looked = false;
+    bool done = false;
+    while (!done) {
+        switch (gst_iterator_next(it, &item)) {
+        case GST_ITERATOR_OK: {
+            GstElement* element = GST_ELEMENT(g_value_get_object(&item));
+            GstElementFactory* factory = element ? gst_element_get_factory(element) : nullptr;
+            const gchar* factoryName = factory
+                ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : nullptr;
+            if (factoryName && QString::fromUtf8(factoryName).startsWith(QStringLiteral("v4l2src"))) {
+                GstPad* pad = gst_element_get_static_pad(element, "src");
+                GstCaps* caps = pad ? gst_pad_get_current_caps(pad) : nullptr;
+                if (caps && gst_caps_get_size(caps) > 0) {
+                    const GstStructure* structure = gst_caps_get_structure(caps, 0);
+                    gint width = 0, height = 0, num = 0, den = 0;
+                    gst_structure_get_int(structure, "width", &width);
+                    gst_structure_get_int(structure, "height", &height);
+                    gst_structure_get_fraction(structure, "framerate", &num, &den);
+                    if (width > 0 && height > 0) {
+                        m_currentResolution = QSize(width, height);
+                        if (m_videoPane) {
+                            m_videoPane->setOriginalVideoSize(m_currentResolution);
+                        }
+                    }
+                    if (num > 0 && den > 0) {
+                        m_currentFramerate = qMax(1, qRound(static_cast<double>(num) / den));
+                    }
+                    qCInfo(log_gstreamer_backend) << "Negotiated capture mode:"
+                                                  << m_currentResolution << m_currentFramerate << "fps";
+                    looked = true;
+                }
+                if (caps) gst_caps_unref(caps);
+                if (pad) gst_object_unref(pad);
+            }
+            g_value_unset(&item);
+            break;
+        }
+        case GST_ITERATOR_RESYNC:
+            gst_iterator_resync(it);
+            break;
+        default:
+            done = true;
+            break;
+        }
+    }
+    gst_iterator_free(it);
+    if (!looked) {
+        qCDebug(log_gstreamer_backend) << "Negotiated capture mode not readable yet";
+    }
+#else
+    // no GStreamer build: nothing to read back
+#endif
+}
+
 void GStreamerBackendHandler::handlePipelineStarted(const QString& sink)
 {
     m_pipelineRunning = true;
     m_noFrameHealthTicks = 0;
+    m_asyncStateTicks = 0;
     m_capsFallbackExhausted = false;
     qCDebug(log_gstreamer_backend) << "Pipeline started successfully with sink:" << sink;
+
+    updateNegotiatedModeFromPipeline();
 
     if (!m_frameRenderingFallback) {
         qCDebug(log_gstreamer_backend) << "Attempting overlay setup after pipeline start (sink:" << sink << ")";
@@ -1674,7 +1743,22 @@ void GStreamerBackendHandler::checkPipelineHealth()
         } else if (ret == GST_STATE_CHANGE_ASYNC) {
             // Pipeline is still transitioning, this is normal - don't report as error
             qCDebug(log_gstreamer_backend) << "GStreamer pipeline state change in progress (ASYNC), current state:" << state;
+            // ...but a transition that never completes is the symptom of source
+            // caps no mode of the camera offers: the sink waits for a first
+            // buffer forever, so the "no frames while PLAYING" ladder below never
+            // runs. Relax the caps from here too, otherwise the only way out is
+            // tearing the backend down.
+            ++m_asyncStateTicks;
+            if (m_asyncStateTicks >= 4 && !m_capsFallbackExhausted
+                && m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
+                return;
+            }
         } else if (ret == GST_STATE_CHANGE_SUCCESS && state == GST_STATE_PLAYING) {
+            m_asyncStateTicks = 0;
+            if (m_currentFramerate <= 0) {
+                // The caller left the rate open; pick up what v4l2src settled on.
+                updateNegotiatedModeFromPipeline();
+            }
             qCDebug(log_gstreamer_backend) << "GStreamer pipeline health check: OK (PLAYING)";
             // Log realtime FPS measured via pad probe (frames counted since last health check tick)
             quint64 framesSinceLast = m_frameCount.exchange(0, std::memory_order_relaxed);

@@ -30,6 +30,12 @@ QString PipelineBuilder::buildFlexiblePipeline(const QString& device, const QSiz
         decoderElement = "video/x-raw";
         break;
     default:
+        // framerate 0 = the caller has no mode to pin (e.g. the size was carried
+        // over from another backend). Constrain only the size so v4l2src keeps
+        // the interval the bridge already streams.
+        if (framerate <= 0) {
+            decoderElement = "image/jpeg,width=%WIDTH%,height=%HEIGHT% ! jpegdec";
+        }
         break;
     }
 

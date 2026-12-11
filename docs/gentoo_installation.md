@@ -226,20 +226,26 @@ application. On Gentoo amd64 with a Mini-KVM streaming 1024x768@60:
 
 Six back-to-back switches left no stale handler, no crash and no broken serial
 link (`ttyUSB0@9600` stayed up), and the GStreamer pipeline kept the device size
-(`Creating GStreamer pipeline ... resolution: 1024 x 768 framerate: 30`, logged
+(`Creating GStreamer pipeline ... resolution: 1024 x 768 framerate: 0`, logged
 right after `Preserving capture resolution across the switch: QSize(1024, 768)`)
 instead of falling back to its built-in 1280x720 default.
 
 Only the size is carried over, never the framerate. The framerate the old
 backend reports is a *measurement* (FFmpeg counts frames over a 5 s window), not
-a mode the camera advertises. Pinning it into
-`image/jpeg,...,framerate=N/1` makes `v4l2src` fail to negotiate whenever `N` is
-not a discrete interval of the device — measured 59 fps at 1920x1080 on the
-MS2109 turned a 1.4 s switch into an 8.9 s teardown plus rollback. With the
-framerate left to the new backend, GStreamer uses the HID signal rate in
-`capture_mode=signal` and its own default (30) in `capture_mode=auto`; if the
-device does not offer that either, its caps ladder (`30/1` pinned → size only →
-any JPEG → raw) relaxes the constraint.
+a mode the camera advertises, and any guessed value (30, or the measured 59) can
+be an interval the device does not offer at that size. Pinning it into
+`image/jpeg,...,framerate=N/1` then leaves the sink waiting for a first buffer
+forever: the pipeline reports `PLAYING`/`ASYNC`, `v4l2src` never delivers, and
+the switch costs a 4 s wait, a retry and a rollback (8.9–11 s).
+
+A switch therefore passes framerate **0**, which means "pin nothing": the caps
+carry only the size and the device keeps the interval it already streams. After
+the pipeline starts, `updateNegotiatedModeFromPipeline()` reads the negotiated
+caps back from `v4l2src`, so `capture_*` / `capture_fps` report what is really
+running instead of what was requested. As a second safety net the 1 Hz health
+check now also relaxes the caps when the pipeline stays `ASYNC` for four ticks;
+previously only a `PLAYING` pipeline without buffers triggered that ladder, so a
+stuck preroll could never recover on its own.
 
 Note that `--mcp-start` alone starts the **stdio** transport on this branch; the
 SSE endpoint used by the example below needs the port as well:
