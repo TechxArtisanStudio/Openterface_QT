@@ -606,8 +606,9 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // negotiate whenever the measured value is not a discrete interval the
     // device offers (e.g. 59 fps at 1920x1080 on the MS2109), which costs a full
     // teardown, a retry ladder and a rollback instead of a fast switch. The new
-    // backend picks its own framerate: GStreamer uses the HID signal rate in
-    // capture_mode=signal, otherwise its default.
+    // backend leaves the interval to the device (framerate 0) in every capture
+    // mode, including capture_mode=signal, whose HID rate describes the source
+    // signal rather than the capture bridge.
     QSize activeMode = currentCaptureResolution();
     if (!activeMode.isValid()) {
         activeMode = QSize(GlobalVar::instance().getInputWidth(),
@@ -1730,9 +1731,11 @@ bool CameraManager::switchToCameraDevice(const QCameraDevice &cameraDevice, cons
             }
             gstHandler->setCurrentDevice(devicePath);
             // Ensure the GStreamer backend has sensible defaults for resolution and framerate
-            // if none were explicitly set by the caller. Use 1920x1080@30 as a safe default.
+            // if none were explicitly set by the caller. 1920x1080 is a safe size; the
+            // framerate stays 0 so the caps constrain only the size and the device keeps
+            // its own interval (a hardcoded 30 fails on a target that streams 25 or 60).
             QSize defaultResolution(1920, 1080);
-            int defaultFramerate = 30;
+            int defaultFramerate = 0;
             gstHandler->setResolutionAndFramerate(defaultResolution, defaultFramerate);
             qCDebug(log_ui_camera) << "GStreamer default resolution/framerate set to" << defaultResolution << defaultFramerate;
             qCDebug(log_ui_camera) << "Set device path in GStreamer backend:" << devicePath;
