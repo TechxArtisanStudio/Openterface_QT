@@ -753,15 +753,35 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
                 disconnect(m_backendHandler.get(), nullptr, this, nullptr);
                 m_backendHandler.reset();
             }
+            // The very first start on the QImage path is itself a coin flip on
+            // this device: measured about one attempt in two produces no buffer
+            // within the wait, and the next one always did. Rebuild and try
+            // again rather than rolling the whole switch back.
             g_gstreamerPrefersFrameRendering = true;
-            initializeBackendHandler();
-            if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
+            for (int attempt = 1; attempt <= 3 && !recovered; ++attempt) {
+                if (attempt > 1) {
+                    qCInfo(log_ui_camera) << "Retrying the QImage rendering path, attempt" << attempt;
+                }
+                initializeBackendHandler();
+                GStreamerBackendHandler* gst = getGStreamerBackend();
+                if (!gst) {
+                    break;
+                }
                 gst->setPreferFrameRendering(true);
                 if (m_videoPane) {
                     m_videoPane->enableDirectFFmpegMode(false);
                     m_videoPane->enableDirectGStreamerMode(false);
                 }
-                recovered = startCaptureNow() && waitForFirstFrame(this, 4000);
+                // Give the UVC node a moment between two opens.
+                QThread::msleep(300);
+                recovered = startCaptureNow() && waitForFirstFrame(this, 2500);
+                if (!recovered) {
+                    stopCamera();
+                    if (m_backendHandler) {
+                        disconnect(m_backendHandler.get(), nullptr, this, nullptr);
+                        m_backendHandler.reset();
+                    }
+                }
             }
             if (recovered) {
                 qCInfo(log_ui_camera) << "Capture recovered on" << backendIdString(wanted)
