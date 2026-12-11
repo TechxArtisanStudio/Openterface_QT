@@ -520,8 +520,10 @@ static bool waitForFirstFrame(CameraManager* manager, int timeoutMs)
         // the UVC source never prerolled - measured on the MS2109 bridge right
         // after FFmpeg released the device, where it then stays wedged for good.
         // Waiting out the full timeout for a sample that cannot come only makes
-        // the switch slower; a healthy pipeline here delivers in about 0.5 s.
-        if (timer.elapsed() > 1200) {
+        // the switch slower. The grace period is short on purpose: every attempt
+        // that did preroll here delivered in 0.06-0.5 s, and a wedged one never
+        // did at all, so a longer wait only delays the retry that fixes it.
+        if (timer.elapsed() > 900) {
             if (GStreamerBackendHandler* gst = manager->getGStreamerBackend()) {
                 if (gst->prerollStalled()) {
                     qCInfo(log_ui_camera) << "GStreamer pipeline stuck before preroll after"
