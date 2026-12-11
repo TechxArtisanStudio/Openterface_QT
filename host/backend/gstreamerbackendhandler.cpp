@@ -518,6 +518,22 @@ bool GStreamerBackendHandler::createGStreamerPipeline(const QString& device, con
     
     qCDebug(log_gstreamer_backend) << "GStreamer pipeline created and validated successfully";
     attachJpegResyncGuard();
+
+    // Attach the capture branch while the pipeline is still in NULL. The branch
+    // has to exist for the QImage path anyway, and adding a live branch to a
+    // PLAYING pipeline makes the bin report an asynchronous state change until
+    // the new sink has prerolled. On the MS2109 bridge that window sometimes
+    // never closes: the source delivers one partial JPEG plus one whole frame
+    // and then nothing, the pipeline never prerolls, and the switch falls into
+    // the retry ladder. Building the branch here keeps the topology constant
+    // from the first state change on, which is what gst-launch does (the same
+    // pipeline, same device, 8 of 8 clean starts after the app released the
+    // node - measured on Fedora 45).
+    if (prefersFrameRendering() && !m_captureAppSink) {
+        if (!createCaptureAppSink()) {
+            qCWarning(log_gstreamer_backend) << "Could not attach the capture branch before starting";
+        }
+    }
     return true;
 }
 
