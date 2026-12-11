@@ -580,6 +580,7 @@ static bool waitForFirstFrame(CameraManager* manager, int timeoutMs)
         // that did preroll here delivered in 0.06-0.5 s, and a wedged one never
         // did at all, so a longer wait only delays the retry that fixes it.
         if (timer.elapsed() > 900) {
+#ifndef Q_OS_WIN
             if (GStreamerBackendHandler* gst = manager->getGStreamerBackend()) {
                 if (gst->prerollStalled()) {
                     qCInfo(log_ui_camera) << "GStreamer pipeline stuck before preroll after"
@@ -587,6 +588,7 @@ static bool waitForFirstFrame(CameraManager* manager, int timeoutMs)
                     return false;
                 }
             }
+#endif
         }
         QThread::msleep(20);
     }
@@ -809,9 +811,11 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // A switch happens with the window up and laid out, so the new handler can
     // build its pipeline straight away instead of paying the startup delay for a
     // layout that settled minutes ago (see startDirectPipeline()).
+#ifndef Q_OS_WIN
     if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
         gst->setLayoutSettled(true);
     }
+#endif
 
     // Reset the render mode flags so the new backend wires its own path.
     if (m_videoPane) {
@@ -886,12 +890,20 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
                     m_backendHandler.reset();
                 }
                 initializeBackendHandler();
+#ifndef Q_OS_WIN
                 GStreamerBackendHandler* gst = getGStreamerBackend();
                 if (!gst) {
                     break;
                 }
                 gst->setPreferFrameRendering(true);
                 gst->setLayoutSettled(true);
+#else
+                // Windows builds no GStreamer handler (see CMakeLists: GStreamer
+                // is Linux only), so there is nothing to prepare here. Keep the
+                // break: this ladder is entered only for the GStreamer backend,
+                // which this platform can never provide.
+                break;
+#endif
                 if (m_videoPane) {
                     m_videoPane->enableDirectFFmpegMode(false);
                     m_videoPane->enableDirectGStreamerMode(false);
