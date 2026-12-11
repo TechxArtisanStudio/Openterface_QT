@@ -779,7 +779,14 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // Some backends create their pipeline fine but deliver no buffers on the
     // first attempt right after the previous backend released the device
     // (observed with GStreamer on V4L2). Retry the capture once before giving up.
-    if (ok && !waitForFirstFrame(this, 2500)) {
+    // A start that already reported failure needs the same ladder as one that
+    // started but delivered nothing. On Fedora 45's first switch after launch
+    // the handler's own preroll bail-out made startCaptureNow() return false, so
+    // this block was skipped entirely: the switch fell through to the single
+    // restart below and rolled back after 9.8 s, while the very next switch to
+    // GStreamer took 0.4 s.
+    const bool started = ok && waitForFirstFrame(this, 2500);
+    if (!started) {
         // GStreamer has a second path that does not depend on a display sink
         // rendering into the overlay window: fakesink plus the appsink branch,
         // with VideoPane painting the frames the way FFmpeg does. Measured on
