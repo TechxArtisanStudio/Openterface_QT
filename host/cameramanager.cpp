@@ -35,6 +35,11 @@
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QThread>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -464,9 +469,10 @@ QString backendIdString(MultimediaBackendType type)
     }
 }
 
-// How many descriptors this process still has open on a V4L2 node.
+// How many descriptors this process still has open on a V4L2 node. An empty
+// path counts every capture node the process holds.
 #ifdef Q_OS_LINUX
-static int openV4l2DescriptorCount()
+static int openV4l2DescriptorCount(const QString& devicePath = QString())
 {
     int count = 0;
     const QDir fdDir(QStringLiteral("/proc/self/fd"));
@@ -474,9 +480,17 @@ static int openV4l2DescriptorCount()
                                                 | QDir::NoDotAndDotDot);
     for (const QString& entry : entries) {
         const QString target = QFile::symLinkTarget(fdDir.filePath(entry));
-        if (target.startsWith(QLatin1String("/dev/video"))) {
-            ++count;
+        if (!target.startsWith(QLatin1String("/dev/video"))) {
+            continue;
         }
+        // /proc/self/fd/<n> resolves to the node path itself. A demuxer that
+        // opened "/dev/video0" shows exactly that, but a bind mount or a
+        // symlinked node resolves differently, so also accept a full match on
+        // the resolved name only - never a prefix, or video1 would mask video10.
+        if (!devicePath.isEmpty() && target != devicePath) {
+            continue;
+        }
+        ++count;
     }
     return count;
 }
@@ -487,18 +501,59 @@ static int openV4l2DescriptorCount()
 // descriptor is still alive lets v4l2src negotiate its caps but never receive a
 // buffer: the pipeline stays in PAUSED with an ASYNC transition, the first-frame
 // wait fails after 4 s, the retry races the same way and the switch rolls back.
-// Wait (bounded) for the descriptor to disappear instead of guessing a sleep.
-static bool waitForV4l2Release(int timeoutMs)
+//
+// This waits (bounded) for two conditions instead of guessing a sleep:
+//
+//  1. no descriptor in this process points at the node any more, and
+//  2. the node accepts a fresh open.
+//
+// The second half is what a descriptor count cannot see: close() only unlinks
+// the descriptor, while the driver's release callbacks (vb2_queue_release ->
+// uvc_video_stop_streaming) run through task_work on the closing thread. The
+// descriptor can therefore be gone from /proc/self/fd while uvcvideo is still
+// tearing the stream down, which is exactly the window that produced the
+// "negotiated, never delivered a buffer" switch on Fedora 45.
+static bool waitForV4l2Release(const QString& devicePath, int timeoutMs,
+                               qint64* waitedMs = nullptr)
 {
     QElapsedTimer timer;
     timer.start();
+    bool openable = devicePath.isEmpty(); // nothing to probe without a path
+
     while (timer.elapsed() < timeoutMs) {
-        if (openV4l2DescriptorCount() == 0) {
+        if (openV4l2DescriptorCount(devicePath) != 0) {
+            QThread::msleep(25);
+            continue;
+        }
+
+        if (!openable) {
+            const QByteArray nativePath = QFile::encodeName(devicePath);
+            const int fd = ::open(nativePath.constData(), O_RDWR | O_NONBLOCK);
+            if (fd < 0) {
+                // EBUSY: another session still owns the queue. Keep waiting.
+                QThread::msleep(25);
+                continue;
+            }
+            ::close(fd);
+            openable = true;
+        }
+
+        // Let the deferred release callbacks of the previous session run before
+        // the next backend starts streaming on the same queue. One scheduling
+        // slot is enough; the check below re-tests rather than trusting it.
+        QThread::msleep(50);
+        if (openV4l2DescriptorCount(devicePath) == 0) {
+            if (waitedMs) {
+                *waitedMs = timer.elapsed();
+            }
             return true;
         }
-        QThread::msleep(25);
     }
-    return openV4l2DescriptorCount() == 0;
+
+    if (waitedMs) {
+        *waitedMs = timer.elapsed();
+    }
+    return false;
 }
 #endif
 
@@ -774,6 +829,13 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
         return false;
     };
 
+    // Do not hand the node to the new backend while the old capture thread is
+    // still tearing it down: v4l2src then negotiates its caps and waits for a
+    // buffer that never comes, which is what made the first ffmpeg -> gstreamer
+    // switch on Fedora 45 sit through the whole ladder and roll back. Confirm
+    // the release here, once, before anything opens the device again.
+    confirmCaptureDeviceReleased(previousDevice);
+
     bool ok = startCaptureNow();
 
     // Some backends create their pipeline fine but deliver no buffers on the
@@ -833,8 +895,11 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
                     m_videoPane->enableDirectFFmpegMode(false);
                     m_videoPane->enableDirectGStreamerMode(false);
                 }
-                // Give the UVC node a moment between two opens.
-                QThread::msleep(300);
+                // Confirm the UVC node is really free before reopening it. A fixed
+                // sleep assumed the previous attempt was torn down by then; when it
+                // was not, this attempt negotiated and then starved exactly like the
+                // one before it, and every retry burned its full timeout.
+                confirmCaptureDeviceReleased(previousDevice);
                 recovered = startCaptureNow() && waitForFirstFrame(this, 1800);
             }
             if (recovered) {
@@ -850,6 +915,7 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
                 m_videoPane->enableDirectFFmpegMode(false);
                 m_videoPane->enableDirectGStreamerMode(false);
             }
+            confirmCaptureDeviceReleased(previousDevice);
             ok = startCaptureNow();
             if (ok) {
                 ok = waitForFirstFrame(this, 4000);
@@ -1278,6 +1344,38 @@ void CameraManager::startCamera()
     }
 }
 
+bool CameraManager::confirmCaptureDeviceReleased(const QCameraDevice& device)
+{
+#ifdef Q_OS_LINUX
+    // Resolve the node before the caller's teardown can clear the device: the
+    // interesting window is right after the *previous* backend stopped, when
+    // m_currentCameraDevice may already be gone.
+    const QString path = device.isNull() ? QString()
+                                         : convertCameraDeviceToPath(device);
+    qint64 waited = 0;
+    const bool released = waitForV4l2Release(path, 2000, &waited);
+    if (released) {
+        if (waited > 250) {
+            qCInfo(log_ui_camera) << "Capture device"
+                                  << (path.isEmpty() ? QStringLiteral("/dev/video*") : path)
+                                  << "released after" << waited << "ms";
+        }
+    } else {
+        // Reported, not fatal: the next backend still gets its chance, and a
+        // start that then fails is handled by the switch's retry ladder.
+        qCWarning(log_ui_camera) << "Capture device"
+                                 << (path.isEmpty() ? QStringLiteral("/dev/video*") : path)
+                                 << "still busy" << waited << "ms after the previous backend"
+                                 << "stopped (" << openV4l2DescriptorCount(path)
+                                 << "descriptor(s) open) - starting the next backend anyway";
+    }
+    return released;
+#else
+    Q_UNUSED(device);
+    return true;
+#endif
+}
+
 void CameraManager::stopCamera()
 {
     qCDebug(log_ui_camera) << "Stopping camera with FFmpeg backend";
@@ -1306,10 +1404,11 @@ void CameraManager::stopCamera()
             // The capture thread and its device descriptor outlive stopCamera();
             // whoever starts the next capture needs the node free. 2 s is a hard
             // ceiling so a wedged thread can never freeze the UI here.
-            if (!waitForV4l2Release(2000)) {
+            qint64 waited = 0;
+            if (!waitForV4l2Release(QString(), 2000, &waited)) {
                 qCWarning(log_ui_camera) << "Device still open"
-                                         << openV4l2DescriptorCount()
-                                         << "time(s) 2 s after stopping the capture";
+                                         << openV4l2DescriptorCount() << "time(s)"
+                                         << waited << "ms after stopping the capture";
             }
 #endif
         } else {
