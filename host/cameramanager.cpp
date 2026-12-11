@@ -2414,21 +2414,19 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
                 gstHandler->setCurrentDevicePortChain(detectedPortChain);
                 gstHandler->setCurrentDevice(devicePath);
                 // Ensure the GStreamer backend has sensible defaults for resolution and framerate
-                // if not otherwise configured. Use 1280x720@30 as a safe default, but keep the
-                // mode of the backend we are switching away from when we have one.
+                // if not otherwise configured. 1280x720 is a safe default size, and the
+                // framerate is always left to the device (0): the rate the target reports
+                // over HID describes the *target's* mode, not what the bridge streams, so
+                // pinning it makes v4l2src pick an interval the device may not offer.
                 QSize defaultResolution(1280, 720);
-                int defaultFramerate = 30;
+                int defaultFramerate = 0;
                 if (GlobalSetting::instance().isSignalCaptureMode()) {
                     const QSize signal(GlobalVar::instance().getInputWidth(),
                                        GlobalVar::instance().getInputHeight());
                     if (signal.isValid()) {
                         defaultResolution = signal;
-                        const int inputFps = qRound(GlobalVar::instance().getInputFps());
-                        if (inputFps > 0) {
-                            defaultFramerate = inputFps;
-                        }
                         qCDebug(log_ui_camera) << "Capture mode 'signal': using" << defaultResolution
-                                               << defaultFramerate << "instead of 1280x720@30";
+                                               << "with the device's own framerate instead of 1280x720@30";
                     }
                 } else if (m_preservedSwitchResolution.isValid()) {
                     // Reuse the size the previous backend had negotiated and let
