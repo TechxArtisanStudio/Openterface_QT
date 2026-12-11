@@ -457,6 +457,44 @@ QString backendIdString(MultimediaBackendType type)
     }
 }
 
+// How many descriptors this process still has open on a V4L2 node.
+#ifdef Q_OS_LINUX
+static int openV4l2DescriptorCount()
+{
+    int count = 0;
+    const QDir fdDir(QStringLiteral("/proc/self/fd"));
+    const QStringList entries = fdDir.entryList(QDir::Files | QDir::System
+                                                | QDir::NoDotAndDotDot);
+    for (const QString& entry : entries) {
+        const QString target = QFile::symLinkTarget(fdDir.filePath(entry));
+        if (target.startsWith(QLatin1String("/dev/video"))) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// Both backends release the device from their own streaming thread, and neither
+// joins that thread on stop (FFmpegBackendHandler::stopDirectCapture() must not
+// block the UI on a dead USB device). Opening /dev/videoN again while the old
+// descriptor is still alive lets v4l2src negotiate its caps but never receive a
+// buffer: the pipeline stays in PAUSED with an ASYNC transition, the first-frame
+// wait fails after 4 s, the retry races the same way and the switch rolls back.
+// Wait (bounded) for the descriptor to disappear instead of guessing a sleep.
+static bool waitForV4l2Release(int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        if (openV4l2DescriptorCount() == 0) {
+            return true;
+        }
+        QThread::msleep(25);
+    }
+    return openV4l2DescriptorCount() == 0;
+}
+#endif
+
 } // namespace
 
 // Spin the event loop briefly so backend worker threads / pull timers can
@@ -1129,6 +1167,16 @@ void CameraManager::stopCamera()
             m_backendHandler->stopCamera();
             emit cameraActiveChanged(false);
             qCDebug(log_ui_camera) << "FFmpeg backend camera stopped successfully";
+#ifdef Q_OS_LINUX
+            // The capture thread and its device descriptor outlive stopCamera();
+            // whoever starts the next capture needs the node free. 2 s is a hard
+            // ceiling so a wedged thread can never freeze the UI here.
+            if (!waitForV4l2Release(2000)) {
+                qCWarning(log_ui_camera) << "Device still open"
+                                         << openV4l2DescriptorCount()
+                                         << "time(s) 2 s after stopping the capture";
+            }
+#endif
         } else {
             qCWarning(log_ui_camera) << "No backend handler available";
         }
