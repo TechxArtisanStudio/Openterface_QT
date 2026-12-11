@@ -193,6 +193,8 @@ private slots:
 private:
     // Backend handler management
     void initializeBackendHandler();
+    // Apply the session-wide QImage rendering decision to a fresh handler.
+    void applySessionFrameRenderingPreference();
     void updateBackendHandler();
 
     // Body of switchBackend(). allowRollback is false for the rollback attempt

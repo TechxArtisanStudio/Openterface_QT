@@ -46,6 +46,13 @@
 OPF_LOGGING_CATEGORY(log_ui_camera, "opf.ui.camera")
 OPF_LOGGING_CATEGORY(log_backend, "opf.backend")
 
+namespace {
+// Set once a switch showed that the GStreamer display path cannot deliver a
+// frame in this session. Scoped to the process: a new launch probes again, so a
+// transient failure (a busy bus, a sleeping monitor) is not remembered for ever.
+bool g_gstreamerPrefersFrameRendering = false;
+}
+
 CameraManager::CameraManager(QObject *parent)
     : QObject(parent), m_graphicsVideoOutput(nullptr), m_video_width(0), m_video_height(0)
 {
@@ -574,6 +581,21 @@ int CameraManager::currentCaptureFramerate() const
     return m_backendHandler ? m_backendHandler->captureFramerate() : 0;
 }
 
+// Push the session-wide "no display sink here" decision into a freshly created
+// handler, if this session has already measured it.
+void CameraManager::applySessionFrameRenderingPreference()
+{
+#ifdef Q_OS_LINUX
+    if (!g_gstreamerPrefersFrameRendering) {
+        return;
+    }
+    if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
+        qCInfo(log_ui_camera) << "Reusing the QImage rendering path this session settled on";
+        gst->setPreferFrameRendering(true);
+    }
+#endif
+}
+
 bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
                                        QString* errorMessage, bool allowRollback,
                                        bool forceRestart)
@@ -686,6 +708,12 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
         return false;
     }
 
+    // Once this session has proved that the display path cannot deliver a frame
+    // here, stop paying for the probe on every later switch: a fresh handler
+    // that renders through VideoPane switches in about a second, while waiting
+    // for a display sink that never prerolls costs the full frame timeout.
+    applySessionFrameRenderingPreference();
+
     // Reset the render mode flags so the new backend wires its own path.
     if (m_videoPane) {
         m_videoPane->enableDirectFFmpegMode(false);
@@ -708,7 +736,7 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // Some backends create their pipeline fine but deliver no buffers on the
     // first attempt right after the previous backend released the device
     // (observed with GStreamer on V4L2). Retry the capture once before giving up.
-    if (ok && !waitForFirstFrame(this, 4000)) {
+    if (ok && !waitForFirstFrame(this, 2500)) {
         // GStreamer has a second path that does not depend on a display sink
         // rendering into the overlay window: fakesink plus the appsink branch,
         // with VideoPane painting the frames the way FFmpeg does. Measured on
@@ -725,6 +753,7 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
                 disconnect(m_backendHandler.get(), nullptr, this, nullptr);
                 m_backendHandler.reset();
             }
+            g_gstreamerPrefersFrameRendering = true;
             initializeBackendHandler();
             if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
                 gst->setPreferFrameRendering(true);
