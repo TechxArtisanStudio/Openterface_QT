@@ -709,16 +709,34 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
     // first attempt right after the previous backend released the device
     // (observed with GStreamer on V4L2). Retry the capture once before giving up.
     if (ok && !waitForFirstFrame(this, 4000)) {
-        qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
-                                 << "- restarting capture once";
-        stopCamera();
-        if (m_videoPane) {
-            m_videoPane->enableDirectFFmpegMode(false);
-            m_videoPane->enableDirectGStreamerMode(false);
+        // GStreamer has a second path that does not depend on a display sink
+        // rendering into the overlay window: fakesink plus the appsink branch,
+        // with VideoPane painting the frames the way FFmpeg does. A sink that
+        // cannot render in this session (measured on Mint after the FFmpeg
+        // backend owned the device) keeps the pipeline in ASYNC forever, so
+        // taking that path here is cheaper and more reliable than repeating the
+        // same failing start.
+        bool recovered = false;
+        if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
+            if (gst->switchToFrameRendering(QStringLiteral("no frame after the backend switch"))) {
+                recovered = waitForFirstFrame(this, 4000);
+            }
         }
-        ok = startCaptureNow();
-        if (ok) {
-            ok = waitForFirstFrame(this, 4000);
+        if (recovered) {
+            qCInfo(log_ui_camera) << "Capture recovered on" << backendIdString(wanted)
+                                  << "through QImage frame rendering";
+        } else {
+            qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
+                                     << "- restarting capture once";
+            stopCamera();
+            if (m_videoPane) {
+                m_videoPane->enableDirectFFmpegMode(false);
+                m_videoPane->enableDirectGStreamerMode(false);
+            }
+            ok = startCaptureNow();
+            if (ok) {
+                ok = waitForFirstFrame(this, 4000);
+            }
         }
     }
 

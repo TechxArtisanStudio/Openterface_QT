@@ -957,6 +957,33 @@ bool GStreamerBackendHandler::restartPipelineWithSink(const QString& sink, int f
     return false;
 }
 
+bool GStreamerBackendHandler::switchToFrameRendering(const QString& reason)
+{
+#ifdef HAVE_GSTREAMER
+    if (m_isDestructing || !m_videoPane || m_frameRenderingFallback) {
+        return false;
+    }
+
+    qCWarning(log_gstreamer_backend) << "Switching to QImage frame rendering:" << reason;
+
+    m_frameRenderingFallback = true;
+    m_capsFallbackExhausted = false;
+    m_noFrameHealthTicks = 0;
+    m_asyncStateTicks = 0;
+
+    // Replaces the native overlay widget with the QGraphicsPixmapItem path the
+    // FFmpeg backend already uses.
+    if (!m_videoPane->isDirectFFmpegModeEnabled() || m_videoPane->isDirectGStreamerModeEnabled()) {
+        m_videoPane->enableDirectFFmpegMode(true);
+    }
+
+    return restartPipelineWithSink(QStringLiteral("fakesink"), 0);
+#else
+    Q_UNUSED(reason);
+    return false;
+#endif
+}
+
 bool GStreamerBackendHandler::retryWithNextSink()
 {
 #ifdef HAVE_GSTREAMER
@@ -993,18 +1020,8 @@ bool GStreamerBackendHandler::retryWithNextSink()
         }
     }
 
-    if (!m_frameRenderingFallback && m_videoPane) {
-        qCWarning(log_gstreamer_backend) << "No display sink produced frames; switching to QImage frame rendering";
-        m_frameRenderingFallback = true;
-        m_capsFallbackExhausted = false;
-        m_noFrameHealthTicks = 0;
-        // Replaces the native overlay widget with the QGraphicsPixmapItem path.
-        if (!m_videoPane->isDirectFFmpegModeEnabled() || m_videoPane->isDirectGStreamerModeEnabled()) {
-            m_videoPane->enableDirectFFmpegMode(true);
-        }
-        if (restartPipelineWithSink(QStringLiteral("fakesink"), 0)) {
-            return true;
-        }
+    if (switchToFrameRendering(QStringLiteral("no display sink produced frames"))) {
+        return true;
     }
 
     // Nothing worked. Stop retrying; the camera manager's frame-timeout watchdog
@@ -1859,14 +1876,15 @@ void GStreamerBackendHandler::checkPipelineHealth()
             // buffer forever, so the "no frames while PLAYING" ladder below never
             // runs. Relax the caps from here too, otherwise the only way out is
             // tearing the backend down.
+            // A transition that never completes means the sink never prerolled:
+            // it is waiting for a buffer the source cannot supply, or it cannot
+            // render at all (xvimagesink into an obscured foreign window answers
+            // exactly like this after the FFmpeg backend owned the device).
+            // Relaxing the source caps cannot help there, so walk to the next
+            // sink - and finally to QImage rendering - instead.
             ++m_asyncStateTicks;
-            if (m_asyncStateTicks >= 4 && !m_capsFallbackExhausted) {
-                if (m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
-                    return;
-                }
-                if (retryWithNextSink()) {
-                    return;
-                }
+            if (m_asyncStateTicks >= 2 && !m_capsFallbackExhausted && retryWithNextSink()) {
+                return;
             }
         } else if (ret == GST_STATE_CHANGE_SUCCESS && state == GST_STATE_PLAYING) {
             m_asyncStateTicks = 0;
