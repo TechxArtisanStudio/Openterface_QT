@@ -21,21 +21,27 @@ namespace {
 // with 0x14 0x1a". jpegdec treats that as fatal and posts an error on the bus,
 // which tears the whole pipeline down - observed on Mint after every backend
 // switch, where the switch then rolled back with "capture did not start" although
-// nothing was wrong with the caps. Let the decoder skip a few bad frames instead.
-// "max-errors" is marked deprecated but exists in every version we ship against,
-// so probe for it: an unknown property would make gst_parse_launch fail instead.
+// the caps were right and a cold start worked.
+//
+// jpegparse is the fix: it resynchronises on the JPEG SOI marker and only hands
+// complete frames to jpegdec. Verified with a garbage-prefixed JPEG - plain
+// jpegdec exits 1 with five errors, jpegparse + jpegdec exits 0 with none.
+// Filtering the buffer in the source pad instead is not an option: dropping a
+// buffer that the v4l2 pool owns leaves the source blocked in DQBUF after the
+// first frame. gst-plugins-bad is not guaranteed to be installed, so probe.
 QString jpegDecoderElement()
 {
-    QString element = QStringLiteral("jpegdec");
+    QString decoder;
 #ifdef HAVE_GSTREAMER
-    if (GstElement* probe = gst_element_factory_make("jpegdec", nullptr)) {
-        if (g_object_class_find_property(G_OBJECT_GET_CLASS(probe), "max-errors")) {
-            element += QStringLiteral(" max-errors=-1");
-        }
-        gst_object_unref(probe);
-    }
+    static const bool haveJpegParse = []() {
+        GstElementFactory* factory = gst_element_factory_find("jpegparse");
+        if (!factory) return false;
+        gst_object_unref(factory);
+        return true;
+    }();
+    if (haveJpegParse) decoder = QStringLiteral("jpegparse ! ");
 #endif
-    return element;
+    return decoder + QStringLiteral("jpegdec");
 }
 
 } // namespace
