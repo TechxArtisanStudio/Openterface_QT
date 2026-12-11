@@ -906,6 +906,117 @@ bool GStreamerBackendHandler::retryWithRelaxedCaps()
 #endif
 }
 
+// Start the current device on the given sink, walking the caps profiles from
+// firstProfile upwards. Shared by the sink ladder below.
+bool GStreamerBackendHandler::restartPipelineWithSink(const QString& sink, int firstProfile)
+{
+#ifdef HAVE_GSTREAMER
+    if (m_isDestructing || sink.isEmpty()) {
+        return false;
+    }
+
+    m_pipelineRunning = false;
+    m_healthCheckTimer->stop();
+
+    const QSize displaySize = m_frameRenderingFallback ? QSize()
+        : (m_pipelineDisplaySize.isValid() ? m_pipelineDisplaySize : getDisplaySizeForPipeline());
+
+    for (int profile = qMax(0, firstProfile); profile <= 3; ++profile) {
+        cleanupGStreamer();
+
+        QString createErr;
+        m_pipeline = Openterface::GStreamer::PipelineFactory::createPipeline(
+            m_currentDevicePath, m_currentResolution, m_currentFramerate, sink, createErr, displaySize, profile);
+        if (!m_pipeline) {
+            qCWarning(log_gstreamer_backend) << "Sink" << sink << "caps profile" << profile
+                                             << "could not create a pipeline:" << createErr;
+            continue;
+        }
+        m_selectedSink = sink;
+        m_selectedCapsProfile = profile;
+        m_bus = gst_element_get_bus(m_pipeline);
+
+        QString err;
+        if (!m_inProcessRunner->start(m_pipeline, 5000, &err)) {
+            qCWarning(log_gstreamer_backend) << "Sink" << sink << "caps profile" << profile
+                                             << "failed to start:" << err;
+            Openterface::GStreamer::GstHelpers::parseAndLogGstErrorMessage(m_bus, "NEXT_SINK");
+            cleanupGStreamer();
+            continue;
+        }
+
+        qCInfo(log_gstreamer_backend) << "Pipeline restarted with sink" << sink
+                                      << "caps profile" << profile;
+        handlePipelineStarted(sink);
+        return true;
+    }
+#else
+    Q_UNUSED(sink);
+    Q_UNUSED(firstProfile);
+#endif
+    return false;
+}
+
+bool GStreamerBackendHandler::retryWithNextSink()
+{
+#ifdef HAVE_GSTREAMER
+    if (m_isDestructing || !m_pipeline || !m_inProcessRunner) {
+        return false;
+    }
+
+    // A sink that instantiates and reaches PLAYING still may not render: on an X
+    // server without the XVideo extension xvimagesink stops after the first frame
+    // and nothing downstream sees a buffer again. Relaxing the caps cannot fix
+    // that, so walk the candidate list instead and, once no display sink is left,
+    // paint the decoded frames through VideoPane (the path FFmpeg already uses).
+    const QStringList candidates = m_frameRenderingFallback
+        ? QStringList{QStringLiteral("fakesink")}
+        : Openterface::GStreamer::SinkSelector::candidateSinks(QGuiApplication::platformName());
+
+    int next = 0;
+    const int currentIdx = candidates.indexOf(m_selectedSink);
+    if (currentIdx >= 0) {
+        next = currentIdx + 1;
+    }
+
+    for (; next < candidates.size(); ++next) {
+        const QString sink = candidates.at(next);
+        if (sink == m_selectedSink) {
+            continue;
+        }
+        qCWarning(log_gstreamer_backend) << "Sink" << m_selectedSink
+                                         << "produced no frames; trying sink" << sink << "instead";
+        m_capsFallbackExhausted = false;
+        m_noFrameHealthTicks = 0;
+        if (restartPipelineWithSink(sink, 0)) {
+            return true;
+        }
+    }
+
+    if (!m_frameRenderingFallback && m_videoPane) {
+        qCWarning(log_gstreamer_backend) << "No display sink produced frames; switching to QImage frame rendering";
+        m_frameRenderingFallback = true;
+        m_capsFallbackExhausted = false;
+        m_noFrameHealthTicks = 0;
+        // Replaces the native overlay widget with the QGraphicsPixmapItem path.
+        if (!m_videoPane->isDirectFFmpegModeEnabled() || m_videoPane->isDirectGStreamerModeEnabled()) {
+            m_videoPane->enableDirectFFmpegMode(true);
+        }
+        if (restartPipelineWithSink(QStringLiteral("fakesink"), 0)) {
+            return true;
+        }
+    }
+
+    // Nothing worked. Stop retrying; the camera manager's frame-timeout watchdog
+    // (and the switch rollback) takes over.
+    qCWarning(log_gstreamer_backend) << "No remaining sink produced frames";
+    m_capsFallbackExhausted = true;
+    return false;
+#else
+    return false;
+#endif
+}
+
 void GStreamerBackendHandler::stopGStreamerPipeline()
 {
     qCDebug(log_gstreamer_backend) << "Stopping GStreamer pipeline";
@@ -1749,9 +1860,13 @@ void GStreamerBackendHandler::checkPipelineHealth()
             // runs. Relax the caps from here too, otherwise the only way out is
             // tearing the backend down.
             ++m_asyncStateTicks;
-            if (m_asyncStateTicks >= 4 && !m_capsFallbackExhausted
-                && m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
-                return;
+            if (m_asyncStateTicks >= 4 && !m_capsFallbackExhausted) {
+                if (m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
+                    return;
+                }
+                if (retryWithNextSink()) {
+                    return;
+                }
             }
         } else if (ret == GST_STATE_CHANGE_SUCCESS && state == GST_STATE_PLAYING) {
             m_asyncStateTicks = 0;
@@ -1777,10 +1892,16 @@ void GStreamerBackendHandler::checkPipelineHealth()
                 // A pipeline that stays PLAYING without producing buffers
                 // usually means the source caps do not match any mode the
                 // camera advertises. Relax them before the UI reports a lost
-                // signal.
-                if (m_noFrameHealthTicks >= 3 && !m_capsFallbackExhausted
-                    && m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
-                    return;
+                // signal, then try the next sink: a sink that cannot render in
+                // this session (xvimagesink without the XVideo extension) also
+                // reports PLAYING while delivering nothing.
+                if (m_noFrameHealthTicks >= 3 && !m_capsFallbackExhausted) {
+                    if (m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
+                        return;
+                    }
+                    if (retryWithNextSink()) {
+                        return;
+                    }
                 }
             }
         }

@@ -291,6 +291,13 @@ private:
     // Recreate the pipeline with successively looser source caps when it runs
     // but produces no buffers. Returns true when a new pipeline was started.
     bool retryWithRelaxedCaps();
+    // Move on to the next candidate sink when the current one runs but renders
+    // nothing (e.g. xvimagesink on an X server without the XVideo extension).
+    // Falls back to painting the decoded frames through VideoPane.
+    bool retryWithNextSink();
+    // Tear the pipeline down and start it again on the given sink, relaxing the
+    // source caps one profile at a time. Returns true on success.
+    bool restartPipelineWithSink(const QString& sink, int firstProfile);
 
     // Frame-based rendering fallback (used when native video overlay is unavailable)
     void enableFrameRenderingFallback(const QString& reason);
