@@ -509,6 +509,7 @@ bool GStreamerBackendHandler::createGStreamerPipeline(const QString& device, con
     }
     
     qCDebug(log_gstreamer_backend) << "GStreamer pipeline created and validated successfully";
+    attachJpegResyncGuard();
     return true;
 }
 
@@ -1142,6 +1143,7 @@ void GStreamerBackendHandler::stopGStreamerPipeline()
         }
         // Detach any frame probe we may have installed
         detachFrameProbe();
+        detachJpegResyncGuard();
         qCDebug(log_gstreamer_backend) << "GStreamer pipeline stopped";
     }
 #else
@@ -2375,6 +2377,7 @@ void GStreamerBackendHandler::cleanupGStreamer()
     if (m_pipeline) {
         // Detach any frame probe attached to this pipeline
         detachFrameProbe();
+        detachJpegResyncGuard();
         // Clear any overlay sink cached
         if (m_currentOverlaySink) {
             if (GST_IS_VIDEO_OVERLAY(m_currentOverlaySink))
@@ -2631,6 +2634,141 @@ void GStreamerBackendHandler::attachFrameProbe()
 
     if (videoSink) gst_object_unref(videoSink);
 }
+
+void GStreamerBackendHandler::attachJpegResyncGuard()
+{
+#ifdef HAVE_GSTREAMER
+    if (!m_pipeline || m_jpegGuardId) {
+        return;
+    }
+    // Only needed when the build has no jpegparse to resynchronise on the JPEG
+    // SOI marker. With jpegparse in the plugin set it already guarantees whole
+    // frames and this guard would only add work.
+    GstElementFactory* parseFactory = gst_element_factory_find("jpegparse");
+    if (parseFactory) {
+        gst_object_unref(parseFactory);
+        return;
+    }
+
+    GstElement* source = nullptr;
+    GstIterator* it = gst_bin_iterate_elements(GST_BIN(m_pipeline));
+    GValue item = G_VALUE_INIT;
+    gboolean done = FALSE;
+    while (!done) {
+        switch (gst_iterator_next(it, &item)) {
+        case GST_ITERATOR_OK: {
+            GstElement* el = GST_ELEMENT(g_value_get_object(&item));
+            GstElementFactory* f = gst_element_get_factory(el);
+            if (f && g_str_has_prefix(GST_OBJECT_NAME(f), "v4l2src")) {
+                source = GST_ELEMENT(gst_object_ref(el));
+                done = TRUE;
+            }
+            g_value_reset(&item);
+            break;
+        }
+        case GST_ITERATOR_RESYNC:
+            gst_iterator_resync(it);
+            break;
+        case GST_ITERATOR_ERROR:
+        case GST_ITERATOR_DONE:
+            done = TRUE;
+            break;
+        }
+    }
+    g_value_unset(&item);
+    gst_iterator_free(it);
+
+    if (!source) {
+        qCDebug(log_gstreamer_backend) << "attachJpegResyncGuard: no v4l2src in the pipeline";
+        return;
+    }
+    GstPad* srcPad = gst_element_get_static_pad(source, "src");
+    gst_object_unref(source);
+    if (!srcPad) {
+        return;
+    }
+
+    m_jpegGuardDropped = 0;
+    m_jpegGuardDone = false;
+    gst_object_ref(srcPad);
+    m_jpegGuardPad = srcPad;
+    m_jpegGuardId = gst_pad_add_probe(srcPad, GST_PAD_PROBE_TYPE_BUFFER,
+                                      (GstPadProbeCallback)GStreamerBackendHandler::jpeg_resync_probe_cb,
+                                      this, nullptr);
+    if (!m_jpegGuardId) {
+        gst_object_unref(m_jpegGuardPad);
+        m_jpegGuardPad = nullptr;
+        qCWarning(log_gstreamer_backend) << "attachJpegResyncGuard: could not add the probe";
+    } else {
+        qCDebug(log_gstreamer_backend) << "attachJpegResyncGuard: watching the first source buffers";
+    }
+#endif
+}
+
+void GStreamerBackendHandler::detachJpegResyncGuard()
+{
+#ifdef HAVE_GSTREAMER
+    if (m_jpegGuardPad && m_jpegGuardId) {
+        gst_pad_remove_probe(m_jpegGuardPad, m_jpegGuardId);
+    }
+    m_jpegGuardId = 0;
+    if (m_jpegGuardPad) {
+        gst_object_unref(m_jpegGuardPad);
+        m_jpegGuardPad = nullptr;
+    }
+#endif
+}
+
+#ifdef HAVE_GSTREAMER
+GstPadProbeReturn GStreamerBackendHandler::jpeg_resync_probe_cb(GstPad* pad, GstPadProbeInfo* info,
+                                                               gpointer user_data)
+{
+    Q_UNUSED(pad);
+    auto* self = static_cast<GStreamerBackendHandler*>(user_data);
+    if (!self || self->m_jpegGuardDone) {
+        return GST_PAD_PROBE_OK;
+    }
+
+    GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (!buffer) {
+        return GST_PAD_PROBE_OK;
+    }
+    GstMapInfo map;
+    if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+        return GST_PAD_PROBE_OK;
+    }
+    const gsize size = map.size;
+    const bool complete = size >= 4 && map.data[0] == 0xFF && map.data[1] == 0xD8
+                          && map.data[size - 2] == 0xFF && map.data[size - 1] == 0xD9;
+    gst_buffer_unmap(buffer, &map);
+
+    if (complete) {
+        self->m_jpegGuardDone = true;
+        if (self->m_jpegGuardDropped) {
+            qCInfo(log_gstreamer_backend) << "JPEG resync: dropped" << self->m_jpegGuardDropped
+                                          << "partial buffer(s) before the first whole frame";
+        }
+        return GST_PAD_PROBE_OK;
+    }
+
+    // A bridge starts streaming wherever it happens to be in the signal, so the
+    // first buffer can be the tail of a frame. jpegdec does not resynchronise
+    // without jpegparse: it keeps that partial data and waits for the rest of
+    // the frame, which needs more buffers than the v4l2 pool holds - the source
+    // then blocks forever in DQBUF with no error on the bus. Measured on the
+    // Mint box: exactly three buffers produced, then silence, on roughly half of
+    // the pipeline creations. Dropping the partial buffer hands it straight back
+    // to the pool (GST_PAD_PROBE_DROP releases it) and lets the decoder start on
+    // a whole frame. Give up after a few so a stream that never produces a whole
+    // frame behaves as before instead of starving.
+    if (++self->m_jpegGuardDropped > 10) {
+        self->m_jpegGuardDone = true;
+        qCWarning(log_gstreamer_backend) << "JPEG resync: no whole frame in the first buffers, giving up";
+        return GST_PAD_PROBE_OK;
+    }
+    return GST_PAD_PROBE_DROP;
+}
+#endif
 
 void GStreamerBackendHandler::detachFrameProbe()
 {

@@ -389,6 +389,14 @@ private:
 #ifdef HAVE_GSTREAMER
     GstPad* m_frameProbePad{nullptr};
     guint m_frameProbeId{0};
+    // Bounded resync guard for builds without jpegparse (see the .cpp).
+    GstPad* m_jpegGuardPad{nullptr};
+    guint m_jpegGuardId{0};
+    int m_jpegGuardDropped{0};
+    bool m_jpegGuardDone{false};
+    static GstPadProbeReturn jpeg_resync_probe_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
+    void attachJpegResyncGuard();
+    void detachJpegResyncGuard();
     // GstPad probe callback (static so it can be passed to C API without instance)
     static GstPadProbeReturn gstreamer_frame_probe_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
 #endif
