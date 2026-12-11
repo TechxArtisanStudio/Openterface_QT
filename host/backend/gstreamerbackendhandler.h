@@ -357,20 +357,13 @@ private:
 #ifdef HAVE_GSTREAMER
     GstPad* m_frameProbePad{nullptr};
     guint m_frameProbeId{0};
-    GstPad* m_soiGuardPad{nullptr};
-    guint m_soiGuardId{0};
-    int m_partialFrameDrops{0};
-    int m_soiGuardMode{0}; // 0 = unresolved, 1 = MJPEG, 2 = other
-    // GstPad probe callbacks (static so they can be passed to C API without instance)
+    // GstPad probe callback (static so it can be passed to C API without instance)
     static GstPadProbeReturn gstreamer_frame_probe_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
-    static GstPadProbeReturn gstreamer_soi_guard_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
 #endif
 
     // Add helpers to manage frame probe
     void attachFrameProbe();
     void detachFrameProbe();
-    void attachSoiGuardProbe();
-    void detachSoiGuardProbe();
 };
 
 #endif // GSTREAMERBACKENDHANDLER_H

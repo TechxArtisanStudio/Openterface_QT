@@ -138,56 +138,6 @@ GstPadProbeReturn GStreamerBackendHandler::gstreamer_frame_probe_cb(GstPad* pad,
     }
     return GST_PAD_PROBE_OK;
 }
-
-GstPadProbeReturn GStreamerBackendHandler::gstreamer_soi_guard_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data)
-{
-    if (!info || !(info->type & GST_PAD_PROBE_TYPE_BUFFER)) return GST_PAD_PROBE_OK;
-
-    GStreamerBackendHandler* self = static_cast<GStreamerBackendHandler*>(user_data);
-    if (!self) return GST_PAD_PROBE_OK;
-
-    // The probe is installed before the pipeline goes to PLAYING (a bad buffer
-    // can be the very first one), so the caps are not known yet at that point.
-    // Resolve them once, on the first buffer.
-    if (self->m_soiGuardMode == 0) {
-        GstCaps* caps = gst_pad_get_current_caps(pad);
-        bool isMjpeg = false;
-        if (caps && gst_caps_get_size(caps) > 0) {
-            const gchar* name = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-            isMjpeg = name && g_str_has_prefix(name, "image/jpeg");
-        }
-        if (caps) gst_caps_unref(caps);
-        self->m_soiGuardMode = isMjpeg ? 1 : 2;
-        qCDebug(log_gstreamer_backend) << "attachSoiGuardProbe: source caps are"
-                                       << (isMjpeg ? "MJPEG" : "not MJPEG");
-    }
-    if (self->m_soiGuardMode != 1) return GST_PAD_PROBE_OK;
-
-    GstBuffer* buffer = gst_pad_probe_info_get_buffer(info);
-    if (!buffer) return GST_PAD_PROBE_OK;
-
-    GstMapInfo map;
-    if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) return GST_PAD_PROBE_OK;
-
-    // A UVC MJPEG stream that was just (re)started can hand over the tail of a
-    // frame whose header went out before streaming began. Such a buffer does not
-    // begin with the JPEG SOI marker, jpegdec answers with "Failed to decode
-    // JPEG image" and the bus error takes the whole pipeline down - which is
-    // exactly what killed every switch to GStreamer while a cold start worked.
-    // Drop the partial buffer here; the next one is a complete frame.
-    const bool startsWithSoi = map.size >= 2 && map.data[0] == 0xFF && map.data[1] == 0xD8;
-    gst_buffer_unmap(buffer, &map);
-
-    if (!startsWithSoi) {
-        if (self->m_partialFrameDrops < 10) {
-            ++self->m_partialFrameDrops;
-            qCWarning(log_gstreamer_backend) << "Dropping truncated MJPEG buffer without SOI marker"
-                                             << "(" << self->m_partialFrameDrops << "/10)";
-        }
-        return GST_PAD_PROBE_DROP;
-    }
-    return GST_PAD_PROBE_OK;
-}
 #endif
 
 GStreamerBackendHandler::GStreamerBackendHandler(QObject *parent)
@@ -703,10 +653,6 @@ bool GStreamerBackendHandler::startGStreamerPipeline()
                     m_bus = gst_element_get_bus(m_pipeline);
                 }
 
-                // The guard must be in place before the pipeline starts: the
-                // truncated buffer is usually the very first one.
-                attachSoiGuardProbe();
-
                 // Try start in-process first
                 if (m_inProcessRunner) {
                     QString err;
@@ -893,7 +839,6 @@ void GStreamerBackendHandler::handlePipelineStarted(const QString& sink)
     // Attach frame probe to count buffers and show realtime FPS
     m_frameCount.store(0, std::memory_order_relaxed);
     attachFrameProbe();
-    attachSoiGuardProbe();
     if (m_healthCheckTimer && !m_healthCheckTimer->isActive()) m_healthCheckTimer->start(1000);
 
     // Pre-initialize capture appsink for AI screen capture (also the frame
@@ -937,8 +882,6 @@ bool GStreamerBackendHandler::retryWithRelaxedCaps()
         m_selectedSink = sink;
         m_selectedCapsProfile = profile;
         m_bus = gst_element_get_bus(m_pipeline);
-        // This path starts the runner directly, so install the guard here as well.
-        attachSoiGuardProbe();
 
         QString err;
         if (!m_inProcessRunner->start(m_pipeline, 5000, &err)) {
@@ -994,7 +937,6 @@ void GStreamerBackendHandler::stopGStreamerPipeline()
         }
         // Detach any frame probe we may have installed
         detachFrameProbe();
-        detachSoiGuardProbe();
         qCDebug(log_gstreamer_backend) << "GStreamer pipeline stopped";
     }
 #else
@@ -2212,7 +2154,6 @@ void GStreamerBackendHandler::cleanupGStreamer()
     if (m_pipeline) {
         // Detach any frame probe attached to this pipeline
         detachFrameProbe();
-        detachSoiGuardProbe();
         // Clear any overlay sink cached
         if (m_currentOverlaySink) {
             if (GST_IS_VIDEO_OVERLAY(m_currentOverlaySink))
@@ -2480,77 +2421,6 @@ void GStreamerBackendHandler::detachFrameProbe()
     gst_object_unref(m_frameProbePad);
     m_frameProbePad = nullptr;
     qCDebug(log_gstreamer_backend) << "detachFrameProbe: pad probe removed";
-}
-
-void GStreamerBackendHandler::attachSoiGuardProbe()
-{
-    if (!m_pipeline) return;
-    if (m_soiGuardPad && m_soiGuardId) return;
-
-    GstElement* source = nullptr;
-    GstIterator* it = gst_bin_iterate_sources(GST_BIN(m_pipeline));
-    GValue item = G_VALUE_INIT;
-    bool done = false;
-    while (!done) {
-        switch (gst_iterator_next(it, &item)) {
-        case GST_ITERATOR_OK: {
-            GstElement* element = GST_ELEMENT(g_value_get_object(&item));
-            GstElementFactory* factory = element ? gst_element_get_factory(element) : nullptr;
-            const gchar* factoryName = factory
-                ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : nullptr;
-            if (!source && factoryName && g_str_has_prefix(factoryName, "v4l2src")) {
-                source = GST_ELEMENT(gst_object_ref(element));
-            }
-            g_value_unset(&item);
-            break;
-        }
-        case GST_ITERATOR_RESYNC:
-            gst_iterator_resync(it);
-            break;
-        default:
-            done = true;
-            break;
-        }
-    }
-    gst_iterator_free(it);
-
-    if (!source) {
-        qCDebug(log_gstreamer_backend) << "attachSoiGuardProbe: no v4l2src found in pipeline";
-        return;
-    }
-
-    GstPad* srcPad = gst_element_get_static_pad(source, "src");
-    gst_object_unref(source);
-    if (!srcPad) return;
-
-    // The probe has to be in place before the pipeline is set to PLAYING: the
-    // truncated buffer is usually the very first one. Which caps v4l2src settled
-    // on is not known yet, so the callback resolves that on its first buffer.
-    m_soiGuardMode = 0;
-    m_partialFrameDrops = 0;
-    // Hold the pad reference while the probe is installed, like m_frameProbePad.
-    m_soiGuardPad = srcPad;
-    m_soiGuardId = gst_pad_add_probe(srcPad, GST_PAD_PROBE_TYPE_BUFFER,
-                                     (GstPadProbeCallback)GStreamerBackendHandler::gstreamer_soi_guard_cb,
-                                     this, nullptr);
-    if (m_soiGuardId == 0) {
-        gst_object_unref(m_soiGuardPad);
-        m_soiGuardPad = nullptr;
-        qCWarning(log_gstreamer_backend) << "attachSoiGuardProbe: failed to add pad probe";
-    } else {
-        qCDebug(log_gstreamer_backend) << "attachSoiGuardProbe: dropping MJPEG buffers without SOI marker";
-    }
-}
-
-void GStreamerBackendHandler::detachSoiGuardProbe()
-{
-    if (!m_soiGuardPad) return;
-    if (m_soiGuardId) {
-        gst_pad_remove_probe(m_soiGuardPad, m_soiGuardId);
-        m_soiGuardId = 0;
-    }
-    gst_object_unref(m_soiGuardPad);
-    m_soiGuardPad = nullptr;
 }
 #endif
 
