@@ -170,6 +170,12 @@ public:
     // this session proved the display path cannot deliver a frame here.
     void setPreferFrameRendering(bool on) { m_preferFrameRendering = on; }
 
+    // True when the pipeline was pushed to PLAYING but the state change is still
+    // ASYNC in PAUSED. That means the source never prerolled: no sample will
+    // ever arrive, so a caller waiting for a first frame can stop immediately
+    // and recreate the pipeline instead of burning its whole budget.
+    bool prerollStalled() const;
+
 private slots:
     void onPipelineMessage();
     void checkPipelineHealth();

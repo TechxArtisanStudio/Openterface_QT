@@ -582,7 +582,24 @@ bool GStreamerBackendHandler::startDirectPipeline()
     // larger initial size and then shrunk by the layout manager. X11 sinks (xvimagesink)
     // render video at the pipeline's output resolution — if the pipeline output is larger
     // than the widget, the video will be clipped.
-    if (!m_initialPipelineCreated) {
+    //
+    // That only ever applies to the *startup* pipeline. A runtime backend switch
+    // creates a brand new handler, so a bare "!m_initialPipelineCreated" check made
+    // every switch pay the delay again, with the caller already polling for a first
+    // frame: measured on the Mint box the pipeline had barely one second of runtime
+    // before the probe window closed, which read as "no frame", tore down a pipeline
+    // that was still prerolling and cost a rebuild. The condition that matters is
+    // whether the overlay has a laid-out size, so test exactly that.
+    bool layoutSettled = false;
+    if (m_videoPane) {
+        const QWidget* overlay = m_videoPane->getOverlayWidget();
+        // Also require the top-level window to be up: the startup pipeline is
+        // created before the main window is shown, so it still takes the
+        // deferred path, and the size read here is then the laid-out one.
+        layoutSettled = overlay && overlay->isVisible() && overlay->window()
+                        && overlay->window()->isVisible() && !overlay->size().isEmpty();
+    }
+    if (!m_initialPipelineCreated && !layoutSettled) {
         qCDebug(log_gstreamer_backend) << "Deferring initial pipeline creation until layout settles";
         QTimer::singleShot(1000, this, [this]() {
             if (!m_isDestructing && !m_currentDevicePath.isEmpty() && !m_initialPipelineCreated) {
@@ -606,6 +623,7 @@ bool GStreamerBackendHandler::startDirectPipeline()
         qCWarning(log_gstreamer_backend) << "createGStreamerPipeline failed";
         return false;
     }
+    m_initialPipelineCreated = true;
 
     return startGStreamerPipeline();
 }
@@ -990,6 +1008,27 @@ static bool waitForV4l2NodeRelease(int timeoutMs)
 #else
     Q_UNUSED(timeoutMs);
     return true;
+#endif
+}
+
+bool GStreamerBackendHandler::prerollStalled() const
+{
+#ifdef HAVE_GSTREAMER
+    if (!m_pipeline) {
+        return false;
+    }
+    GstState state = GST_STATE_VOID_PENDING;
+    GstState pending = GST_STATE_VOID_PENDING;
+    // A zero timeout only reads the current state; it never blocks the caller.
+    const GstStateChangeReturn ret = gst_element_get_state(m_pipeline, &state, &pending, 0);
+    if (ret != GST_STATE_CHANGE_ASYNC) {
+        return false;
+    }
+    // ASYNC towards PAUSED is preroll, and preroll is exactly where a stalled
+    // source sits forever. ASYNC towards PLAYING is normal for a live pipeline.
+    return state <= GST_STATE_PAUSED && pending == GST_STATE_PAUSED;
+#else
+    return false;
 #endif
 }
 

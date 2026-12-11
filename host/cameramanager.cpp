@@ -515,6 +515,21 @@ static bool waitForFirstFrame(CameraManager* manager, int timeoutMs)
         if (!manager->getLatestOriginalFrame().isNull()) {
             return true;
         }
+        // Stop early when the pipeline proves it cannot deliver. GStreamer
+        // reports PLAYING while the state change is still ASYNC in PAUSED when
+        // the UVC source never prerolled - measured on the MS2109 bridge right
+        // after FFmpeg released the device, where it then stays wedged for good.
+        // Waiting out the full timeout for a sample that cannot come only makes
+        // the switch slower; a healthy pipeline here delivers in about 0.5 s.
+        if (timer.elapsed() > 1200) {
+            if (GStreamerBackendHandler* gst = manager->getGStreamerBackend()) {
+                if (gst->prerollStalled()) {
+                    qCInfo(log_ui_camera) << "GStreamer pipeline stuck before preroll after"
+                                          << timer.elapsed() << "ms - recreating it instead of waiting";
+                    return false;
+                }
+            }
+        }
         QThread::msleep(20);
     }
     return false;
@@ -748,19 +763,29 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
         if (wanted == MultimediaBackendType::GStreamer) {
             qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
                                      << "- restarting it on the QImage rendering path";
-            stopCamera();
-            if (m_backendHandler) {
-                disconnect(m_backendHandler.get(), nullptr, this, nullptr);
-                m_backendHandler.reset();
-            }
             // The very first start on the QImage path is itself a coin flip on
             // this device: measured about one attempt in two produces no buffer
             // within the wait, and the next one always did. Rebuild and try
             // again rather than rolling the whole switch back.
             g_gstreamerPrefersFrameRendering = true;
+            // A pipeline that delivers anything delivers its first sample well
+            // inside a second; one that does not never recovers however long it
+            // is left alone. So probe shorter on retries instead of paying the
+            // full timeout three times: a wedged attempt then costs 1.8 s, and
+            // the whole ladder still fits in a switch.
             for (int attempt = 1; attempt <= 3 && !recovered; ++attempt) {
                 if (attempt > 1) {
                     qCInfo(log_ui_camera) << "Retrying the QImage rendering path, attempt" << attempt;
+                }
+                // Tear the previous attempt down here, not at the end of the
+                // loop: after the last attempt the end-of-loop teardown left
+                // m_backendHandler null, the fallback restart below then logged
+                // "No backend handler available" and could never run, so a
+                // switch that merely needed one more try always rolled back.
+                if (m_backendHandler) {
+                    stopCamera();
+                    disconnect(m_backendHandler.get(), nullptr, this, nullptr);
+                    m_backendHandler.reset();
                 }
                 initializeBackendHandler();
                 GStreamerBackendHandler* gst = getGStreamerBackend();
@@ -774,14 +799,7 @@ bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QStri
                 }
                 // Give the UVC node a moment between two opens.
                 QThread::msleep(300);
-                recovered = startCaptureNow() && waitForFirstFrame(this, 2500);
-                if (!recovered) {
-                    stopCamera();
-                    if (m_backendHandler) {
-                        disconnect(m_backendHandler.get(), nullptr, this, nullptr);
-                        m_backendHandler.reset();
-                    }
-                }
+                recovered = startCaptureNow() && waitForFirstFrame(this, 1800);
             }
             if (recovered) {
                 qCInfo(log_ui_camera) << "Capture recovered on" << backendIdString(wanted)
