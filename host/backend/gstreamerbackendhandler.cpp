@@ -1013,7 +1013,7 @@ bool GStreamerBackendHandler::switchToFrameRendering(const QString& reason)
     // Take the failing pipeline down completely first: its sink may be stuck and
     // still holding the device, which would starve the fakesink pipeline too.
     stopGStreamerPipeline();
-    waitForV4L2NodeRelease(1500);
+    waitForV4l2NodeRelease(1500);
 
     return restartPipelineWithSink(QStringLiteral("fakesink"), 0);
 #else
@@ -1056,7 +1056,7 @@ bool GStreamerBackendHandler::retryWithNextSink()
         // Free the node before the next pipeline opens it: a sink blocked in its
         // render call keeps the source streaming and would starve the new one.
         stopGStreamerPipeline();
-        waitForV4L2NodeRelease(1500);
+        waitForV4l2NodeRelease(1500);
         if (restartPipelineWithSink(sink, 0)) {
             return true;
         }
