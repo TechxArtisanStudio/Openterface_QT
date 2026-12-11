@@ -256,6 +256,21 @@ pass 0 and only constrain the size — a cold start and a switch therefore behav
 identically, which is what makes the failure mode below easy to misread as
 "GStreamer works here, the switch does not".
 
+The second half of the rollback was the first buffer itself. A bridge that is
+already streaming when the new pipeline opens it delivers the *tail* of the frame
+it is in the middle of, so the buffer does not start with the JPEG `SOI` marker
+(`FF D8`) — `jpegdec` answers with `Failed to decode JPEG image` and the bus
+error tears the pipeline down before a single frame is rendered. Dumping raw
+buffers right after a stream restart shows exactly one such buffer followed by
+complete frames (`28 00 a2 80 0a …`, then `ff d8 ff db 00 43 …`). `max-errors`
+cannot help: it is deprecated, and on GStreamer 1.20.3 `-1` still lets the error
+reach the bus. `GStreamerBackendHandler` therefore installs a buffer probe on the
+`v4l2src` source pad *before* the pipeline goes to `PLAYING` — the bad buffer is
+the very first one — resolves the caps on that first buffer and drops anything
+that does not start with `FF D8`. The log prints
+`Dropping truncated MJPEG buffer without SOI marker` (at most ten times) when it
+does so.
+
 Note that `--mcp-start` alone starts the **stdio** transport on this branch; the
 SSE endpoint used by the example below needs the port as well:
 
