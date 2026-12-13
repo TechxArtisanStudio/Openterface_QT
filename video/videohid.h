@@ -204,6 +204,8 @@ private:
     bool reopenSync() override;
 
     // Cache for the discovered HID device path (cleared by clearDevicePathCache).
+    // Guarded by m_identityMutex like the tracked identity above: discovery runs
+    // on the MCP, hotplug and GUI threads at the same time.
     QString m_cachedDevicePath;
     QString m_cachedPortChain;     // port chain m_cachedDevicePath was resolved for
 
@@ -288,7 +290,19 @@ private:
     // interleave and read each other's responses.
     QMutex m_registerIoMutex;
 
-    // Current HID device tracking
+    // Current HID device tracking, guarded by m_identityMutex. Both strings are
+    // read by the polling and EEPROM paths while the hotplug handler, the
+    // port-chain switch and the MCP thread rewrite them. QString is implicitly
+    // shared, so copying one of these on one thread while another assigns to it
+    // drops the shared buffer under the reader (refcount/detach race, then a
+    // read from freed memory). All access goes through the helpers below; the
+    // members themselves are never handed out.
+    QString currentHIDDevicePath() const;
+    QString currentHIDPortChain() const;
+    void setCurrentHIDDevicePath(const QString& path);
+    void setCurrentHIDPortChain(const QString& chain);
+    void setCurrentHIDIdentity(const QString& path, const QString& chain);
+    mutable QMutex m_identityMutex;
     QString m_currentHIDDevicePath;
     QString m_currentHIDPortChain;
 
