@@ -277,10 +277,10 @@ private:
     std::atomic_bool m_flashInProgress{false};
 
     std::chrono::time_point<std::chrono::steady_clock> m_lastPathQuery = std::chrono::steady_clock::now();
-    bool m_inTransaction = false;
-
-    // Mutex for thread-safe device handle operations
-    QRecursiveMutex m_deviceHandleMutex;
+    // Written by whichever thread starts or ends the transaction and read by
+    // others (isInTransaction(), the device switch path), so it has to be atomic
+    // rather than a plain bool.
+    std::atomic_bool m_inTransaction{false};
 
     // Serializes register-level transactions (command send + response read)
     // across threads. The transport mutex only protects individual send/get

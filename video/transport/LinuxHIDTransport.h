@@ -5,6 +5,7 @@
 
 #include "IHIDTransport.h"
 #include <QString>
+#include <QRecursiveMutex>
 
 class VideoHid;
 
@@ -40,6 +41,15 @@ public:
 private:
     int       m_hidFd{-1};
     VideoHid* m_owner{nullptr};
+
+    // Serializes every operation that touches m_hidFd, matching what
+    // WindowsHIDTransport already does. Without it, a worker thread can be
+    // inside ioctl(HIDIOCGFEATURE) when another thread's close() runs - the fd
+    // number is then free for reuse by an unrelated open(), and the in-flight
+    // call can end up addressing a different device (or return EBADF). Recursive
+    // because open() re-resolves the path through VideoHid, which can call back
+    // into isOpen()/getHIDDevicePath() on the same thread.
+    mutable QRecursiveMutex m_mutex;
 };
 
 #endif // __linux__
