@@ -192,8 +192,8 @@ bool VideoHid::writeEeprom(quint16 address, const QByteArray &data,
 
     if (m_chipType == VideoChipType::UNKNOWN || m_chipType == VideoChipType::MS2109S) {
         // Get device path from transport if not cached
-        QString devicePath = m_currentHIDDevicePath;
-        qCDebug(log_hid_firmware) << "writeEeprom: m_currentHIDDevicePath =" << devicePath;
+        QString devicePath = currentHIDDevicePath();
+        qCDebug(log_hid_firmware) << "writeEeprom: tracked HID device path =" << devicePath;
 
         if (devicePath.isEmpty() && m_deviceTransport) {
             devicePath = m_deviceTransport->getHIDDevicePath();
@@ -201,7 +201,7 @@ bool VideoHid::writeEeprom(quint16 address, const QByteArray &data,
             // Sync the path so detectChipType() can use it
             if (!devicePath.isEmpty()) {
                 qCDebug(log_hid_firmware) << "writeEeprom: Syncing device path from transport for chip detection:" << devicePath;
-                m_currentHIDDevicePath = devicePath;
+                setCurrentHIDDevicePath(devicePath);
             }
         }
 

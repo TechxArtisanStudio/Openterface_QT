@@ -96,8 +96,8 @@ void VideoHid::switchToHost() {
     // Check if HID device is ready
     if (!m_chipImpl) {
         qCWarning(log_hid_device) << "switchToHost FAILED: m_chipImpl is null - HID device not initialized";
-        qCWarning(log_hid_device) << "  m_currentHIDDevicePath:" << m_currentHIDDevicePath;
-        qCWarning(log_hid_device) << "  m_currentHIDPortChain:" << m_currentHIDPortChain;
+        qCWarning(log_hid_device) << "  HID device path:" << currentHIDDevicePath();
+        qCWarning(log_hid_device) << "  HID port chain:" << currentHIDPortChain();
         GlobalVar::instance().setSwitchOnTarget(false);
         return;
     }
@@ -114,8 +114,8 @@ void VideoHid::switchToTarget() {
     // Check if HID device is ready
     if (!m_chipImpl) {
         qCWarning(log_hid_device) << "switchToTarget FAILED: m_chipImpl is null - HID device not initialized";
-        qCWarning(log_hid_device) << "  m_currentHIDDevicePath:" << m_currentHIDDevicePath;
-        qCWarning(log_hid_device) << "  m_currentHIDPortChain:" << m_currentHIDPortChain;
+        qCWarning(log_hid_device) << "  HID device path:" << currentHIDDevicePath();
+        qCWarning(log_hid_device) << "  HID port chain:" << currentHIDPortChain();
         GlobalVar::instance().setSwitchOnTarget(true);
         return;
     }

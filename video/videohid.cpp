@@ -47,8 +47,7 @@ OPF_LOGGING_CATEGORY(log_hid_device, "opf.core.hid.device")
 
 VideoHid::VideoHid(QObject *parent) : QObject(parent), m_inTransaction(false) {
     // Initialize current device tracking
-    m_currentHIDDevicePath.clear();
-    m_currentHIDPortChain.clear();
+    setCurrentHIDIdentity(QString(), QString());
 
     // Connect to DeviceLifecycleManager for centralized hotplug management (Phase 3 migration)
     {
@@ -78,8 +77,7 @@ VideoHid::VideoHid(QObject *parent) : QObject(parent), m_inTransaction(false) {
                 if (m_inTransaction) {
                     endTransaction();
                 }
-                m_currentHIDDevicePath.clear();
-                m_currentHIDPortChain.clear();
+                setCurrentHIDIdentity(QString(), QString());
                 DeviceLifecycleManager::getInstance().notifyInterfaceDisconnected(
                     sessionKey, InterfaceType::Hid);
             });
@@ -162,13 +160,18 @@ void VideoHid::detectChipType() {
         previousChipType = m_chipType;
     }
 
-    qCDebug(log_hid_detect) << "Detecting chip type from device path:" << m_currentHIDDevicePath;
-    qCDebug(log_hid_detect) << "Current port chain:" << m_currentHIDPortChain;
+    // Snapshot the identity once: reading the members directly here raced with
+    // the hotplug and switch paths rewriting them.
+    const QString devicePath = currentHIDDevicePath();
+    const QString portChain = currentHIDPortChain();
+
+    qCDebug(log_hid_detect) << "Detecting chip type from device path:" << devicePath;
+    qCDebug(log_hid_detect) << "Current port chain:" << portChain;
 
     // Detect chip type first (may do USB I/O), then swap under the chip mutex.
     // The mutex serializes this swap with other threads so the polling
     // thread never dereferences a deleted chip object (use-after-free -> SEGV).
-    VideoChipType detectedType = ChipDetector::detect(m_currentHIDDevicePath, m_currentHIDPortChain);
+    VideoChipType detectedType = ChipDetector::detect(devicePath, portChain);
 
     // If detection fails, preserve the last known good chip type.
     if (m_chipType == VideoChipType::UNKNOWN && previousChipType != VideoChipType::UNKNOWN) {
@@ -196,7 +199,7 @@ void VideoHid::detectChipType() {
     }
 
     if (!m_chipImpl)
-        qCDebug(log_hid_detect) << "Unknown chipset �?no chip implementation created for:" << m_currentHIDDevicePath;
+        qCDebug(log_hid_detect) << "Unknown chipset �?no chip implementation created for:" << devicePath;
 
     if (previousChipType != detectedType) {
         auto chipName = [](VideoChipType t) -> const char* {
@@ -237,22 +240,19 @@ void VideoHid::start() {
     // Initialize current device tracking from global settings
     QString currentPortChain = GlobalSetting::instance().getOpenterfacePortChain();
     if (!currentPortChain.isEmpty()) {
-        m_currentHIDPortChain = currentPortChain;
+        setCurrentHIDPortChain(currentPortChain);
         QString hidPath = findMatchingHIDDevice(currentPortChain);
-        
+
         // Set the current HID device path and detect chip type
         if (!hidPath.isEmpty()) {
-            m_currentHIDDevicePath = hidPath;
+            setCurrentHIDDevicePath(hidPath);
             detectChipType();
-        }
-        if (!hidPath.isEmpty()) {
-            m_currentHIDDevicePath = hidPath;
-            qCDebug(log_hid_detect) << "Initialized HID device with port chain:" << currentPortChain 
+            qCDebug(log_hid_detect) << "Initialized HID device with port chain:" << currentPortChain
                                  << "device path:" << hidPath;
         }
     }
-    
-    if (!m_currentHIDDevicePath.isEmpty()) {
+
+    if (!currentHIDDevicePath().isEmpty()) {
         // Do not block UI thread with firmware read in startup
         (void)QtConcurrent::run([this]() {
             std::string captureCardFirmwareVersion = getFirmwareVersion();
@@ -471,11 +471,12 @@ void VideoHid::handleScheduledConnect()
     detectChipType();
     qCInfo(log_hid_detect) << "Verified chip type on new device: " << (m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
     start();
-    emit hidDeviceConnected(m_currentHIDDevicePath);
+    emit hidDeviceConnected(currentHIDDevicePath());
 }
 
 void VideoHid::clearDevicePathCache() {
     qCDebug(log_hid_device) << "Clearing HID device path cache";
+    QMutexLocker locker(&m_identityMutex);
     m_cachedDevicePath.clear();
     m_cachedPortChain.clear();
     m_lastPathQuery = std::chrono::steady_clock::now() - std::chrono::seconds(11); // Force refresh on next call
@@ -620,10 +621,10 @@ bool VideoHid::beginTransaction() {
         // If the device path was discovered by the transport (e.g. via VID/PID fallback)
         // but not yet stored in m_currentHIDDevicePath, sync it now so that detectChipType()
         // and other code can use the correct path.
-        if (m_currentHIDDevicePath.isEmpty() && m_deviceTransport) {
+        if (currentHIDDevicePath().isEmpty() && m_deviceTransport) {
             QString transportPath = m_deviceTransport->getHIDDevicePath();
             if (!transportPath.isEmpty()) {
-                m_currentHIDDevicePath = transportPath;
+                setCurrentHIDDevicePath(transportPath);
                 qCDebug(log_hid_detect) << "Synced device path from transport:" << transportPath;
             }
         }
@@ -702,9 +703,10 @@ void VideoHid::connectToHotplugMonitor()
                 }
                 
                 // Check if the unplugged device matches the current HID device
-                if (m_currentHIDPortChain == device.portChain) {
+                const QString trackedChain = currentHIDPortChain();
+                if (trackedChain == device.portChain) {
                     qCInfo(log_hid_device) << "Stopping HID device for unplugged device at port:" << device.portChain;
-                    QString oldPath = m_currentHIDDevicePath;
+                    QString oldPath = currentHIDDevicePath();
                     // Defer stop() to avoid blocking the hotplug thread - use QPointer and invokeMethod to avoid acting on destroyed object
                     QPointer<VideoHid> safeThis(this);
                     QTimer::singleShot(0, [safeThis, oldPath]() {
@@ -713,7 +715,7 @@ void VideoHid::connectToHotplugMonitor()
                     });
                     qCInfo(log_hid_device) << "�?HID device stop scheduled for unplugged device at port:" << device.portChain;
                 } else {
-                    qCDebug(log_hid_detect) << "HID device deactivation skipped - port chain mismatch. Current:" << m_currentHIDPortChain << "Unplugged:" << device.portChain;
+                    qCDebug(log_hid_detect) << "HID device deactivation skipped - port chain mismatch. Current:" << trackedChain << "Unplugged:" << device.portChain;
                 }
             });
             
@@ -778,20 +780,34 @@ void VideoHid::disconnectFromHotplugMonitor()
 QString VideoHid::findMatchingHIDDevice(const QString& portChain) const
 {
     // Check if we have a cached path that's still valid
-    auto now = std::chrono::steady_clock::now();
-    auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - m_lastPathQuery).count();
-    
+    const auto now = std::chrono::steady_clock::now();
+
     // The cache is only valid for the port chain it was resolved for: with
     // several units attached a switch asked for a DIFFERENT chain within the
     // cache window and got the previous unit's hidraw (headless --device bound
     // to the wrong unit; rapid GUI switches likewise).
-    if (!m_cachedDevicePath.isEmpty() && m_cachedPortChain == portChain && elapsed < 10) {
-        qCDebug(log_hid_device) << "Using cached HID device path:" << m_cachedDevicePath;
-        return m_cachedDevicePath;
+    //
+    // Several threads (MCP switch, hotplug handler, GUI refresh) enter this
+    // function at once, so the snapshot and the timestamp update happen under
+    // the identity lock - copying an implicitly shared QString while another
+    // thread rewrites the member frees its buffer under the reader.
+    QString cachedPath;
+    bool cacheHit = false;
+    {
+        QMutexLocker locker(&m_identityMutex);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - m_lastPathQuery).count();
+        cacheHit = !m_cachedDevicePath.isEmpty() && m_cachedPortChain == portChain && elapsed < 10;
+        if (cacheHit) {
+            cachedPath = m_cachedDevicePath;
+        } else {
+            // Update the last query time (conceptually const, records the window)
+            const_cast<VideoHid*>(this)->m_lastPathQuery = now;
+        }
     }
-
-    // Update the last query time (need to cast away const since this is conceptually a const operation)
-    const_cast<VideoHid*>(this)->m_lastPathQuery = now;
+    if (cacheHit) {
+        qCDebug(log_hid_device) << "Using cached HID device path:" << cachedPath;
+        return cachedPath;
+    }
 
     if (portChain.isEmpty()) {
         qCDebug(log_hid_detect) << "Empty port chain provided";
@@ -855,8 +871,11 @@ QString VideoHid::findMatchingHIDDevice(const QString& portChain) const
             qCDebug(log_hid_device) << "Selected HID device path:" << selectedDevice.hidDevicePath;
             
             // Cache the found device path
-            const_cast<VideoHid*>(this)->m_cachedDevicePath = selectedDevice.hidDevicePath;
-            const_cast<VideoHid*>(this)->m_cachedPortChain = portChain;
+            {
+                QMutexLocker locker(&m_identityMutex);
+                const_cast<VideoHid*>(this)->m_cachedDevicePath = selectedDevice.hidDevicePath;
+                const_cast<VideoHid*>(this)->m_cachedPortChain = portChain;
+            }
             
             return selectedDevice.hidDevicePath;
         }
@@ -876,29 +895,72 @@ QString VideoHid::findMatchingHIDDevice(const QString& portChain) const
 
 QString VideoHid::getCurrentHIDDevicePath() const
 {
-    return m_currentHIDDevicePath;
+    return currentHIDDevicePath();
 }
 
 QString VideoHid::getCurrentHIDPortChain() const
 {
+    return currentHIDPortChain();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tracked HID identity
+//
+// The polling thread, the hotplug handler and the MCP/GUI switch path all read
+// and rewrite these two strings. Handing out a value copy taken under
+// m_identityMutex keeps an implicitly shared QString from being detached (and
+// its buffer freed) under a reader on another thread.
+// ─────────────────────────────────────────────────────────────────────────────
+QString VideoHid::currentHIDDevicePath() const
+{
+    QMutexLocker locker(&m_identityMutex);
+    return m_currentHIDDevicePath;
+}
+
+QString VideoHid::currentHIDPortChain() const
+{
+    QMutexLocker locker(&m_identityMutex);
     return m_currentHIDPortChain;
+}
+
+void VideoHid::setCurrentHIDDevicePath(const QString& path)
+{
+    QMutexLocker locker(&m_identityMutex);
+    m_currentHIDDevicePath = path;
+}
+
+void VideoHid::setCurrentHIDPortChain(const QString& chain)
+{
+    QMutexLocker locker(&m_identityMutex);
+    m_currentHIDPortChain = chain;
+}
+
+void VideoHid::setCurrentHIDIdentity(const QString& path, const QString& chain)
+{
+    QMutexLocker locker(&m_identityMutex);
+    m_currentHIDDevicePath = path;
+    m_currentHIDPortChain = chain;
 }
 
 void VideoHid::refreshHIDDevicePath()
 {
-    const QString chain = m_currentHIDPortChain.isEmpty()
+    const QString trackedChain = currentHIDPortChain();
+    const QString chain = trackedChain.isEmpty()
                               ? GlobalSetting::instance().getOpenterfacePortChain()
-                              : m_currentHIDPortChain;
+                              : trackedChain;
     if (chain.isEmpty()) {
         return;
     }
 
-    const QString previous = m_currentHIDDevicePath;
+    const QString previous = currentHIDDevicePath();
     // Drop both the binding and the lookup cache; otherwise findMatchingHIDDevice
     // hands back the same dead name it cached for this chain.
-    m_currentHIDDevicePath.clear();
-    m_cachedDevicePath.clear();
-    m_cachedPortChain.clear();
+    {
+        QMutexLocker locker(&m_identityMutex);
+        m_currentHIDDevicePath.clear();
+        m_cachedDevicePath.clear();
+        m_cachedPortChain.clear();
+    }
 
     const QString hidPath = findMatchingHIDDevice(chain);
     if (hidPath.isEmpty()) {
@@ -907,7 +969,7 @@ void VideoHid::refreshHIDDevicePath()
         return;
     }
 
-    m_currentHIDDevicePath = hidPath;
+    setCurrentHIDDevicePath(hidPath);
     qCInfo(log_hid_device) << "HID device path re-resolved:" << previous << "->" << hidPath
                            << "port chain:" << chain;
 }
@@ -932,13 +994,14 @@ bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
         qCDebug(log_hid_detect) << "Found matching HID device path:" << targetHIDPath << "for port chain:" << portChain;
 
         // Check if we're already using this device - avoid unnecessary switching
-        if (!m_currentHIDDevicePath.isEmpty() && m_currentHIDDevicePath == targetHIDPath) {
+        const QString trackedPath = currentHIDDevicePath();
+        if (!trackedPath.isEmpty() && trackedPath == targetHIDPath) {
             qCDebug(log_hid_device) << "Already using HID device:" << targetHIDPath << "- skipping switch";
             return true;
         }
 
-        QString previousDevicePath = m_currentHIDDevicePath;
-        QString previousPortChain = m_currentHIDPortChain;
+        const QString previousDevicePath = trackedPath;
+        const QString previousPortChain = currentHIDPortChain();
         
         qCDebug(log_hid_device) << "Switching HID device from" << previousDevicePath 
                              << "to" << targetHIDPath;
@@ -959,15 +1022,19 @@ bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
             if (m_deviceTransport) m_deviceTransport->close();
         }
 
-        // Update current device tracking
-        m_currentHIDDevicePath = targetHIDPath;
-        m_currentHIDPortChain = portChain;
-        
-        // Clear cached device path to force re-discovery with new device
-        clearDevicePathCache();
-        
-        m_cachedDevicePath = targetHIDPath;
-        m_cachedPortChain = portChain;
+        // Update the tracked identity and re-seed the lookup cache in one locked
+        // step: clearing it and re-filling it separately let another thread see
+        // the empty cache and start a discovery for the chain we just left.
+        {
+            QMutexLocker locker(&m_identityMutex);
+            m_currentHIDDevicePath = targetHIDPath;
+            m_currentHIDPortChain = portChain;
+            m_cachedDevicePath = targetHIDPath;
+            m_cachedPortChain = portChain;
+            // Same staleness as clearDevicePathCache(): the next lookup must
+            // re-discover, because the new unit may still be re-enumerating.
+            m_lastPathQuery = std::chrono::steady_clock::now() - std::chrono::seconds(11);
+        }
 
         // Re-open HID device with new path if it was previously open
         bool switchSuccess = true;
@@ -977,8 +1044,7 @@ bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
             if (!switchSuccess) {
                 qCWarning(log_hid_device) << "Failed to re-open HID device after switch";
                 // Revert to previous device info on failure
-                m_currentHIDDevicePath = previousDevicePath;
-                m_currentHIDPortChain = previousPortChain;
+                setCurrentHIDIdentity(previousDevicePath, previousPortChain);
             }
         }
 
@@ -1041,10 +1107,10 @@ FirmwareResult VideoHid::isLatestFirmware() {
     // try to detect it now before selecting firmware.
     if (m_chipType == VideoChipType::UNKNOWN) {
         qCDebug(log_hid_firmware) << "Chip type unknown before firmware check, attempting re-detection";
-        if (m_currentHIDDevicePath.isEmpty() && m_deviceTransport) {
+        if (currentHIDDevicePath().isEmpty() && m_deviceTransport) {
             QString transportPath = m_deviceTransport->getHIDDevicePath();
             if (!transportPath.isEmpty()) {
-                m_currentHIDDevicePath = transportPath;
+                setCurrentHIDDevicePath(transportPath);
                 qCDebug(log_hid_firmware) << "Synced device path from transport for chip detection:" << transportPath;
             }
         }
