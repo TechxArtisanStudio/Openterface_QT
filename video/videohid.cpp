@@ -550,7 +550,7 @@ bool VideoHid::sendFeatureReport(uint8_t* buffer, size_t bufferLength) {
 
 // IHIDTransport::open / close
 bool VideoHid::open() {
-    qCDebug(log_hid_device) << "VideoHid::open() called, m_inTransaction=" << m_inTransaction;
+    qCDebug(log_hid_device) << "VideoHid::open() called, m_inTransaction=" << m_inTransaction.load();
     if (m_inTransaction) {
         qCDebug(log_hid_device) << "VideoHid::open() - already in transaction, returning true";
         return true;
@@ -581,7 +581,7 @@ bool VideoHid::reopenSync() {
 }
 
 bool VideoHid::beginTransaction() {
-    qCDebug(log_hid_device) << "VideoHid::beginTransaction() called, m_inTransaction=" << m_inTransaction
+    qCDebug(log_hid_device) << "VideoHid::beginTransaction() called, m_inTransaction=" << m_inTransaction.load()
                             << " m_deviceTransport=" << (void*)m_deviceTransport.get();
     if (m_inTransaction) {
         qCDebug(log_hid_device)  << "Transaction already in progress";
@@ -944,7 +944,7 @@ bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
                              << "to" << targetHIDPath;
 
         // Close current HID device if open
-        bool wasInTransaction = m_inTransaction;
+        bool wasInTransaction = m_inTransaction.load();
         if (wasInTransaction) {
             qCDebug(log_hid_device) << "Closing current HID device before switch";
             endTransaction();
@@ -953,8 +953,10 @@ bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
             // transactions. An fd on the OLD path must not survive the switch:
             // isOpen() would short-circuit every later open() and all traffic
             // (polling, EEPROM reads) would keep going to the previous unit.
+            // Take the handle lock (inside the transport) so a concurrent
+            // reader cannot be inside an ioctl on that fd while it is released.
             qCDebug(log_hid_device) << "Closing stale HID transport (opened outside a transaction) before switch";
-            m_deviceTransport->close();
+            if (m_deviceTransport) m_deviceTransport->close();
         }
 
         // Update current device tracking

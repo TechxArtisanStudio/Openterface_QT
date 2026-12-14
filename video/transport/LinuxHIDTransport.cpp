@@ -34,11 +34,13 @@ LinuxHIDTransport::~LinuxHIDTransport()
 
 bool LinuxHIDTransport::isOpen() const
 {
+    QMutexLocker locker(&m_mutex);
     return m_hidFd >= 0;
 }
 
 bool LinuxHIDTransport::open()
 {
+    QMutexLocker locker(&m_mutex);
     if (m_hidFd >= 0) return true;   // already open
 
     int lastErrno = 0;
@@ -87,6 +89,7 @@ bool LinuxHIDTransport::open()
 
 void LinuxHIDTransport::close()
 {
+    QMutexLocker locker(&m_mutex);
     if (m_hidFd >= 0) {
         ::close(m_hidFd);
         m_hidFd = -1;
@@ -95,6 +98,7 @@ void LinuxHIDTransport::close()
 
 bool LinuxHIDTransport::sendFeatureReport(uint8_t* buf, size_t len)
 {
+    QMutexLocker locker(&m_mutex);
     if (!isOpen() && !open()) return false;
 
     std::vector<uint8_t> buffer(buf, buf + len);
@@ -115,6 +119,7 @@ bool LinuxHIDTransport::sendFeatureReport(uint8_t* buf, size_t len)
 
 bool LinuxHIDTransport::getFeatureReport(uint8_t* buf, size_t len)
 {
+    QMutexLocker locker(&m_mutex);
     if (!isOpen() && !open()) return false;
 
     std::vector<uint8_t> buffer(len, 0);
