@@ -11,8 +11,6 @@
 Q_DECLARE_LOGGING_CATEGORY(log_core_serial)
 
 
-const QByteArray MOUSE_ABS_ACTION_PREFIX = QByteArray::fromHex("57 AB 00 04 07 02");
-const QByteArray MOUSE_REL_ACTION_PREFIX = QByteArray::fromHex("57 AB 00 05 05 01");
 const QByteArray CMD_GET_PARA_CFG = QByteArray::fromHex("57 AB 00 08 00");
 const QByteArray CMD_GET_INFO = QByteArray::fromHex("57 AB 00 01 00");
 const QByteArray CMD_RESET = QByteArray::fromHex("57 AB 00 0F 00");
@@ -25,9 +23,6 @@ const QByteArray CMD_SET_PARA_CFG_MID = QByteArray::fromHex("08 00 00 03 86 1a 2
 
 // New USB switch commands for CH32V208 serial port (firmware with new USB switching protocol)
 // Command format: 57 AB 00 17 05 00 00 00 00 <param> <checksum>
-const QByteArray CMD_SWITCH_USB_TO_HOST = QByteArray::fromHex("57 AB 00 17 05 00 00 00 00 00");      // Switch USB to host
-const QByteArray CMD_SWITCH_USB_TO_TARGET = QByteArray::fromHex("57 AB 00 17 05 00 00 00 00 01");    // Switch USB to target
-const QByteArray CMD_CHECK_USB_STATUS = QByteArray::fromHex("57 AB 00 17 05 00 00 00 00 03");       // Check USB switch status
 
 /* some default value while using default mode */
 const QByteArray RESERVED_2BYTES = QByteArray::fromHex("08 00");    // reserved 2 bytes

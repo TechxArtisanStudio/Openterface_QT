@@ -43,6 +43,10 @@
 #include "chipstrategy/ChipStrategyFactory.h"
 #include "protocol/SerialProtocol.h"
 #include "watchdog/ConnectionWatchdog.h"
+#include "../core/serial_endpoint.h"
+#ifdef USE_OPENTERFACE_CORE
+#include <openterface/transport.h>
+#endif
 #include "FactoryResetManager.h"
 #include "../ui/advance/diagnostics/LogWriter.h"
 
@@ -80,7 +84,7 @@ struct ConfigResult {
     uint8_t mode = 0;
 };
 
-class SerialPortManager : public QObject, public IRecoveryHandler
+class SerialPortManager : public QObject, public IRecoveryHandler, public ISerialEndpoint
 {
     Q_OBJECT
 
@@ -115,6 +119,15 @@ public:
     bool sendAsyncCommand(const QByteArray &data, bool force);
     bool sendResetCommand();
     QByteArray sendSyncCommand(const QByteArray &data, bool force);
+
+    // ── ISerialEndpoint (Core transport bridge) ────────────────────────────
+    // attach()/detach() bind to the existing QSerialPort; they never open or
+    // close it, so Core cannot double-open the port.
+    bool attach(const QString &path, int baudRate) override;
+    void detach() override;
+    bool isAttached() const override;
+    bool writeBytes(const uint8_t *buf, size_t len) override;
+    size_t readBytes(uint8_t *buf, size_t capacity) override;
     
     // Lock key toggle commands (high-level interface)
     bool toggleNumLock();        // Send NumLock toggle command to device
@@ -364,6 +377,23 @@ private:
     QString m_currentSerialPortPath;
     QString m_currentSerialPortChain;
     ChipType m_currentChipType = ChipType::UNKNOWN;
+
+    // Target status liveness: GET_INFO response tracking (status bar accuracy)
+    QElapsedTimer m_lastGetInfoResponseTimer;
+    bool m_getInfoResponseSeen = false;
+    bool m_targetStatusStale = false;
+
+    // ── Core transport bridge state ────────────────────────────────────────
+    std::atomic<bool> m_endpointAttached{false};
+    QByteArray m_receiveBuffer;          // fed by readData(), drained by readBytes()
+    mutable QMutex m_receiveBufferMutex;
+#ifdef USE_OPENTERFACE_CORE
+    op_transport_t m_coreTransport{};
+    bool m_coreTransportReady = false;
+    bool m_writeDelegateInstalled = false;
+    void ensureCoreTransportReady();
+    void releaseCoreTransport();
+#endif
     
     // Chip strategy for chip-specific operations (Phase 1 refactoring)
     std::unique_ptr<IChipStrategy> m_chipStrategy;

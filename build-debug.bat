@@ -55,6 +55,9 @@ set CMAKE_MAKE_PROGRAM=%MINGW_PATH%\bin\mingw32-make.exe
 set CMAKE_C_COMPILER=%MINGW_PATH%\bin\gcc.exe
 set CMAKE_CXX_COMPILER=%MINGW_PATH%\bin\g++.exe
 
+REM Parallel build jobs (override with: set BUILD_JOBS=1 for low-memory hosts)
+if not defined BUILD_JOBS set BUILD_JOBS=4
+
 REM Set output directory (change this to your desired path)
 set OUTPUT_DIR=build/Debug
 
@@ -229,8 +232,8 @@ if %errorlevel% neq 0 (
     echo Build cancelled before compilation.
     exit /b 1
 )
-REM Keep one compiler active at a time on memory-constrained Windows hosts.
-cmake --build "%OUTPUT_DIR%" --config Debug -- -j 1
+REM Parallel build; set BUILD_JOBS=1 on memory-constrained hosts.
+cmake --build "%OUTPUT_DIR%" --config Debug -- -j %BUILD_JOBS%
 
 if %errorlevel% neq 0 (
     echo Build failed
@@ -326,6 +329,13 @@ if "%USE_SHARED%"=="1" (
     )
 
     REM ============================================================================
+    REM Keep the offscreen platform plugin: required by --mcp-stdio headless mode.
+    if exist "%QT_DIR%\plugins\platforms\qoffscreen.dll" (
+        if not exist "%OUTPUT_DIR%\platforms" mkdir "%OUTPUT_DIR%\platforms" >/dev/null 2>/dev/null
+        xcopy /Y "%QT_DIR%\plugins\platforms\qoffscreen.dll" "%OUTPUT_DIR%\platforms\" >/dev/null 2>/dev/null
+        echo   Copied qoffscreen.dll for headless MCP mode
+    )
+
     REM Copy libwinpthread-1.dll AFTER windeployqt to prevent it from being overwritten
     REM windeployqt may copy the old Qt MinGW version (52KB, Mar 2022) which lacks
     REM pthread_cond_timedwait64. We need the MSYS2 version (64KB, 2024) which has it.

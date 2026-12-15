@@ -34,8 +34,15 @@
 #include "../device/DeviceLifecycleManager.h"
 // Protocol constants
 #include "ch9329.h"
+#include "ProtocolAdapter.h"
+#include <openterface/native_entry.h>
+#include <cstring>
 
 // Local scancode constants for lock keys (used to build HID report)
+/* Treat the target as disconnected when GET_INFO stops answering: the CH32V208
+ * can go silent on target unplug instead of reporting payload[1]=0. */
+static constexpr int kGetInfoStaleTimeoutMs = 9000;   // 3 poll intervals
+
 static constexpr uint8_t SCANCODE_NUMLOCK = 0x53;
 static constexpr uint8_t SCANCODE_CAPSLOCK = 0x39;
 static constexpr uint8_t SCANCODE_SCROLLLOCK = 0x47;
@@ -1513,6 +1520,12 @@ void SerialPortManager::onSerialPortDisconnected(const QString &portName){
  * Serial port connection success, connect the data ready and bytes written signal
  */
 void SerialPortManager::onSerialPortConnectionSuccess(const QString &portName){
+#ifdef USE_OPENTERFACE_CORE
+    // A hotplug replaces the QSerialPort object; drop the old transport so the
+    // next send re-attaches against the new connection.
+    releaseCoreTransport();
+#endif
+
     qCDebug(log_core_serial_conn) << "Serial port connection success: " << portName;
 
     // Async handle the keyboard and mouse events
@@ -1619,6 +1632,11 @@ void SerialPortManager::onSerialPortConnectionSuccess(const QString &portName){
         qCWarning(log_core_serial_config) << "USB status check timer is null, cannot start";
     }
 
+    // Fresh liveness window for the status-bar target indicator.
+    m_lastGetInfoResponseTimer.start();
+    m_getInfoResponseSeen = false;
+    m_targetStatusStale = false;
+
     // Start GET_INFO timer for periodic status updates for CH9329 and CH32V208 (unless diagnostics dialog is active)
     // HOTPLUG FIX: Only start if not already running
     if (m_getInfoTimer) {
@@ -1697,7 +1715,7 @@ void SerialPortManager::onUsbStatusCheckTimeout() {
         return;  // Skip if shutting down, port not open, or not CH32V208
     }
 
-    sendAsyncCommand(CMD_CHECK_USB_STATUS, true);
+    sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x03), true);
     qCDebug(log_core_serial_cmd) << "Sent USB status check command asynchronously";
 }
 
@@ -1736,6 +1754,14 @@ void SerialPortManager::handleTargetUsbStatusChanged(bool connected)
         m_targetDisconnectRecoveryTimer->setSingleShot(true);
         connect(m_targetDisconnectRecoveryTimer, &QTimer::timeout, this, [this]() {
             if (m_isShuttingDown || !m_targetRecoveryInProgress.load()) {
+                return;
+            }
+            // Hotplug window: the device may be gone. Reset only when the
+            // connection is alive, otherwise recovery fights re-enumeration.
+            if (!serialPort || !serialPort->isOpen()) {
+                qCDebug(log_core_serial_watchdog)
+                    << "Target recovery skipped - serial port closed (hotplug?)";
+                m_targetRecoveryInProgress.store(false);
                 return;
             }
 
@@ -1850,6 +1876,25 @@ void SerialPortManager::onGetInfoTimeout() {
             qCDebug(log_core_serial_conn) << "Suppressed periodic GET_INFO due to diagnostics dialog active";
             return;
         }
+    }
+
+    // Fallback disconnect detection (opt-in): some older firmware goes silent
+    // on target unplug. Off by default because the false positive triggers the
+    // CH32V208 RTS recovery and leaves the device unresponsive after hotplug.
+    static const bool staleFallbackEnabled = []() {
+        const QByteArray v = qgetenv("OPF_TARGET_STALE_FALLBACK");
+        return v == "1" || v.compare("true", Qt::CaseInsensitive) == 0;
+    }();
+    if (staleFallbackEnabled
+        && m_getInfoResponseSeen
+        && m_lastGetInfoResponseTimer.isValid()
+        && m_lastGetInfoResponseTimer.elapsed() > kGetInfoStaleTimeoutMs
+        && !m_targetStatusStale) {
+        m_targetStatusStale = true;
+        qCWarning(log_core_serial_rx) << "No GET_INFO response for"
+                                      << m_lastGetInfoResponseTimer.elapsed()
+                                      << "ms - marking target USB disconnected";
+        emit targetUSBStatus(false);
     }
 
     sendAsyncCommand(CMD_GET_INFO, true);
@@ -2397,6 +2442,16 @@ void SerialPortManager::closePortInternal(bool deleteAfterClose) {
     qCDebug(log_core_serial_conn) << "Close serial port"
                                   << (deleteAfterClose ? "(will delete object)" : "(keep alive)");
 
+#ifdef USE_OPENTERFACE_CORE
+    // The transport borrows this port; drop it before the port goes away.
+    releaseCoreTransport();
+    detach();
+#endif
+
+    // Stop target-status liveness tracking for this connection.
+    m_getInfoResponseSeen = false;
+    m_targetStatusStale = false;
+
     // ZOMBIE STATE FIX: Reset TX failure counter when port is closed.
     // This ensures fresh start after recovery or hotplug reconnect.
     m_consecutiveTxFailures.store(0);
@@ -2867,6 +2922,18 @@ void SerialPortManager::readData() {
         return;
     }
 
+#ifdef USE_OPENTERFACE_CORE
+    // Feed the Core transport receive buffer (bounded until consumers migrate).
+    {
+        QMutexLocker bufLock(&m_receiveBufferMutex);
+        m_receiveBuffer.append(data);
+        constexpr int kMaxReceiveBuffer = 16384;
+        if (m_receiveBuffer.size() > kMaxReceiveBuffer) {
+            m_receiveBuffer.remove(0, m_receiveBuffer.size() - kMaxReceiveBuffer);
+        }
+    }
+#endif
+
     // Use protocol layer for packet parsing (Phase 2 refactoring)
     using namespace SerialProtocolConstants;
     
@@ -2892,6 +2959,17 @@ void SerialPortManager::readData() {
     if (!parsed.valid) {
         qCWarning(log_core_serial_rx) << "Failed to parse packet:" << parsed.errorMessage;
         return;
+    }
+
+    // GET_INFO (0x81) liveness: drives the status-bar target indicator fallback.
+    if (parsed.commandCode == 0x81) {
+        m_lastGetInfoResponseTimer.restart();
+        m_getInfoResponseSeen = true;
+        m_targetStatusStale = false;
+        qCDebug(log_core_serial_rx) << "GET_INFO response received, targetUsb="
+                                    << (packet.size() > 6
+                                            ? static_cast<int>(packet.at(6))
+                                            : -1);
     }
 
     // WATCHDOG FIX: Record successful communication so the ConnectionWatchdog knows
@@ -3044,6 +3122,76 @@ void SerialPortManager::bytesWritten(qint64 nBytes){
     Q_UNUSED(nBytes);
 }
 
+// ── ISerialEndpoint: bridge for the Core serial transport ──────────────────
+// Core must never open a second port, so attach/detach only bind to the
+// existing QSerialPort and the byte stream is shared through m_receiveBuffer.
+
+bool SerialPortManager::attach(const QString &path, int baudRate)
+{
+    Q_UNUSED(path);
+    Q_UNUSED(baudRate);
+    if (!serialPort || !serialPort->isOpen()) {
+        return false;
+    }
+    m_endpointAttached.store(true);
+    return true;
+}
+
+void SerialPortManager::detach()
+{
+    m_endpointAttached.store(false);
+    QMutexLocker locker(&m_receiveBufferMutex);
+    m_receiveBuffer.clear();
+}
+
+bool SerialPortManager::isAttached() const
+{
+    return m_endpointAttached.load();
+}
+
+bool SerialPortManager::writeBytes(const uint8_t *buf, size_t len)
+{
+    if (buf == nullptr || len == 0 || m_isShuttingDown) {
+        return false;
+    }
+    if (!serialPort || !serialPort->isOpen()) {
+        return false;
+    }
+    // QSerialPort is worker-thread affine; hop onto that thread if needed.
+    if (QThread::currentThread() != m_serialWorkerThread) {
+        if (!m_serialWorkerThread || !m_serialWorkerThread->isRunning()) {
+            return false;
+        }
+        const QByteArray copy(reinterpret_cast<const char *>(buf), static_cast<int>(len));
+        QMetaObject::invokeMethod(this, [this, copy]() {
+            if (serialPort && serialPort->isOpen()) {
+                serialPort->write(copy);
+            }
+        }, Qt::QueuedConnection);
+        return true; // queued; outcome reported via the usual signals/logs
+    }
+    // Writer is confined to the serial worker thread (checked above), matching
+    // the legacy direct-write path. Do NOT take m_serialPortMutex here:
+    // readData() may call back into command sending while holding it.
+    if (!serialPort || !serialPort->isOpen()) {
+        return false;
+    }
+    return serialPort->write(reinterpret_cast<const char *>(buf), static_cast<qint64>(len))
+           == static_cast<qint64>(len);
+}
+
+size_t SerialPortManager::readBytes(uint8_t *buf, size_t capacity)
+{
+    if (buf == nullptr || capacity == 0) {
+        return 0;
+    }
+    QMutexLocker locker(&m_receiveBufferMutex);
+    const size_t n = qMin<size_t>(capacity, static_cast<size_t>(m_receiveBuffer.size()));
+    std::memcpy(buf, m_receiveBuffer.constData(), n);
+    m_receiveBuffer.remove(0, static_cast<int>(n));
+    return n;
+}
+
 /*
  * Write the data to the serial port
  */
@@ -3170,6 +3318,11 @@ bool SerialPortManager::sendAsyncCommand(const QByteArray &data, bool force) {
         return true; // Queued; the write outcome is reported through the usual signals and logs
     }
     
+#ifdef USE_OPENTERFACE_CORE
+    // Route the final byte write through the Core transport (single port owner).
+    ensureCoreTransportReady();
+#endif
+
     // Track async message sent
     m_asyncMessagesSent++;
     checkAndLogAsyncMessageStatistics();
@@ -3180,6 +3333,82 @@ bool SerialPortManager::sendAsyncCommand(const QByteArray &data, bool force) {
     // Delegate to command coordinator
     return m_commandCoordinator->sendAsyncCommand(serialPort, data, force);
 }
+
+#ifdef USE_OPENTERFACE_CORE
+void SerialPortManager::ensureCoreTransportReady()
+{
+    // Runtime kill switch for bisecting transport issues without a rebuild:
+    //   OPENTERFACE_CORE_TRANSPORT=0  -> stay on the legacy direct-write path.
+    static const bool transportEnabled = []() {
+        const QByteArray v = qgetenv("OPENTERFACE_CORE_TRANSPORT");
+        return v.isEmpty() || v != "0";
+    }();
+    if (!transportEnabled) {
+        releaseCoreTransport();
+        return;
+    }
+
+    if (!serialPort || !serialPort->isOpen()) {
+        releaseCoreTransport();
+        return;
+    }
+
+    if (!m_coreTransportReady) {
+        op_device_info_t dev;
+        op_device_info_init(&dev);
+        const QString path = m_currentSerialPortPath.isEmpty()
+                                 ? serialPort->portName()
+                                 : m_currentSerialPortPath;
+        const QByteArray pathUtf8 = path.toUtf8();
+        strncpy(dev.serial_path, pathUtf8.constData(), sizeof(dev.serial_path) - 1);
+        dev.default_baudrate = static_cast<uint32_t>(serialPort->baudRate());
+
+        if (op_native_transport_init_serial(&m_coreTransport, &dev) == OP_STATUS_OK
+            && op_transport_open(&m_coreTransport) == OP_STATUS_OK) {
+            m_coreTransportReady = true;
+            qCInfo(log_core_serial_cmd) << "Core serial transport attached to" << path
+                                        << "at" << serialPort->baudRate() << "bps";
+        } else {
+            op_native_transport_release(&m_coreTransport);
+            m_coreTransport = op_transport_t{};
+            qCWarning(log_core_serial_cmd) << "Core serial transport unavailable, using legacy write path";
+        }
+    }
+
+    if (m_commandCoordinator && m_coreTransportReady != m_writeDelegateInstalled) {
+        if (m_coreTransportReady) {
+            m_commandCoordinator->setWriteDelegate([this](const QByteArray &packet) {
+                // Defensive: closePortInternal() may have released the transport
+                // between installation and this call.
+                if (!m_coreTransportReady || m_coreTransport.context == nullptr) {
+                    return false;
+                }
+                return op_transport_write(
+                           &m_coreTransport,
+                           reinterpret_cast<const uint8_t *>(packet.constData()),
+                           static_cast<size_t>(packet.size())) == OP_STATUS_OK;
+            });
+        } else {
+            m_commandCoordinator->setWriteDelegate(nullptr);
+        }
+        m_writeDelegateInstalled = m_coreTransportReady;
+    }
+}
+
+void SerialPortManager::releaseCoreTransport()
+{
+    if (m_commandCoordinator && m_writeDelegateInstalled) {
+        m_commandCoordinator->setWriteDelegate(nullptr);
+        m_writeDelegateInstalled = false;
+    }
+    if (m_coreTransportReady) {
+        op_native_transport_release(&m_coreTransport);
+        m_coreTransportReady = false;
+        qCInfo(log_core_serial_cmd) << "Core serial transport released";
+    }
+    m_coreTransport = op_transport_t{};
+}
+#endif
 
  /*
  * Send the sync command to the serial port
@@ -3326,14 +3555,14 @@ void SerialPortManager::switchUsbToHostViaSerial() {
     if (m_chipStrategy && m_chipStrategy->chipName() == "CH9329") {
         qCInfo(log_core_serial_usbswitch) << "CH9329: Sending USB switch command + DTR toggle";
         // Send command to set switch state
-        sendAsyncCommand(CMD_SWITCH_USB_TO_HOST, true);
+        sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x00), true);
         // Wait for command to be processed
         QThread::msleep(200);
         // Toggle DTR to reset USB and apply new switch state
         restartSwitchableUSB();
     } else {
         // For CH32V208: Use serial command only
-        sendAsyncCommand(CMD_SWITCH_USB_TO_HOST, true);
+        sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x00), true);
         qCInfo(log_core_serial_usbswitch) << "USB switch to host command sent asynchronously";
     }
 
@@ -3364,14 +3593,14 @@ void SerialPortManager::switchUsbToTargetViaSerial() {
     if (m_chipStrategy && m_chipStrategy->chipName() == "CH9329") {
         qCInfo(log_core_serial_usbswitch) << "CH9329: Sending USB switch command + DTR toggle";
         // Send command to set switch state
-        sendAsyncCommand(CMD_SWITCH_USB_TO_TARGET, true);
+        sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x01), true);
         // Wait for command to be processed
         QThread::msleep(200);
         // Toggle DTR to reset USB and apply new switch state
         restartSwitchableUSB();
     } else {
         // For CH32V208: Use serial command only
-        sendAsyncCommand(CMD_SWITCH_USB_TO_TARGET, true);
+        sendAsyncCommand(ProtocolAdapter::usbSwitchBody(0x01), true);
         qCInfo(log_core_serial_usbswitch) << "USB switch to target command sent asynchronously";
     }
 

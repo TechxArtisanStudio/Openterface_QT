@@ -31,6 +31,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install Python dependencies (Qiniu SDK)
         run: |
@@ -1159,6 +1161,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up Ubuntu container for build testing
         run: |
@@ -1725,6 +1729,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
         
       - name: Download shared screenshots
         uses: actions/download-artifact@v4

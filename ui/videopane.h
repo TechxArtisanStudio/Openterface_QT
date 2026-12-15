@@ -88,12 +88,13 @@ public:
     QSize getOriginalVideoSize() const { return m_originalVideoSize; }
     QRectF getGStreamerVideoContentRect() const;
 
-    // Active (non-black) area of the displayed video, normalized to 0..1 of the
+    // Active (non-black) area of the incoming video, normalized to 0..1 of the
     // frame. Capture chips either pad signals whose aspect ratio differs from
-    // the USB stream with black bars (which must be excluded) or stretch the
-    // signal to fill the stream (no bars). The value is measured from the
-    // delivered frames; guessing from aspect ratios only would over-compensate
-    // for stretching chips.
+    // the USB stream with black bars or stretch the signal to fill the stream
+    // (no bars). The value is measured from the delivered frames; guessing from
+    // aspect ratios only would over-compensate for stretching chips. In the
+    // frame-based display path the image is cropped to this rect, so the
+    // returned value there is the identity rect.
     QRectF getActiveContentRectNormalized() const;
     static QRectF computeActiveContentRectNormalized(const QSize& frameSize, const QSize& inputSize);
     

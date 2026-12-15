@@ -69,9 +69,9 @@ The soak test now monitors for the focus loop bug we fixed earlier:
 
 ### Test Scripts
 1. `tests/gui_soak_test.sh` - Complete rewrite with improvements
-2. `tests/SOAK_TEST_IMPROVEMENTS.md` - Documentation of improvements
-3. `tests/MEMORY_LEAK_INVESTIGATION.md` - Detailed investigation report
-4. `tests/FINAL_SUMMARY.md` - This file
+2. `docs/SOAK_TEST_IMPROVEMENTS.md` - Documentation of improvements
+3. `docs/MEMORY_LEAK_INVESTIGATION.md` - Detailed investigation report
+4. `docs/FINAL_SUMMARY.md` - This file
 
 ### Application Code
 - No changes needed - memory usage is stable

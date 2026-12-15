@@ -97,6 +97,25 @@ void WindowLayoutCoordinator::doResize()
         captureAspectRatio = static_cast<double>(m_videoWidth) / m_videoHeight;
     }
     double aspectRatio = GlobalSetting::instance().getScreenRatio();
+
+    // Portrait windows must match the real HDMI signal shape. The configured
+    // ratio is only a hint: phones often output a different mode (e.g.
+    // 1080x1920 = 9:16) than their screen spec, and a mismatched window would
+    // letterbox the picture even after the capture-chip bars are cropped.
+    if (aspectRatio < 1.0) {
+        const int inputWidth = GlobalVar::instance().getInputWidth();
+        const int inputHeight = GlobalVar::instance().getInputHeight();
+        if (inputWidth > 0 && inputHeight > 0) {
+            const double inputAspect = static_cast<double>(inputWidth) / inputHeight;
+            if (inputAspect < 1.0 && qAbs(inputAspect - aspectRatio) > 0.005) {
+                qCInfo(log_ui_windowlayoutcoordinator) << "Portrait window uses input aspect"
+                                                       << inputAspect << "instead of ratio setting"
+                                                       << aspectRatio << "(" << inputWidth << "x"
+                                                       << inputHeight << ")";
+                aspectRatio = inputAspect;
+            }
+        }
+    }
     
     // Get dimensions
     int availableWidth = availableGeometry.width();
@@ -204,10 +223,12 @@ void WindowLayoutCoordinator::handleAspectRatioResize(int currentWidth, int curr
                                                 << videoWidth << "x" << videoHeight;
 
     } else if (aspectRatio < 1.0) {
-        // Portrait orientation
-        int newWidth = static_cast<int>(currentHeight * aspectRatio);
+        // Portrait orientation: derive the window width from the video area
+        // (not the full window height) so the content rect has exactly the
+        // target aspect and the video fills it without black bars.
         adjustedContentHeight = currentHeight - menuBarHeight - statusBarHeight;
-        int contentWidth = static_cast<int>(adjustedContentHeight * captureAspectRatio);
+        int newWidth = static_cast<int>(adjustedContentHeight * aspectRatio);
+        int contentWidth = newWidth;
         
         m_videoPane->resize(contentWidth, adjustedContentHeight);
         m_mainWindow->setMinimumSize(100, 500);
