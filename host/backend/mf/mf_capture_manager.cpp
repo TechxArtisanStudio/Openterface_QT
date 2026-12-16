@@ -435,6 +435,9 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
 
     if (!nativeModes.empty()) {
         // Keep only exact requested-resolution modes if the device offers them.
+        // If it does not, fall back to the largest available resolution (the
+        // old "auto size" behaviour) rather than mixing resolutions and
+        // picking a tiny 60 fps mode over a 1080p one.
         std::vector<NativeMode> pool;
         if (resolution.isValid() && resolution.width() > 0 && resolution.height() > 0) {
             for (const auto& mode : nativeModes) {
@@ -442,7 +445,18 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
             }
         }
         if (pool.empty()) {
-            pool = nativeModes;
+            QSize largest(0, 0);
+            qint64 largestArea = -1;
+            for (const auto& mode : nativeModes) {
+                const qint64 area = static_cast<qint64>(mode.size.width()) * mode.size.height();
+                if (area > largestArea) {
+                    largestArea = area;
+                    largest = mode.size;
+                }
+            }
+            for (const auto& mode : nativeModes) {
+                if (mode.size == largest) pool.push_back(mode);
+            }
         }
 
         std::stable_sort(pool.begin(), pool.end(), [](const NativeMode& a, const NativeMode& b) {
