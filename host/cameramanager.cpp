@@ -485,6 +485,21 @@ QString CameraManager::configuredBackendName() const
     return name.isEmpty() ? QStringLiteral("ffmpeg") : name;
 }
 
+QSize CameraManager::currentCaptureResolution() const
+{
+    return m_backendHandler ? m_backendHandler->captureResolution() : QSize();
+}
+
+int CameraManager::currentCaptureFramerate() const
+{
+    return m_backendHandler ? m_backendHandler->captureFramerate() : 0;
+}
+
+QString CameraManager::currentCaptureFormatName() const
+{
+    return m_backendHandler ? m_backendHandler->captureFormatName() : QString();
+}
+
 bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
 {
     const QString target = name.trimmed().toLower();
