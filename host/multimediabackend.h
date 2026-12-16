@@ -110,6 +110,16 @@ public:
                                             int desiredFrameRate,
                                             QVideoFrameFormat::PixelFormat pixelFormat) const;
 
+    // Mode the handler asked the device for. This is not necessarily the target's
+    // signal mode: FFmpeg's direct path opens the largest mode the device offers
+    // unless a mode is requested, so reporting the signal here would be wrong.
+    // Empty/invalid when the backend has not opened a capture yet.
+    virtual QSize captureResolution() const { return QSize(); }
+    virtual int captureFramerate() const { return 0; }
+    // Name of the capture format/subtype actually negotiated with the device
+    // (e.g. "MJPG", "NV12"); empty when the backend does not report one.
+    virtual QString captureFormatName() const { return QString(); }
+
     // Error handling and recovery
     virtual void handleCameraError(int errorCode, const QString& errorString);
     virtual bool shouldRetryOperation(int attemptCount) const;

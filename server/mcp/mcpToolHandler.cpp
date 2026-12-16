@@ -1551,6 +1551,22 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
         out["frame_height"] = frame.height();
     }
 
+    // The mode the active backend negotiated with the device (only backends
+    // that report it fill these in, currently Media Foundation).
+    const QSize capture = m_cameraManager->currentCaptureResolution();
+    if (capture.isValid()) {
+        out["capture_width"]  = capture.width();
+        out["capture_height"] = capture.height();
+    }
+    const int captureFps = m_cameraManager->currentCaptureFramerate();
+    if (captureFps > 0) {
+        out["capture_fps"] = captureFps;
+    }
+    const QString captureFormat = m_cameraManager->currentCaptureFormatName();
+    if (!captureFormat.isEmpty()) {
+        out["capture_format"] = captureFormat;
+    }
+
     // Backend specific knobs that affect how frames reach the screen.
     if (active == QLatin1String("gstreamer")) {
         out["gstreamer_sink_priority"] =
@@ -1561,6 +1577,11 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
         out["ffmpeg_hw_accel"] = GlobalSetting::instance().getHardwareAcceleration();
         out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "
                       "'video/hardwareAcceleration' in the settings file.";
+    } else if (active == QLatin1String("mediafoundation")) {
+        out["note"] = "Media Foundation reports the negotiated native mode in "
+                      "capture_width/capture_height/capture_fps and the sample format in "
+                      "capture_format (e.g. NV12 or MJPG). Capture prefers the highest "
+                      "native frame rate up to 60 fps at the requested resolution.";
     }
 
     return jsonResult(out);

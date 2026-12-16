@@ -137,6 +137,10 @@ public:
     // recreates the backend handler and re-attaches the current video output
     // on the same device. Returns false and fills errorMessage on failure.
     bool switchBackend(const QString& name, QString* errorMessage = nullptr);
+    // Mode the active backend asked the device for (invalid when unknown).
+    QSize currentCaptureResolution() const;
+    int currentCaptureFramerate() const;
+    QString currentCaptureFormatName() const;
     
 signals:
     void cameraActiveChanged(bool active);

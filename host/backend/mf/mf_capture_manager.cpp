@@ -17,7 +17,97 @@
 #include <QDebug>
 #include <QLoggingCategory>
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 Q_DECLARE_LOGGING_CATEGORY(log_multimedia_backend)
+
+#ifdef Q_OS_WIN
+namespace {
+
+QString mfSubtypeName(const GUID& subtype)
+{
+    if (IsEqualGUID(subtype, MFVideoFormat_RGB24)) return QStringLiteral("RGB24");
+    if (IsEqualGUID(subtype, MFVideoFormat_RGB32)) return QStringLiteral("RGB32");
+    if (IsEqualGUID(subtype, MFVideoFormat_NV12))  return QStringLiteral("NV12");
+    if (IsEqualGUID(subtype, MFVideoFormat_YUY2))  return QStringLiteral("YUY2");
+    if (IsEqualGUID(subtype, MFVideoFormat_MJPG))  return QStringLiteral("MJPG");
+    if (IsEqualGUID(subtype, MFVideoFormat_H264))  return QStringLiteral("H264");
+    if (IsEqualGUID(subtype, MFVideoFormat_NV21))  return QStringLiteral("NV21");
+    if (IsEqualGUID(subtype, MFVideoFormat_I420))  return QStringLiteral("I420");
+    return QStringLiteral("unknown");
+}
+
+// Subtypes the frame processor can actually consume.
+bool mfSubtypeSupported(const GUID& subtype)
+{
+    return IsEqualGUID(subtype, MFVideoFormat_RGB24)
+        || IsEqualGUID(subtype, MFVideoFormat_RGB32)
+        || IsEqualGUID(subtype, MFVideoFormat_NV12)
+        || IsEqualGUID(subtype, MFVideoFormat_YUY2)
+        || IsEqualGUID(subtype, MFVideoFormat_MJPG);
+}
+
+// Tie-break for equal frame rate: prefer a format that needs no JPEG decode,
+// and among raw formats prefer the one with the cheapest conversion.
+int mfSubtypePriority(const GUID& subtype)
+{
+    if (IsEqualGUID(subtype, MFVideoFormat_NV12)) return 5;
+    if (IsEqualGUID(subtype, MFVideoFormat_YUY2)) return 4;
+    if (IsEqualGUID(subtype, MFVideoFormat_RGB32)) return 3;
+    if (IsEqualGUID(subtype, MFVideoFormat_RGB24)) return 3;
+    if (IsEqualGUID(subtype, MFVideoFormat_MJPG)) return 2;
+    return 0;
+}
+
+double mfRatioToDouble(UINT32 num, UINT32 den)
+{
+    if (num == 0 || den == 0) return 0.0;
+    return static_cast<double>(num) / static_cast<double>(den);
+}
+
+// Score used to rank native modes by frame rate: highest rate up to ~60 fps
+// wins; modes above 60 fps are only used when nothing <= 60 exists (and then
+// the lowest such rate wins, to keep CPU load reasonable). Unknown fps ranks
+// last.
+double mfFpsScore(double fps)
+{
+    if (fps <= 0.0) return -1.0;
+    if (fps <= 60.5) return 1000.0 + fps;
+    return 1000.0 - (fps - 60.0);
+}
+
+HRESULT mfMakeMediaType(const GUID& subtype, const QSize& size,
+                        UINT32 fpsNum, UINT32 fpsDen, IMFMediaType** out)
+{
+    IMFMediaType* mediaType = nullptr;
+    HRESULT hr = MFCreateMediaType(&mediaType);
+    if (FAILED(hr)) return hr;
+
+    hr = mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    if (SUCCEEDED(hr)) hr = mediaType->SetGUID(MF_MT_SUBTYPE, subtype);
+    if (SUCCEEDED(hr) && size.isValid() && size.width() > 0 && size.height() > 0) {
+        hr = MFSetAttributeSize(mediaType, MF_MT_FRAME_SIZE,
+                                static_cast<UINT32>(size.width()),
+                                static_cast<UINT32>(size.height()));
+    }
+    if (SUCCEEDED(hr) && fpsNum > 0 && fpsDen > 0) {
+        hr = MFSetAttributeRatio(mediaType, MF_MT_FRAME_RATE, fpsNum, fpsDen);
+    }
+    if (SUCCEEDED(hr)) {
+        hr = MFSetAttributeRatio(mediaType, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    }
+    if (FAILED(hr)) {
+        mediaType->Release();
+        return hr;
+    }
+    *out = mediaType;
+    return S_OK;
+}
+
+} // namespace
+#endif
 
 // MfCaptureThread implementation
 
@@ -26,6 +116,7 @@ MfCaptureThread::MfCaptureThread(QObject* parent)
     , sourceReader_(nullptr)
     , frameProcessor_(nullptr)
     , running_(false)
+    , backpressureFlag_(nullptr)
 {
 }
 
@@ -42,6 +133,11 @@ void MfCaptureThread::setSourceReader(IMFSourceReader* reader)
 void MfCaptureThread::setFrameProcessor(MfFrameProcessor* processor)
 {
     frameProcessor_ = processor;
+}
+
+void MfCaptureThread::setBackpressureFlag(std::atomic<bool>* flag)
+{
+    backpressureFlag_ = flag;
 }
 
 void MfCaptureThread::run()
@@ -61,6 +157,7 @@ void MfCaptureThread::run()
     int consecutiveFailures = 0;
     const int maxConsecutiveFailures = 20;
     int framesProcessed = 0;
+    int framesSkipped = 0;
 
     while (running_.load()) {
         DWORD streamIndex = 0;
@@ -106,6 +203,18 @@ void MfCaptureThread::run()
 
         consecutiveFailures = 0;
 
+        // Latest-frame backpressure: if the main thread still hasn't consumed
+        // the previous frame, drop this sample before decoding/scaling it.
+        if (backpressureFlag_ && backpressureFlag_->load(std::memory_order_acquire)) {
+            framesSkipped++;
+            sample->Release();
+            if (framesSkipped % 300 == 0) {
+                qCDebug(log_multimedia_backend) << "Dropped" << framesSkipped
+                                                << "stale frames (GUI still busy)";
+            }
+            continue;
+        }
+
         // Get the first buffer from the sample
         IMFMediaBuffer* buffer = nullptr;
         hr = sample->GetBufferByIndex(0, &buffer);
@@ -131,12 +240,13 @@ void MfCaptureThread::run()
         sample->Release();
 
         if (framesProcessed % 60 == 0 && framesProcessed > 0) {
-            qCInfo(log_multimedia_backend) << "Frames processed:" << framesProcessed;
+            qCInfo(log_multimedia_backend) << "Frames processed:" << framesProcessed
+                                           << "skipped:" << framesSkipped;
         }
     }
 
     qCInfo(log_multimedia_backend) << "Media Foundation capture thread finished, processed"
-                                   << framesProcessed << "frames";
+                                   << framesProcessed << "frames, skipped" << framesSkipped;
 #endif
 }
 
@@ -150,6 +260,8 @@ MfCaptureManager::MfCaptureManager(QObject* parent)
     , frameProcessor_(nullptr)
     , framerate_(30)
     , initialized_(false)
+    , negotiatedFramerate_(0.0)
+    , framePending_(false)
 {
 }
 
@@ -174,6 +286,9 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
 
     resolution_ = resolution;
     framerate_ = framerate;
+    negotiatedResolution_ = QSize();
+    negotiatedFormat_.clear();
+    negotiatedFramerate_ = 0.0;
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
@@ -188,18 +303,8 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         return false;
     }
 
-    // Create attributes for device activation
-    IMFAttributes* attributes = nullptr;
-    hr = MFCreateAttributes(&attributes, 1);
-    if (FAILED(hr)) {
-        qCCritical(log_multimedia_backend) << "Failed to create attributes:" << Qt::hex << hr;
-        MFShutdown();
-        CoUninitialize();
-        return false;
-    }
-
     // Activate the media source from the symbolic link
-    IMFActivate* activate = nullptr;
+    IMFAttributes* attributes = nullptr;
     hr = MFCreateAttributes(&attributes, 2);
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to create activation attributes:" << Qt::hex << hr;
@@ -267,128 +372,266 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         return false;
     }
 
-    // Set the native media type (resolution and format)
-    IMFMediaType* mediaType = nullptr;
-    hr = MFCreateMediaType(&mediaType);
-    if (FAILED(hr)) {
-        qCCritical(log_multimedia_backend) << "Failed to create media type:" << Qt::hex << hr;
-        cleanupMediaFoundation();
-        return false;
-    }
-
-    hr = mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    if (FAILED(hr)) {
-        qCCritical(log_multimedia_backend) << "Failed to set major type:" << Qt::hex << hr;
-        mediaType->Release();
-        cleanupMediaFoundation();
-        return false;
-    }
-
-    // Try RGB24 first (MF does the pixel conversion in hardware, no sws_scale
-    // needed). Fall back to NV12, then YUY2 if the device doesn't support RGB24.
-    // NOTE: order matters — the frame processor is initialized with whatever
-    // format we actually got from MF, so we must track the chosen format.
-    //
-    // Cameras from bridge chips (MS2109 and similar) only expose a fixed set of
-    // native modes, and SourceReader rejects an output type that no native mode
-    // can be converted to. So relax the mode step by step instead of giving up on
-    // the first "Failed to set any media type".
-    struct FormatEntry {
-        GUID subtype;
-        const char* name;
-    };
-    FormatEntry subtypes[] = {
-        { MFVideoFormat_RGB24, "RGB24" },
-        { MFVideoFormat_NV12,  "NV12"  },
-        { MFVideoFormat_YUY2,  "YUY2"  },
-    };
-
-    struct ModeEntry {
+    // Enumerate the native modes once. The previous negotiation tried
+    // "subtype x mode" in a fixed order: if RGB24@requested-fps failed, the
+    // next attempt was RGB24@auto, which the device happily accepts at its
+    // default 30 fps — and the loop stopped before NV12/YUY2/MJPG at the
+    // requested rate were ever tried. It also never allowed MJPEG, which is
+    // the only format bridge chips like MS2109 use for 1080p60 over USB 2.0.
+    // Here we read the real mode list, rank it (requested resolution first,
+    // then highest fps up to 60, then cheapest format) and pin the
+    // SourceReader output to the chosen native mode.
+    struct NativeMode {
+        GUID subtype = GUID_NULL;
         QSize size;
-        int fps;
-        const char* label;
-    };
-    ModeEntry modes[] = {
-        { resolution, framerate, "requested size and fps" },
-        { resolution, 0,         "requested size, auto fps" },
-        { QSize(),    0,         "auto size and fps" },
+        UINT32 fpsNum = 0;
+        UINT32 fpsDen = 0;
+        QString formatName;
+
+        double fps() const { return mfRatioToDouble(fpsNum, fpsDen); }
     };
 
-    bool typeSet = false;
-    const char* chosenFormatName = nullptr;
-
-    for (const auto& entry : subtypes) {
-        for (const auto& mode : modes) {
-            hr = mediaType->SetGUID(MF_MT_SUBTYPE, entry.subtype);
-            if (FAILED(hr)) continue;
-
-            if (mode.size.isValid() && mode.size.width() > 0 && mode.size.height() > 0) {
-                hr = MFSetAttributeSize(mediaType, MF_MT_FRAME_SIZE,
-                                        static_cast<UINT32>(mode.size.width()),
-                                        static_cast<UINT32>(mode.size.height()));
-                if (FAILED(hr)) continue;
-            } else {
-                mediaType->DeleteItem(MF_MT_FRAME_SIZE);
-            }
-
-            if (mode.fps > 0) {
-                hr = MFSetAttributeRatio(mediaType, MF_MT_FRAME_RATE,
-                                         static_cast<UINT32>(mode.fps), 1);
-                if (FAILED(hr)) continue;
-            } else {
-                mediaType->DeleteItem(MF_MT_FRAME_RATE);
-            }
-
-            hr = MFSetAttributeRatio(mediaType, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-            if (FAILED(hr)) continue;
-
-            hr = sourceReader_->SetCurrentMediaType(0, nullptr, mediaType);
-            if (SUCCEEDED(hr)) {
-                typeSet = true;
-                chosenFormatName = entry.name;
-                qCInfo(log_multimedia_backend) << "Media type set successfully:" << entry.name
-                                               << "(" << mode.label << ")";
+    std::vector<NativeMode> nativeModes;
+    {
+        IMFMediaType* nativeType = nullptr;
+        for (DWORD idx = 0; idx < 256; ++idx) {
+            if (FAILED(sourceReader_->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, idx, &nativeType))
+                || !nativeType) {
                 break;
             }
-            qCDebug(log_multimedia_backend) << "Media type rejected:" << entry.name
-                                            << "(" << mode.label << ")" << Qt::hex << hr;
+
+            GUID major = GUID_NULL;
+            GUID subtype = GUID_NULL;
+            if (SUCCEEDED(nativeType->GetGUID(MF_MT_MAJOR_TYPE, &major))
+                && IsEqualGUID(major, MFMediaType_Video)
+                && SUCCEEDED(nativeType->GetGUID(MF_MT_SUBTYPE, &subtype))) {
+                UINT32 w = 0, h = 0;
+                UINT32 num = 0, den = 0;
+                MFGetAttributeSize(nativeType, MF_MT_FRAME_SIZE, &w, &h);
+                MFGetAttributeRatio(nativeType, MF_MT_FRAME_RATE, &num, &den);
+
+                const QString name = mfSubtypeName(subtype);
+                qCInfo(log_multimedia_backend) << "Native media type" << idx << ":"
+                                               << name << QSize(static_cast<int>(w), static_cast<int>(h))
+                                               << "@" << num << "/" << den
+                                               << "(" << mfRatioToDouble(num, den) << "fps)";
+
+                if (w > 0 && h > 0 && mfSubtypeSupported(subtype)) {
+                    NativeMode mode;
+                    mode.subtype = subtype;
+                    mode.size = QSize(static_cast<int>(w), static_cast<int>(h));
+                    mode.fpsNum = num;
+                    mode.fpsDen = den;
+                    mode.formatName = name;
+                    nativeModes.push_back(mode);
+                }
+            }
+            nativeType->Release();
+            nativeType = nullptr;
         }
-        if (typeSet) break;
     }
 
-    mediaType->Release();
+    bool typeSet = false;
 
+    if (!nativeModes.empty()) {
+        // Keep only exact requested-resolution modes if the device offers them.
+        std::vector<NativeMode> pool;
+        if (resolution.isValid() && resolution.width() > 0 && resolution.height() > 0) {
+            for (const auto& mode : nativeModes) {
+                if (mode.size == resolution) pool.push_back(mode);
+            }
+        }
+        if (pool.empty()) {
+            pool = nativeModes;
+        }
+
+        std::stable_sort(pool.begin(), pool.end(), [](const NativeMode& a, const NativeMode& b) {
+            const double sa = mfFpsScore(a.fps());
+            const double sb = mfFpsScore(b.fps());
+            if (std::abs(sa - sb) > 1e-6) return sa > sb;
+
+            const int pa = mfSubtypePriority(a.subtype);
+            const int pb = mfSubtypePriority(b.subtype);
+            if (pa != pb) return pa > pb;
+
+            const qint64 areaA = static_cast<qint64>(a.size.width()) * a.size.height();
+            const qint64 areaB = static_cast<qint64>(b.size.width()) * b.size.height();
+            return areaA > areaB;
+        });
+
+        for (const auto& cand : pool) {
+            IMFMediaType* mediaType = nullptr;
+            hr = mfMakeMediaType(cand.subtype, cand.size, cand.fpsNum, cand.fpsDen, &mediaType);
+            if (FAILED(hr) || !mediaType) {
+                continue;
+            }
+
+            hr = sourceReader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, mediaType);
+            mediaType->Release();
+            if (FAILED(hr)) {
+                qCDebug(log_multimedia_backend) << "Native mode rejected:" << cand.formatName
+                                                << cand.size << "@" << cand.fpsNum << "/" << cand.fpsDen
+                                                << Qt::hex << hr;
+                continue;
+            }
+
+            // Verify what the reader actually took. Accepting a different mode
+            // silently is exactly how the old code ended up at 30 fps.
+            IMFMediaType* current = nullptr;
+            if (SUCCEEDED(sourceReader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current))
+                && current) {
+                GUID major = GUID_NULL, subtype = GUID_NULL;
+                UINT32 w = 0, h = 0, num = 0, den = 0;
+                current->GetGUID(MF_MT_MAJOR_TYPE, &major);
+                current->GetGUID(MF_MT_SUBTYPE, &subtype);
+                MFGetAttributeSize(current, MF_MT_FRAME_SIZE, &w, &h);
+                MFGetAttributeRatio(current, MF_MT_FRAME_RATE, &num, &den);
+                current->Release();
+
+                const double gotFps = mfRatioToDouble(num, den);
+                const bool sizeOk = (w == static_cast<UINT32>(cand.size.width())
+                                     && h == static_cast<UINT32>(cand.size.height()));
+                const bool subtypeOk = IsEqualGUID(subtype, cand.subtype);
+                const bool fpsOk = (cand.fps() <= 0.0) || (std::abs(gotFps - cand.fps()) < 0.05);
+                if (IsEqualGUID(major, MFMediaType_Video) && sizeOk && subtypeOk && fpsOk) {
+                    typeSet = true;
+                    negotiatedResolution_ = QSize(static_cast<int>(w), static_cast<int>(h));
+                    negotiatedFormat_ = mfSubtypeName(subtype);
+                    negotiatedFramerate_ = gotFps;
+                    qCInfo(log_multimedia_backend) << "Media type set successfully:" << negotiatedFormat_
+                                                   << negotiatedResolution_ << "@"
+                                                   << num << "/" << den;
+                    break;
+                }
+                qCWarning(log_multimedia_backend) << "Negotiated mode mismatch, tried"
+                                                  << cand.formatName << cand.size
+                                                  << "@" << cand.fpsNum << "/" << cand.fpsDen
+                                                  << "got" << mfSubtypeName(subtype) << QSize(w, h)
+                                                  << "@" << num << "/" << den;
+            }
+        }
+    }
+
+    // Fallback for readers that do not enumerate native types (or when the
+    // pinned native modes were all rejected): step down from the requested
+    // mode, trying the requested frame rate across all formats first, then
+    // auto frame rate across all formats, then auto size. Include MJPG so
+    // bridge chips can still reach their high-rate mode.
     if (!typeSet) {
-        qCCritical(log_multimedia_backend) << "Failed to set any media type";
-        cleanupMediaFoundation();
-        return false;
+        struct FormatEntry {
+            GUID subtype;
+            const char* name;
+        };
+        const FormatEntry formats[] = {
+            { MFVideoFormat_RGB24, "RGB24" },
+            { MFVideoFormat_NV12,  "NV12"  },
+            { MFVideoFormat_YUY2,  "YUY2"  },
+            { MFVideoFormat_MJPG,  "MJPG"  },
+        };
+
+        struct ModeEntry {
+            QSize size;
+            int fps;
+            const char* label;
+        };
+        const ModeEntry modes[] = {
+            { resolution, framerate, "requested size and fps" },
+            { resolution, 0,         "requested size, auto fps" },
+            { QSize(),    0,         "auto size and fps" },
+        };
+
+        IMFMediaType* mediaType = nullptr;
+        if (FAILED(MFCreateMediaType(&mediaType)) || !mediaType) {
+            qCCritical(log_multimedia_backend) << "Failed to create media type";
+            cleanupMediaFoundation();
+            return false;
+        }
+        mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+
+        // Modes outer, formats inner: never drop to "auto fps" on the first
+        // format before the requested fps was tried on the others.
+        for (const auto& mode : modes) {
+            for (const auto& entry : formats) {
+                mediaType->SetGUID(MF_MT_SUBTYPE, entry.subtype);
+                if (mode.size.isValid() && mode.size.width() > 0 && mode.size.height() > 0) {
+                    MFSetAttributeSize(mediaType, MF_MT_FRAME_SIZE,
+                                       static_cast<UINT32>(mode.size.width()),
+                                       static_cast<UINT32>(mode.size.height()));
+                } else {
+                    mediaType->DeleteItem(MF_MT_FRAME_SIZE);
+                }
+                if (mode.fps > 0) {
+                    MFSetAttributeRatio(mediaType, MF_MT_FRAME_RATE, static_cast<UINT32>(mode.fps), 1);
+                } else {
+                    mediaType->DeleteItem(MF_MT_FRAME_RATE);
+                }
+                MFSetAttributeRatio(mediaType, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+                hr = sourceReader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, mediaType);
+                if (SUCCEEDED(hr)) {
+                    typeSet = true;
+                    qCInfo(log_multimedia_backend) << "Media type set successfully:" << entry.name
+                                                   << "(" << mode.label << ")";
+                    break;
+                }
+                qCDebug(log_multimedia_backend) << "Media type rejected:" << entry.name
+                                                << "(" << mode.label << ")" << Qt::hex << hr;
+            }
+            if (typeSet) break;
+        }
+        mediaType->Release();
+
+        if (!typeSet) {
+            qCCritical(log_multimedia_backend) << "Failed to set any media type";
+            cleanupMediaFoundation();
+            return false;
+        }
     }
 
-    // Read back the negotiated type: MF may have picked a different frame size
-    // than the one we asked for, and the frame processor must know the truth.
-    QSize actualResolution = resolution;
+    // Read back the negotiated type: the frame processor must know the truth,
+    // not what we asked for.
     {
         IMFMediaType* current = nullptr;
-        if (SUCCEEDED(sourceReader_->GetCurrentMediaType(0, &current)) && current) {
-            UINT32 w = 0, h = 0;
-            if (SUCCEEDED(MFGetAttributeSize(current, MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
-                actualResolution = QSize(static_cast<int>(w), static_cast<int>(h));
-            }
-            current->Release();
+        if (FAILED(sourceReader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current)) || !current) {
+            qCCritical(log_multimedia_backend) << "Failed to read back negotiated media type";
+            cleanupMediaFoundation();
+            return false;
         }
+
+        GUID major = GUID_NULL, subtype = GUID_NULL;
+        UINT32 w = 0, h = 0, num = 0, den = 0;
+        current->GetGUID(MF_MT_MAJOR_TYPE, &major);
+        current->GetGUID(MF_MT_SUBTYPE, &subtype);
+        MFGetAttributeSize(current, MF_MT_FRAME_SIZE, &w, &h);
+        MFGetAttributeRatio(current, MF_MT_FRAME_RATE, &num, &den);
+        current->Release();
+
+        if (!IsEqualGUID(major, MFMediaType_Video) || w == 0 || h == 0 || !mfSubtypeSupported(subtype)) {
+            qCCritical(log_multimedia_backend) << "Negotiated media type is not supported:"
+                                               << mfSubtypeName(subtype) << QSize(w, h);
+            cleanupMediaFoundation();
+            return false;
+        }
+
+        negotiatedResolution_ = QSize(static_cast<int>(w), static_cast<int>(h));
+        negotiatedFormat_ = mfSubtypeName(subtype);
+        negotiatedFramerate_ = mfRatioToDouble(num, den);
+
+        qCInfo(log_multimedia_backend) << "Negotiated capture mode:"
+                                       << negotiatedResolution_
+                                       << negotiatedFormat_
+                                       << "@" << num << "/" << den
+                                       << "(" << negotiatedFramerate_ << "fps)";
     }
-    resolution_ = actualResolution;
-    qCInfo(log_multimedia_backend) << "Negotiated capture mode:" << actualResolution
-                                   << chosenFormatName;
 
     // Initialize frame processor with the ACTUAL format MF is producing.
     // This is critical — passing the wrong format to sws_scale causes
     // color corruption / invalid images.
     frameProcessor_ = new MfFrameProcessor();
-    if (!frameProcessor_->initialize(actualResolution.width(), actualResolution.height(),
-                                     QString::fromUtf8(chosenFormatName))) {
+    if (!frameProcessor_->initialize(negotiatedResolution_.width(), negotiatedResolution_.height(),
+                                     negotiatedFormat_)) {
         qCCritical(log_multimedia_backend) << "Failed to initialize frame processor for"
-                                           << chosenFormatName;
+                                           << negotiatedFormat_;
         cleanupMediaFoundation();
         return false;
     }
@@ -411,13 +654,23 @@ bool MfCaptureManager::startCapture()
         return false;
     }
 
+    {
+        QMutexLocker locker(&frameMutex_);
+        pendingFrame_ = QImage();
+    }
+    framePending_.store(false, std::memory_order_release);
+
+    // Direct connection: onFrameFromThread runs on the capture thread and only
+    // stores the newest frame; delivery to the GUI happens once per pending
+    // frame via a queued call, so a slow GUI cannot build up a backlog.
     connect(captureThread_, &MfCaptureThread::frameReady,
-            this, &MfCaptureManager::frameReady);
+            this, &MfCaptureManager::onFrameFromThread, Qt::DirectConnection);
     connect(captureThread_, &MfCaptureThread::captureError,
             this, &MfCaptureManager::captureError);
     connect(captureThread_, &MfCaptureThread::deviceDisconnected,
             this, &MfCaptureManager::deviceDisconnected);
 
+    captureThread_->setBackpressureFlag(&framePending_);
     captureThread_->setRunning(true);
     captureThread_->start();
 
@@ -438,7 +691,45 @@ void MfCaptureManager::stopCapture()
         disconnect(captureThread_, nullptr, this, nullptr);
     }
 
+    {
+        QMutexLocker locker(&frameMutex_);
+        pendingFrame_ = QImage();
+    }
+    framePending_.store(false, std::memory_order_release);
+
     qCInfo(log_multimedia_backend) << "Media Foundation capture stopped";
+}
+
+void MfCaptureManager::onFrameFromThread(const QImage& frame)
+{
+    if (frame.isNull()) {
+        return;
+    }
+
+    {
+        QMutexLocker locker(&frameMutex_);
+        // Always keep the newest frame; an older pending one is discarded.
+        pendingFrame_ = frame;
+    }
+
+    if (!framePending_.exchange(true, std::memory_order_acq_rel)) {
+        QMetaObject::invokeMethod(this, [this]() { deliverPendingFrame(); },
+                                  Qt::QueuedConnection);
+    }
+}
+
+void MfCaptureManager::deliverPendingFrame()
+{
+    QImage frame;
+    {
+        QMutexLocker locker(&frameMutex_);
+        frame.swap(pendingFrame_);
+    }
+    framePending_.store(false, std::memory_order_release);
+
+    if (!frame.isNull()) {
+        emit frameReady(frame);
+    }
 }
 
 bool MfCaptureManager::isCapturing() const

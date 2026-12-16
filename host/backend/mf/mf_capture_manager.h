@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QThread>
 #include <QImage>
+#include <QMutex>
 #include <QSize>
 #include <QString>
 #include <atomic>
@@ -21,6 +22,11 @@ public:
     void setRunning(bool running);
     void setSourceReader(IMFSourceReader* reader);
     void setFrameProcessor(MfFrameProcessor* processor);
+    // When set, the thread checks this flag before converting a sample: while
+    // the GUI still has an unconsumed frame pending, the sample is dropped
+    // without decoding/scaling it. Keeps latency bounded and avoids burning CPU
+    // on frames nobody will see.
+    void setBackpressureFlag(std::atomic<bool>* flag);
 
 signals:
     void frameReady(const QImage& frame);
@@ -34,6 +40,7 @@ private:
     IMFSourceReader* sourceReader_;
     MfFrameProcessor* frameProcessor_;
     std::atomic<bool> running_;
+    std::atomic<bool>* backpressureFlag_;
 };
 
 class MfCaptureManager : public QObject {
@@ -48,6 +55,12 @@ public:
     void stopCapture();
     bool isCapturing() const;
 
+    // Actual mode handed back by Media Foundation after negotiation (what the
+    // device is really producing, which may differ from what was requested).
+    QSize negotiatedResolution() const { return negotiatedResolution_; }
+    QString negotiatedFormat() const { return negotiatedFormat_; }
+    double negotiatedFramerate() const { return negotiatedFramerate_; }
+
 signals:
     void frameReady(const QImage& frame);
     void captureError(const QString& error);
@@ -55,6 +68,10 @@ signals:
 
 private:
     void cleanupMediaFoundation();
+    // Runs on the capture thread. Keeps only the newest frame and posts at most
+    // one delivery to the manager's (main) thread — latest-frame backpressure.
+    void onFrameFromThread(const QImage& frame);
+    void deliverPendingFrame();
 
     IMFMediaSource* mediaSource_;
     IMFSourceReader* sourceReader_;
@@ -63,6 +80,14 @@ private:
     QSize resolution_;
     int framerate_;
     bool initialized_;
+
+    QSize negotiatedResolution_;
+    QString negotiatedFormat_;
+    double negotiatedFramerate_;
+
+    QMutex frameMutex_;
+    QImage pendingFrame_;
+    std::atomic<bool> framePending_;
 };
 
 #endif // MF_CAPTURE_MANAGER_H

@@ -9,8 +9,10 @@ MfFrameProcessor::MfFrameProcessor()
     : width_(0)
     , height_(0)
     , swsContext_(nullptr)
-    , rgbBuffer_(nullptr)
-    , rgbBufferSize_(0)
+#ifdef HAVE_LIBJPEG_TURBO
+    , tjHandle_(nullptr)
+#endif
+    , failureLogCount_(0)
 {
 }
 
@@ -26,48 +28,63 @@ bool MfFrameProcessor::initialize(int width, int height, const QString& inputFor
     width_ = width;
     height_ = height;
     inputFormat_ = inputFormat;
+    failureLogCount_ = 0;
 
-    AVPixelFormat srcFormat;
-    if (inputFormat == "NV12") {
-        srcFormat = AV_PIX_FMT_NV12;
-    } else if (inputFormat == "YUY2" || inputFormat == "YUYV") {
-        srcFormat = AV_PIX_FMT_YUYV422;
-    } else if (inputFormat == "RGB24") {
-        srcFormat = AV_PIX_FMT_RGB24;
-    } else if (inputFormat == "RGB32") {
-        srcFormat = AV_PIX_FMT_RGB32;
-    } else if (inputFormat == "MJPG" || inputFormat == "MJPEG") {
-        // MJPEG needs to be decoded first — handled separately
-        srcFormat = AV_PIX_FMT_YUV420P;
-    } else {
-        // Default to NV12 (most common MF output format)
-        srcFormat = AV_PIX_FMT_NV12;
-        qCWarning(log_multimedia_backend) << "Unknown input format:" << inputFormat
-                                          << "— defaulting to NV12";
-    }
+    const bool isMjpeg = (inputFormat_ == "MJPG" || inputFormat_ == "MJPEG");
+    const bool isRgb24 = (inputFormat_ == "RGB24");
+
+    // RGB24 needs no conversion (single copy into an owned QImage).
+    // MJPEG is decoded straight into a QImage by TurboJPEG (or Qt's JPEG
+    // decoder as a fallback), so no sws context is needed either.
+    if (!isRgb24 && !isMjpeg) {
+        AVPixelFormat srcFormat;
+        if (inputFormat == "NV12") {
+            srcFormat = AV_PIX_FMT_NV12;
+        } else if (inputFormat == "YUY2" || inputFormat == "YUYV") {
+            srcFormat = AV_PIX_FMT_YUYV422;
+        } else if (inputFormat == "RGB32") {
+            srcFormat = AV_PIX_FMT_RGB32;
+        } else {
+            // Default to NV12 (most common MF output format)
+            srcFormat = AV_PIX_FMT_NV12;
+            qCWarning(log_multimedia_backend) << "Unknown input format:" << inputFormat
+                                              << "— defaulting to NV12";
+        }
 
 #ifdef HAVE_FFMPEG
-    // Output BGR24 — matches MFVideoFormat_RGB24's byte layout (B, G, R) and
-    // QImage::Format_BGR888. Keeping the output in BGR throughout avoids an
-    // unnecessary byte-swap pass on the fast path.
-    swsContext_ = sws_getContext(
-        width_, height_, srcFormat,
-        width_, height_, AV_PIX_FMT_BGR24,
-        SWS_BILINEAR, nullptr, nullptr, nullptr
-    );
+        // Output BGR24 — matches MFVideoFormat_RGB24's byte layout (B, G, R) and
+        // QImage::Format_BGR888. Keeping the output in BGR throughout avoids an
+        // unnecessary byte-swap pass on the fast path.
+        // SWS_FAST_BILINEAR: this is a 1:1 size conversion (only pixel format
+        // conversion, no scaling), so the quality difference to bilinear is
+        // negligible while it is noticeably cheaper on low-power CPUs.
+        swsContext_ = sws_getContext(
+            width_, height_, srcFormat,
+            width_, height_, AV_PIX_FMT_BGR24,
+            SWS_FAST_BILINEAR, nullptr, nullptr, nullptr
+        );
 
-    if (!swsContext_) {
-        qCCritical(log_multimedia_backend) << "Failed to create sws context for"
-                                           << width_ << "x" << height_ << inputFormat_;
+        if (!swsContext_) {
+            qCCritical(log_multimedia_backend) << "Failed to create sws context for"
+                                               << width_ << "x" << height_ << inputFormat_;
+            return false;
+        }
+#else
+        qCCritical(log_multimedia_backend) << "FFmpeg not available for frame conversion";
         return false;
+#endif
     }
 
-    rgbBufferSize_ = width_ * height_ * 3; // BGR24
-    rgbBuffer_ = new uchar[rgbBufferSize_];
+    if (isMjpeg) {
+#ifdef HAVE_LIBJPEG_TURBO
+        tjHandle_ = tjInitDecompress();
+        if (!tjHandle_) {
+            qCWarning(log_multimedia_backend) << "TurboJPEG init failed, falling back to Qt JPEG decoder";
+        }
 #else
-    qCCritical(log_multimedia_backend) << "FFmpeg not available for frame conversion";
-    return false;
+        qCWarning(log_multimedia_backend) << "TurboJPEG not available, MJPEG uses Qt JPEG decoder";
 #endif
+    }
 
     qCInfo(log_multimedia_backend) << "MfFrameProcessor initialized:"
                                    << width_ << "x" << height_
@@ -81,6 +98,48 @@ QImage MfFrameProcessor::processFrame(const uchar* data, int dataSize)
         return QImage();
     }
 
+#ifdef HAVE_LIBJPEG_TURBO
+    // MJPEG pass-through path: the SourceReader delivers the JPEG frames as-is
+    // (the only way UVC bridge chips expose 1080p60 over USB 2.0). Decode
+    // straight into a BGR888 QImage — no intermediate buffer, no extra copy.
+    if (inputFormat_ == "MJPG" || inputFormat_ == "MJPEG") {
+        if (tjHandle_) {
+            int w = 0, h = 0, subsamp = 0, colorspace = 0;
+            if (tjDecompressHeader3(tjHandle_, data, static_cast<unsigned long>(dataSize),
+                                    &w, &h, &subsamp, &colorspace) == 0
+                && w > 0 && h > 0) {
+                QImage image(w, h, QImage::Format_BGR888);
+                if (!image.isNull()
+                    && tjDecompress2(tjHandle_, data, static_cast<unsigned long>(dataSize),
+                                     image.bits(), w, image.bytesPerLine(), h,
+                                     TJPF_BGR, TJFLAG_FASTDCT | TJFLAG_FASTUPSAMPLE) == 0) {
+                    return image;
+                }
+            }
+            if (failureLogCount_++ < 3) {
+                qCWarning(log_multimedia_backend) << "TurboJPEG decode failed:"
+                                                  << tjGetErrorStr()
+                                                  << "size" << dataSize;
+            }
+        }
+    }
+#endif
+
+    if (inputFormat_ == "MJPG" || inputFormat_ == "MJPEG") {
+        // Fallback when TurboJPEG is unavailable or failed: Qt's own JPEG
+        // decoder. Convert to BGR888 so the rest of the pipeline sees the same
+        // layout as the fast paths.
+        QImage decoded = QImage::fromData(data, dataSize, "JPG");
+        if (!decoded.isNull()) {
+            return decoded.convertToFormat(QImage::Format_BGR888);
+        }
+        if (failureLogCount_++ < 3) {
+            qCWarning(log_multimedia_backend) << "JPEG decode failed for MJPEG frame, size"
+                                              << dataSize;
+        }
+        return QImage();
+    }
+
 #ifdef HAVE_FFMPEG
     // Fast path: MF's MFVideoFormat_RGB24 stores bytes in BGR order (B, G, R)
     // per the Windows bitmap convention. QImage::Format_BGR888 matches that
@@ -90,8 +149,10 @@ QImage MfFrameProcessor::processFrame(const uchar* data, int dataSize)
     if (inputFormat_ == "RGB24") {
         const int expected = width_ * height_ * 3;
         if (dataSize < expected) {
-            qCWarning(log_multimedia_backend) << "RGB24 buffer too small:"
-                                              << dataSize << "<" << expected;
+            if (failureLogCount_++ < 3) {
+                qCWarning(log_multimedia_backend) << "RGB24 buffer too small:"
+                                                  << dataSize << "<" << expected;
+            }
             return QImage();
         }
         // Construct QImage over the source buffer, then .copy() into our
@@ -100,12 +161,22 @@ QImage MfFrameProcessor::processFrame(const uchar* data, int dataSize)
     }
 
     if (!swsContext_) {
-        qCWarning(log_multimedia_backend) << "sws context null for format" << inputFormat_;
+        if (failureLogCount_++ < 3) {
+            qCWarning(log_multimedia_backend) << "sws context null for format" << inputFormat_;
+        }
         return QImage();
     }
 
-    uint8_t* dstSlice[1] = { rgbBuffer_ };
-    int dstStride[1] = { width_ * 3 };
+    // Convert straight into the QImage's own buffer: the previous path scaled
+    // into rgbBuffer_ and then called QImage(...).copy(), copying every frame
+    // twice (6 MB extra per 1080p frame).
+    QImage image(width_, height_, QImage::Format_BGR888);
+    if (image.isNull()) {
+        return QImage();
+    }
+
+    uint8_t* dstSlice[1] = { image.bits() };
+    int dstStride[1] = { image.bytesPerLine() };
 
     if (inputFormat_ == "NV12") {
         // NV12 is a 2-plane format:
@@ -116,8 +187,10 @@ QImage MfFrameProcessor::processFrame(const uchar* data, int dataSize)
         // data + width*height.
         const int ySize = width_ * height_;
         if (dataSize < ySize + ySize / 2) {
-            qCWarning(log_multimedia_backend) << "NV12 buffer too small:"
-                                              << dataSize << "<" << (ySize + ySize / 2);
+            if (failureLogCount_++ < 3) {
+                qCWarning(log_multimedia_backend) << "NV12 buffer too small:"
+                                                  << dataSize << "<" << (ySize + ySize / 2);
+            }
             return QImage();
         }
         const uint8_t* srcSlice[2] = { data, data + ySize };
@@ -147,7 +220,7 @@ QImage MfFrameProcessor::processFrame(const uchar* data, int dataSize)
     }
 
     // sws_scale output is BGR24 (matches MFVideoFormat_RGB24 convention)
-    return QImage(rgbBuffer_, width_, height_, dstStride[0], QImage::Format_BGR888).copy();
+    return image;
 #else
     Q_UNUSED(dataSize);
     return QImage();
@@ -156,6 +229,13 @@ QImage MfFrameProcessor::processFrame(const uchar* data, int dataSize)
 
 void MfFrameProcessor::cleanup()
 {
+#ifdef HAVE_LIBJPEG_TURBO
+    if (tjHandle_) {
+        tjDestroy(tjHandle_);
+        tjHandle_ = nullptr;
+    }
+#endif
+
 #ifdef HAVE_FFMPEG
     if (swsContext_) {
         sws_freeContext(swsContext_);
@@ -163,9 +243,7 @@ void MfFrameProcessor::cleanup()
     }
 #endif
 
-    delete[] rgbBuffer_;
-    rgbBuffer_ = nullptr;
-    rgbBufferSize_ = 0;
     width_ = 0;
     height_ = 0;
+    failureLogCount_ = 0;
 }
