@@ -2515,7 +2515,15 @@ void MainWindow::registerUIActions()
     // For each action, we create a QShortcut with 'this' (MainWindow) as parent
     if (ui->actionExit) mgr.registerAction(ui->actionExit, this);
     if (ui->actionPreferences) mgr.registerAction(ui->actionPreferences, this);
+#ifdef OPENTERFACE_NO_UPDATE_CHECK
+    // Built without the update check: take its entry out of the Help menu
+    if (ui->actionUpdate) {
+        ui->menuHelp->removeAction(ui->actionUpdate);
+        ui->actionUpdate->setEnabled(false);
+    }
+#else
     if (ui->actionUpdate) mgr.registerAction(ui->actionUpdate, this);
+#endif
     if (ui->actionEnvironment) mgr.registerAction(ui->actionEnvironment, this);
     if (ui->actionAbout) mgr.registerAction(ui->actionAbout, this);
     if (ui->actionPaste) mgr.registerAction(ui->actionPaste, this);
