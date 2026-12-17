@@ -3886,11 +3886,22 @@ bool SerialPortManager::checkCH340DriverInstalled() {
         return true; // No CH9329 device → nothing to check
     }
 
-    // Step 2: CH9329 device found — check if ch341 driver module is loaded
-    std::string command = "cat /proc/modules | grep 'ch341'";
-    int result = system(command.c_str());
-    if (result == 0) {
-        return true; // Driver found
+    // Step 2: CH9329 device found — check that the ch341 driver is actually present.
+    // Do NOT grep /proc/modules: ch341 can be built into the kernel (common on ARM
+    // boards), where it never shows up in /proc/modules even though the driver is
+    // registered and /dev/ttyUSB* is working. The driver core exposes the driver
+    // in sysfs for both built-in and loadable builds, so check that instead.
+    if (QDir("/sys/bus/usb/drivers/ch341").exists() ||
+        QDir("/sys/bus/usb-serial/drivers/ch341-uart").exists()) {
+        return true; // Driver present (built-in or module)
+    }
+    const QStringList ttys = QDir("/sys/class/tty")
+                                 .entryList(QStringList() << "ttyUSB*", QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &tty : ttys) {
+        const QString driver = QFileInfo("/sys/class/tty/" + tty + "/device/driver").canonicalFilePath();
+        if (driver.contains("ch341")) {
+            return true; // A ch341 port is already bound
+        }
     }
     qCWarning(log_core_serial_config) << "CH9329 device found but ch341 driver not loaded on Linux";
     return false; // Driver not found
