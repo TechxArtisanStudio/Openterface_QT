@@ -61,6 +61,61 @@
 
 OPF_LOGGING_CATEGORY(log_server_mcp_tool, "opf.server.mcp.tool")
 
+namespace {
+
+enum class ScriptRunWait {
+    Success,
+    Failed,
+    Timeout,
+};
+
+// ScriptRunner::runTree() analyses and executes asynchronously on a worker
+// thread and reports the outcome through ScriptRunner::analysisFinished().
+// Callers that need the result must spin a local event loop until that
+// signal arrives; otherwise they observe the initial `false` state and report
+// failure while the script is still running in the background.
+//
+// runTree() can also emit analysisFinished() synchronously (e.g. a script is
+// already running), so the loop is only entered if no result has arrived yet.
+// The loop object is passed as originSender so results from runs started by
+// other callers (e.g. the script editor UI) are not mistaken for ours.
+ScriptRunWait runTreeAndWait(ScriptRunner* runner, std::shared_ptr<ASTNode> tree, int timeoutMs)
+{
+    QEventLoop loop;
+    bool done = false;
+    bool success = false;
+    bool timedOut = false;
+
+    QObject::connect(runner, &ScriptRunner::analysisFinished, &loop,
+                     [&](QObject* originSender, bool result) {
+        if (originSender != &loop)
+            return;
+        success = result;
+        done = true;
+        loop.quit();
+    });
+
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        loop.quit();
+    });
+    timeout.start(timeoutMs);
+
+    runner->runTree(std::move(tree), &loop);
+    if (!done)
+        loop.exec();
+
+    if (done)
+        return success ? ScriptRunWait::Success : ScriptRunWait::Failed;
+    if (timedOut)
+        return ScriptRunWait::Timeout;
+    return ScriptRunWait::Failed;
+}
+
+} // namespace
+
 McpToolHandler::McpToolHandler(QObject *parent)
     : QObject(parent)
     , m_screenAnalyzer(new ScreenAnalyzer())
@@ -819,23 +874,13 @@ QJsonObject McpToolHandler::toolKeyboardSendKeys(const QJsonObject& args)
 
     // Execute via ScriptRunner
     if (m_scriptRunner) {
-        // Use event loop to wait for completion
-        QEventLoop loop;
-        bool success = false;
-        QObject::connect(m_scriptRunner, &ScriptRunner::analysisFinished,
-                         &loop, [&](QObject* originSender, bool result) {
-            Q_UNUSED(originSender);
-            success = result;
-            loop.quit();
-        });
-        // Timeout safeguard
-        QTimer::singleShot(30000, &loop, &QEventLoop::quit);
-
-        m_scriptRunner->runTree(std::move(tree));
-
-        if (success) {
+        switch (runTreeAndWait(m_scriptRunner, std::move(tree), 30000)) {
+        case ScriptRunWait::Success:
             return textResult("Keystroke sequence executed successfully");
-        } else {
+        case ScriptRunWait::Timeout:
+            return errorResult("Keystroke sequence execution timed out after 30s");
+        case ScriptRunWait::Failed:
+        default:
             return errorResult("Keystroke sequence execution failed");
         }
     }
@@ -985,22 +1030,13 @@ QJsonObject McpToolHandler::toolExecuteScript(const QJsonObject& args)
 
     // Execute via ScriptRunner
     if (m_scriptRunner) {
-        QEventLoop loop;
-        bool success = false;
-        QObject::connect(m_scriptRunner, &ScriptRunner::analysisFinished,
-                         &loop, [&](QObject* originSender, bool result) {
-            Q_UNUSED(originSender);
-            success = result;
-            loop.quit();
-        });
-        // Timeout safeguard
-        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
-
-        m_scriptRunner->runTree(std::move(tree));
-
-        if (success) {
+        switch (runTreeAndWait(m_scriptRunner, std::move(tree), 60000)) {
+        case ScriptRunWait::Success:
             return textResult("Script executed successfully");
-        } else {
+        case ScriptRunWait::Timeout:
+            return errorResult("Script execution timed out after 60s");
+        case ScriptRunWait::Failed:
+        default:
             return errorResult("Script execution failed");
         }
     }
