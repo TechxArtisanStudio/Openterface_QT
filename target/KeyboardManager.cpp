@@ -726,9 +726,6 @@ void KeyboardManager::handleKeyboardAction(int keyCode, int modifiers, bool isKe
                   .arg(currentMappedKeyCodes.size()));
 
         // Send the keyboard command using sendCommandAsync to ensure checksum is added
-        fprintf(stderr, "[KB-DIAG] Sending HID report: [%s] combinedModifiers=0x%x mappedKeyCode=0x%x isKeyDown=%d\n",
-                keyData.toHex(' ').constData(), combinedModifiers, mappedKeyCode, isKeyDown);
-        fflush(stderr);
         emit SerialPortManager::getInstance().sendCommandAsync(keyData, false);
         DEBUG_LOG("sendCommandAsync done");
 
