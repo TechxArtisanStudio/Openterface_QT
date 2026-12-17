@@ -176,7 +176,7 @@ QImage MfFrameProcessor::processFrame(const uchar* data, int dataSize)
     }
 
     uint8_t* dstSlice[1] = { image.bits() };
-    int dstStride[1] = { image.bytesPerLine() };
+    int dstStride[1] = { static_cast<int>(image.bytesPerLine()) };
 
     if (inputFormat_ == "NV12") {
         // NV12 is a 2-plane format:
