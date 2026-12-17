@@ -608,8 +608,6 @@ unix {
         }
     }
 
-    RESOURCES += driver/linux/drivers.qrc
-
     # Post-link: copy launcher script and strip the release binary
     QMAKE_POST_LINK = $$quote($$QMAKE_COPY $$quote($$PWD/build-script/openterfaceQT-local-launcher.sh) $$quote($$OUT_PWD/openterfaceQT-launcher.sh))
     exists(/usr/bin/strip) {
