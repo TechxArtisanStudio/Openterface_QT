@@ -154,7 +154,7 @@ void KeyboardManager::handleKeyboardAction(int keyCode, int modifiers, bool isKe
               .arg(currentLayout.keyMap.size()).arg(currentLayout.name));
     DEBUG_LOG(QString("unicodeMap.size()=%1").arg(currentLayout.unicodeMap.size()));
 
-    qCInfo(log_host_kb_mapping) << "Initial keyMap lookup: keyCode=" << keyCode << "(0x" << QString::number(keyCode, 16) << ")"
+    qCDebug(log_host_kb_mapping) << "Initial keyMap lookup: keyCode=" << keyCode << "(0x" << QString::number(keyCode, 16) << ")"
                         << "-> mappedKeyCode=" << mappedKeyCode << "(0x" << QString::number(mappedKeyCode, 16) << ")"
                         << "keyMap size=" << currentLayout.keyMap.size();
 
