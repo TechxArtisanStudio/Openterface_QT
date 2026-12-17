@@ -48,6 +48,17 @@ SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", TAG+="uacce
 SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55e0", TAG+="uaccess", RUN{builtin}+="uaccess"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="4348", ATTRS{idProduct}=="55e0", TAG+="uaccess", RUN{builtin}+="uaccess"
 
+# --- ModemManager probe guard (1a86:7523 / 1a86:fe0c) ------------------------
+# ModemManager probes every ttyUSB/ttyACM port that looks like a modem, opening
+# /dev/ttyUSB0 and sending AT commands while OpenterfaceQT is running the CH9329
+# handshake on the same port. The two processes fight over termios and the
+# handshake times out. Tell ModemManager to leave the Openterface serial bridge
+# and the CH32V208 CDC port alone.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="fe0c", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+
 # --- brltty autostart guard (1a86:7523) --------------------------------------
 # Ubuntu 22.04 and Linux Mint 21 ship brltty, and its /usr/lib/udev/rules.d/
 # 85-brltty.rules matches 1a86:7523 as a "bm" braille display. brltty then sets
