@@ -28,6 +28,7 @@
 #include <QThread>
 #include "KeyboardMouse.h"
 #include "SendKeyMaps.h"
+#include "host/HostManager.h"
 #include "global.h"
 #include "log/opflogging.h"
 
@@ -290,6 +291,34 @@ void SemanticAnalyzer::analyzeSendStatement(const CommandStatementNode* node) {
 
     // backtickEscapeMap and shiftRequiredChars are defined in SendKeyMaps.h
 
+    // Resolve a literal character through the active keyboard layout so that
+    // Send / keyboard_send_keys produce the character the layout defines
+    // (e.g. 'z' -> HID 0x1C on German QWERTZ, '@' -> AltGr+Q). Returns false
+    // when the layout has no mapping, in which case the caller falls back to
+    // the legacy US HID table.
+    auto appendCharWithLayout = [&](QChar ch, uint8_t baseControl) -> bool {
+        const QList<KeyboardManager::LayoutKeyStroke> strokes =
+            HostManager::getInstance().getKeyboardManager().mapCharToHid(ch);
+        if (strokes.isEmpty()) {
+            return false;
+        }
+        bool appended = false;
+        for (const KeyboardManager::LayoutKeyStroke& stroke : strokes) {
+            if (stroke.hidKey == 0) continue;
+            std::array<uint8_t, 6> press = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+            press[0] = stroke.hidKey;
+            keyPacket pack(press, static_cast<uint8_t>(baseControl | stroke.modifiers));
+            keyboardMouse->addKeyPacket(pack);
+            packetCount++;
+            std::array<uint8_t, 6> release = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+            keyPacket releasePack(release, 0x00);
+            keyboardMouse->addKeyPacket(releasePack);
+            packetCount++;
+            appended = true;
+        }
+        return appended;
+    };
+
     while (pos < tmpKeys.length() && packetCount < MAX_PACKETS) {
         std::array<uint8_t, 6> general = {0x00,0x00,0x00,0x00,0x00,0x00};
         uint8_t control = 0x00;
@@ -298,6 +327,13 @@ void SemanticAnalyzer::analyzeSendStatement(const CommandStatementNode* node) {
         if (tmpKeys[pos] == '`' && pos + 1 < tmpKeys.length()) {
             QChar nextCh = tmpKeys[pos + 1];
             if (backtickEscapeMap.contains(nextCh)) {
+                // Control escapes (newline/tab/CR) stay physical keys; literal
+                // symbols follow the active layout.
+                if (nextCh != 'n' && nextCh != 't' && nextCh != 'r' &&
+                    appendCharWithLayout(nextCh, 0x00)) {
+                    pos += 2;
+                    continue;
+                }
                 QPair<uint8_t, bool> entry = backtickEscapeMap.value(nextCh);
                 general[0] = entry.first;
                 uint8_t escCtrl = entry.second ? 0x02 : 0x00;
@@ -398,6 +434,12 @@ void SemanticAnalyzer::analyzeSendStatement(const CommandStatementNode* node) {
 
         // Handle simple character
         QChar ch = tmpKeys[pos];
+        // Prefer the active keyboard layout mapping (layout-aware send)
+        if (appendCharWithLayout(ch, control)) {
+            pos++;
+            continue;
+        }
+        // Legacy fallback: US HID table
         // [Phase 2] Detect Shift requirement for uppercase letters and symbol characters
         if (ch.isUpper() || shiftRequiredChars.contains(ch)) control |= 0x02;
         QString chStr(ch);
