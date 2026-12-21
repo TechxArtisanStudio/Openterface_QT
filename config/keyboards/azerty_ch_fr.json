@@ -45,7 +45,7 @@
         "Key_Space": "0x2C",
         "Key_ParenRight": "0x2D",
         "Key_Equal": "0x2E", "Key_Plus": "0x2E",
-        "Key_AsciiCircum": "0x2F", "Key_Dead_Diaeresis": "0x2F",
+        "Key_AsciiCircum": "0x2F", "Key_Dead_Diaeresis": "0x30",
         "Key_Dollar": "0x30",
         "Key_Asterisk": "0x31",
         "Key_Percent": "0x34",
@@ -78,7 +78,12 @@
         "Key_Home": "0x4A",
         "Key_End": "0x4D",
         "Key_Insert": "0x49",
-        "Key_Delete": "0x4C"
+        "Key_Delete": "0x4C",
+        "Key_Dead_Acute": "0x2D", "Key_Dead_Circumflex": "0x2E", "Key_Dead_Grave": "0x2E",
+        "Key_Dead_Tilde": "0x2E", "Key_Dead_Ogonek": "0x2E", "Key_Dead_Abovering": "0x2F",
+        "Key_Dead_Macron": "0x30", "Key_Dead_Hook": "0xD", "Key_Dead_Horn": "0xD",
+        "Key_Dead_Doubleacute": "0x33", "Key_Dead_Caron": "0x34", "Key_Dead_Breve": "0x31",
+        "Key_Dead_Belowdot": "0x38", "Key_Dead_Abovedot": "0x38"
     },
     "char_mapping": {
         "a": "Key_Q", "A": "Key_Q",

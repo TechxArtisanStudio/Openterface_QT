@@ -11,7 +11,7 @@ if(NOT PROJECT_NAME)
 endif()
 get_filename_component(OPF_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Test Gui Widgets Svg)
 
 add_executable(tst_edididentity
     tst_edididentity.cpp
@@ -52,3 +52,15 @@ target_include_directories(test_aspect_ratio_logic PRIVATE ${OPF_REPO_ROOT})
 target_link_libraries(test_aspect_ratio_logic PRIVATE Qt6::Core Qt6::Test)
 set_target_properties(test_aspect_ratio_logic PROPERTIES AUTOMOC ON)
 add_test(NAME aspect_ratio_logic COMMAND test_aspect_ratio_logic)
+
+add_executable(tst_keyboard_layouts
+    tst_keyboard_layouts.cpp
+    ${OPF_REPO_ROOT}/target/KeyboardLayouts.cpp
+    ${OPF_REPO_ROOT}/target/SystemKeyboardLayout.cpp
+    ${OPF_REPO_ROOT}/log/logcategoryregistry.cpp
+)
+target_include_directories(tst_keyboard_layouts PRIVATE ${OPF_REPO_ROOT})
+target_compile_definitions(tst_keyboard_layouts PRIVATE OPF_KEYBOARDS_DIR="${OPF_REPO_ROOT}/config/keyboards")
+target_link_libraries(tst_keyboard_layouts PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+set_target_properties(tst_keyboard_layouts PROPERTIES AUTOMOC ON)
+add_test(NAME keyboard_layouts COMMAND tst_keyboard_layouts)
