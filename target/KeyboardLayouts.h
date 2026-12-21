@@ -160,6 +160,19 @@ struct KeyboardLayoutConfig {
         keyNameToQt["Muhenkan"] = Qt::Key_Muhenkan;     // 無変換
         keyNameToQt["Yen"] = Qt::Key_yen;               // ¥
         keyNameToQt["ZenkakuHankaku"] = Qt::Key_Zenkaku_Hankaku; // 全角/半角
+        keyNameToQt["Kana_Lock"] = Qt::Key_Kana_Lock;           // カナロック
+        keyNameToQt["Kana_Shift"] = Qt::Key_Kana_Shift;         // カナシフト
+        keyNameToQt["Kanji"] = Qt::Key_Kanji;                   // 漢字
+        keyNameToQt["Hiragana"] = Qt::Key_Hiragana;             // ひらがな
+        keyNameToQt["Katakana"] = Qt::Key_Katakana;             // カタカナ
+        keyNameToQt["Hiragana_Katakana"] = Qt::Key_Hiragana_Katakana; // ひらがな/カタカナ
+        keyNameToQt["Zenkaku"] = Qt::Key_Zenkaku;               // 全角
+        keyNameToQt["Hankaku"] = Qt::Key_Hankaku;               // 半角
+        keyNameToQt["Romaji"] = Qt::Key_Romaji;                 // ローマ字
+        keyNameToQt["Touroku"] = Qt::Key_Touroku;               // 登録
+        keyNameToQt["Massyo"] = Qt::Key_Massyo;                 // 削除
+        keyNameToQt["Mail"] = Qt::Key_LaunchMail;               // メール
+        keyNameToQt["Calculator"] = Qt::Key_Calculator;         // 電卓
         // Scandinavian keys
         keyNameToQt["AE"] = Qt::Key_AE;                 // Æ
         keyNameToQt["Aring"] = Qt::Key_Aring;           // Å
@@ -234,6 +247,8 @@ struct KeyboardLayoutConfig {
 	keyNameToQt["Ntilde"] = Qt::Key_Ntilde;         // ñ
 	keyNameToQt["Masculine"] = Qt::Key_masculine;    // º
 	keyNameToQt["Ccedilla"] = Qt::Key_Ccedilla;     // ç
+	keyNameToQt["Exclamdown"] = Qt::Key_exclamdown; // ¡
+	keyNameToQt["questiondown"] = Qt::Key_questiondown; // ¿
 
     }
     

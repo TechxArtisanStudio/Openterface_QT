@@ -45,7 +45,7 @@
         "Key_Space": "0x2C",
         "Key_Apostrophe": "0x2D", "Key_Question": "0x2D", "Key_Dead_Acute": "0x2D", "Key_acute": "0x2D",
         "Key_Dead_Circumflex": "0x2E", "Key_AsciiCircum": "0x2E", "Key_Dead_Grave": "0x2E",
-        "Key_QuoteLeft": "0x2E", "Key_Grave": "0x2E", "Key_Dead_Tilde": "0x2E", "Key_AsciiTilde": "0x2E",
+        "Key_QuoteLeft": "0x2E", "Key_Dead_Tilde": "0x2E", "Key_AsciiTilde": "0x2E",
         "Key_Udiaeresis": "0x2F", "Key_Egrave": "0x2F", "Key_BracketLeft": "0x2F",
         "Key_Dead_Diaeresis": "0x30", "Key_Exclam": "0x30", "Key_BracketRight": "0x30",
         "Key_Dollar": "0x31", "Key_sterling": "0x31", "Key_BraceRight": "0x31",

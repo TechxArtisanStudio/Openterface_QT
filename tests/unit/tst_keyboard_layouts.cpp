@@ -202,6 +202,143 @@ private slots:
         }
     }
 
+    void allBundledLayoutsLoadEveryEntry()
+    {
+        const QDir dir(QStringLiteral(OPF_KEYBOARDS_DIR));
+        QVERIFY2(dir.exists(), qPrintable(dir.absolutePath()));
+        const QFileInfoList files = dir.entryInfoList(QStringList{QStringLiteral("*.json")}, QDir::Files);
+        QVERIFY2(files.size() >= 14, "expected all bundled keyboard layout files");
+
+        for (const QFileInfo& fi : files) {
+            const QString fileName = fi.fileName();
+            const QJsonObject json = readJson(fi.absoluteFilePath());
+            QVERIFY2(!json.isEmpty(), qPrintable(fileName));
+
+            // key_map: every name must be registered and no two entries may
+            // resolve to the same Qt key (which would overwrite each other).
+            const QJsonObject keyMap = json.value(QStringLiteral("key_map")).toObject();
+            for (auto it = keyMap.begin(); it != keyMap.end(); ++it) {
+                QString name = it.key();
+                if (name.startsWith(QLatin1String("Key_"))) {
+                    name = name.mid(4);
+                }
+                QVERIFY2(KeyboardLayoutConfig::keyNameToQt.contains(name),
+                         qPrintable(fileName + QStringLiteral(": unknown key_map name ") + it.key()));
+            }
+
+            // char_mapping: every step is either a registered key name or a
+            // "U+XXXX" code point for keys without a Qt::Key name.
+            const QJsonObject charMap = json.value(QStringLiteral("char_mapping")).toObject();
+            for (auto it = charMap.begin(); it != charMap.end(); ++it) {
+                const QJsonValue value = it.value();
+                QJsonArray steps;
+                if (value.isArray()) {
+                    steps = value.toArray();
+                } else {
+                    steps.append(value);
+                }
+                QVERIFY2(!steps.isEmpty(),
+                         qPrintable(fileName + QStringLiteral(": empty char_mapping for ") + it.key()));
+                for (const QJsonValue& step : steps) {
+                    const QString name = stripModifiersAndPrefix(step.toString());
+                    const bool isCodePoint = name.startsWith(QLatin1String("U+"))
+                                             || name.startsWith(QLatin1String("u+"));
+                    if (isCodePoint) {
+                        bool ok = false;
+                        const uint codePoint = name.mid(2).toUInt(&ok, 16);
+                        QVERIFY2(ok && codePoint <= 0x10FFFF,
+                                 qPrintable(fileName + QStringLiteral(": bad code point ") + step.toString()));
+                        continue;
+                    }
+                    QVERIFY2(KeyboardLayoutConfig::keyNameToQt.contains(name),
+                             qPrintable(fileName + QStringLiteral(": unknown char_mapping key ") + step.toString()
+                                        + QStringLiteral(" for ") + it.key()));
+                }
+            }
+
+            // need_shift_keys / need_altgr_keys hold single characters or hex values.
+            for (const QString& field : {QStringLiteral("need_shift_keys"), QStringLiteral("need_altgr_keys")}) {
+                const QJsonArray values = json.value(field).toArray();
+                for (const QJsonValue& v : values) {
+                    const QString text = v.toString();
+                    if (text.size() == 1) {
+                        QVERIFY(text[0].unicode() != 0);
+                    } else {
+                        bool ok = false;
+                        text.toInt(&ok, 16);
+                        QVERIFY2(ok, qPrintable(fileName + QStringLiteral(": bad ") + field + QStringLiteral(" entry ") + text));
+                    }
+                }
+            }
+
+            // The loader must not drop anything: all key_map entries, all
+            // char_mapping entries and all modifier entries survive parsing.
+            const KeyboardLayoutConfig config = KeyboardLayoutConfig::fromJsonFile(fi.absoluteFilePath());
+            QCOMPARE(config.keyMap.size(), keyMap.size());
+            QCOMPARE(config.charMapping.size() + config.charSequences.size(), charMap.size());
+            QCOMPARE(config.needShiftKeys.size(), json.value(QStringLiteral("need_shift_keys")).toArray().size());
+            QCOMPARE(config.needAltGrKeys.size(), json.value(QStringLiteral("need_altgr_keys")).toArray().size());
+        }
+    }
+
+    void cleanedUpLayoutEntriesResolve()
+    {
+        const auto load = [](const char* name) {
+            return KeyboardLayoutConfig::fromJsonFile(QStringLiteral(OPF_KEYBOARDS_DIR "/") + QLatin1String(name));
+        };
+
+        // Spanish: Key_Exclamdown had no Qt name registered (¡ / ¿ share the key).
+        const KeyboardLayoutConfig es = load("qwerty_es.json");
+        QCOMPARE(int(es.keyMap.value(int(Qt::Key_exclamdown), -1)), 0x2E);
+        QCOMPARE(es.charMapping.value(u'¡'), int(Qt::Key_exclamdown));
+        QCOMPARE(es.charMapping.value(u'¿'), int(Qt::Key_exclamdown));
+
+        // Norwegian: "Key_underscore" typo for Key_Underscore.
+        const KeyboardLayoutConfig no = load("qwerty_no.json");
+        QCOMPARE(int(no.keyMap.value(int(Qt::Key_Underscore), -1)), 0x38);
+
+        // Japanese: extended keys and real characters in need_shift_keys.
+        const KeyboardLayoutConfig ja = load("japanese.json");
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Kana_Lock)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Kana_Shift)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Kanji)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Hiragana)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Katakana)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Hiragana_Katakana)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Zenkaku)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Hankaku)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Romaji)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Touroku)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Massyo)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_LaunchMail)));
+        QVERIFY(ja.keyMap.contains(int(Qt::Key_Calculator)));
+        for (const QChar c : QStringLiteral(":@^¥_")) {
+            QVERIFY2(ja.needShiftKeys.contains(c.unicode()), qPrintable(QStringLiteral("missing shift key ") + c));
+        }
+        QVERIFY(!ja.needShiftKeys.contains(0));
+
+        // Italian: U+XXXX char_mapping values now load (Qt key == code point).
+        const KeyboardLayoutConfig it = load("qwerty_it.json");
+        QCOMPARE(it.charMapping.value(u'@'), int(Qt::Key_At));
+        QCOMPARE(it.charMapping.value(u'£'), int(Qt::Key_sterling));
+        QCOMPARE(it.charMapping.value(u'\\'), int(Qt::Key_Backslash));
+        QCOMPARE(it.charMapping.value(u'à'), 0x00E0);
+        QCOMPARE(it.charMapping.value(u'€'), 0x20AC);
+        QVERIFY(it.unicodeMap.contains(0x20AC));
+
+        // French AZERTY: '9' and 'ç' map to the Ccedilla key code point.
+        const KeyboardLayoutConfig fr = load("azerty_fr.json");
+        QCOMPARE(fr.charMapping.value(u'ç'), int(Qt::Key_Ccedilla));
+        QCOMPARE(fr.charMapping.value(u'9'), int(Qt::Key_Ccedilla));
+        QVERIFY(fr.needShiftKeys.contains(static_cast<int>(u'£')));
+        QVERIFY(!fr.needShiftKeys.contains(0));
+
+        // German: the degree/circumflex entries no longer get dropped.
+        const KeyboardLayoutConfig de = load("qwertz_de.json");
+        QCOMPARE(de.charMapping.value(u'°'), 0x00B0);
+        QVERIFY(de.unicodeMap.contains(0x00B0));
+    }
+
     void germanLayoutHasWorkingDeadKeys()
     {
         const QString path = QStringLiteral(OPF_KEYBOARDS_DIR "/qwertz_de.json");
