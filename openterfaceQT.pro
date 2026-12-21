@@ -77,6 +77,7 @@ SOURCES += main.cpp \
     server/mcp/mcpToolHandler.cpp \
     server/mcp/mcpSseTransport.cpp \
     server/mcp/screenAnalyzer.cpp \
+    server/mcp/tesseractApi.cpp \
     ai/bios_focus_detector/bios_focus_detector.c \
     target/KeyboardLayouts.cpp \
     target/KeyboardManager.cpp \
@@ -282,6 +283,7 @@ HEADERS  += \
     server/mcp/mcpConstants.h \
     server/mcp/mcpSseTransport.h \
     server/mcp/screenAnalyzer.h \
+    server/mcp/tesseractApi.h \
     target/KeyboardLayouts.h \
     target/KeyboardManager.h \
     target/MouseManager.h \
@@ -580,15 +582,10 @@ unix {
         # Add VA-API libraries AFTER FFmpeg pkg-config libraries to ensure proper linking order
         LIBS += -lva -lva-drm -lva-x11
 
-        # Optional: Tesseract OCR for screen_to_markdown
-        TESSERACT_PKG = $$system(pkg-config --exists tesseract && echo yes)
-        equals(TESSERACT_PKG, yes) {
-            PKGCONFIG += tesseract lept
-            DEFINES += HAVE_TESSERACT
-            message("Tesseract OCR found - enabling screen_to_markdown feature")
-        } else {
-            message("Tesseract OCR not found - screen_to_markdown feature will be disabled")
-        }
+        # Tesseract OCR for screen_to_markdown is resolved at runtime with
+        # QLibrary (see server/mcp/tesseractApi.h), so no build-time package
+        # or header is needed and the binary does not pin a libtesseract ABI.
+        DEFINES += HAVE_TESSERACT
 
         # Optional: OpenCV for visual button detection in screen_to_markdown
         OPENCV4_PKG = $$system(pkg-config --exists opencv4 && echo yes)
