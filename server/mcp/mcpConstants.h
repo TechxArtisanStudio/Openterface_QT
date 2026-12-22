@@ -80,6 +80,8 @@
 #define MCP_TOOL_DEVICE_SELECT             "device_select"
 #define MCP_TOOL_VIDEO_BACKEND_GET         "video_backend_get"
 #define MCP_TOOL_VIDEO_BACKEND_SET         "video_backend_set"
+#define MCP_TOOL_VIDEO_ADAPTIVE_GET        "video_adaptive_get"
+#define MCP_TOOL_VIDEO_ADAPTIVE_SET        "video_adaptive_set"
 
 // Default Named Pipe Name
 #define MCP_DEFAULT_PIPE_NAME "openterface-mcp"

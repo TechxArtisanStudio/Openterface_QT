@@ -68,6 +68,9 @@ public:
     
     void setScalingQuality(const QString &quality);
     QString getScalingQuality() const;
+
+    void setAdaptiveStreamEnabled(bool enabled);
+    bool getAdaptiveStreamEnabled() const;
     
     void setGStreamerPipelineTemplate(const QString &pipelineTemplate);
     QString getGStreamerPipelineTemplate() const;

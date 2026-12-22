@@ -371,6 +371,15 @@ QString GlobalSetting::getScalingQuality() const {
     return m_settings.value("video/scalingQuality", "balanced").toString();
 }
 
+void GlobalSetting::setAdaptiveStreamEnabled(bool enabled) {
+    m_settings.setValue("video/adaptiveStreamEnabled", enabled);
+    m_settings.sync();
+}
+
+bool GlobalSetting::getAdaptiveStreamEnabled() const {
+    return m_settings.value("video/adaptiveStreamEnabled", true).toBool();
+}
+
 void GlobalSetting::setGStreamerPipelineTemplate(const QString &pipelineTemplate) {
     m_settings.setValue("video/gstreamerPipelineTemplate", pipelineTemplate);
 }

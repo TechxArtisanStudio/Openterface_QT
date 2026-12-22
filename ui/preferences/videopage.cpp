@@ -296,6 +296,17 @@ void VideoPage::setupUI()
     scalingQualityHintLabel->setStyleSheet("color: #666666; font-style: italic;");
     scalingQualityHintLabel->setWordWrap(true);
 
+    // Adaptive stream control (MS2109 corrupt-frame mitigation)
+    QCheckBox *adaptiveStreamCheckBox = new QCheckBox(tr("Enable adaptive stream quality (MS2109)"));
+    adaptiveStreamCheckBox->setObjectName("adaptiveStreamCheckBox");
+    adaptiveStreamCheckBox->setChecked(GlobalSetting::instance().getAdaptiveStreamEnabled());
+    adaptiveStreamCheckBox->setToolTip(tr("Automatically lowers capture quality when corrupt frames are detected and retries 1080p30 later."));
+
+    QLabel *adaptiveStreamHintLabel = new QLabel(tr("Note: On older MS2109 devices, automatically lowers capture quality when corrupt frames are detected (1080p30 → 1080p20 → 720p30) and retries 1080p30 later. Only applies to the FFmpeg backend. Switching may pause video for about 1–2 s; CPU overhead is negligible when frames are clean."));
+    adaptiveStreamHintLabel->setStyleSheet("color: #666666; font-style: italic;");
+    adaptiveStreamHintLabel->setWordWrap(true);
+    adaptiveStreamHintLabel->setObjectName("adaptiveStreamHintLabel");
+
     // Add Capture Resolution elements to the layout
     videoLayout->addWidget(hintLabel);
     videoLayout->addWidget(resolutionsLabel);
@@ -309,6 +320,8 @@ void VideoPage::setupUI()
     videoLayout->addWidget(scalingQualityLabel);
     videoLayout->addWidget(scalingQualityBox);
     videoLayout->addWidget(scalingQualityHintLabel);
+    videoLayout->addWidget(adaptiveStreamCheckBox);
+    videoLayout->addWidget(adaptiveStreamHintLabel);
     videoLayout->addWidget(separatorLine2);
     videoLayout->addWidget(backendLabel);
     videoLayout->addWidget(mediaBackendBox);
@@ -369,6 +382,7 @@ void VideoPage::setupUI()
     connect(antialiasingCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
     connect(textAntialiasingCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
     connect(smoothTransformCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
+    connect(adaptiveStreamCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
     connect(gstSinkEdit, &QLineEdit::textChanged, this, [this]{ checkDirtyState(); });
 
     // Connect the checkbox state change to the slot
@@ -576,6 +590,12 @@ void VideoPage::applySettings() {
         GlobalSetting::instance().setScalingQuality(quality);
     }
 
+    // Save adaptive stream setting (applies to the next camera start / Apply)
+    QCheckBox *adaptiveStreamCheckBox = this->findChild<QCheckBox*>("adaptiveStreamCheckBox");
+    if (adaptiveStreamCheckBox) {
+        GlobalSetting::instance().setAdaptiveStreamEnabled(adaptiveStreamCheckBox->isChecked());
+    }
+
     if (!m_cameraManager) {
         qWarning() << "CameraManager is not valid!";
         return;
@@ -740,6 +760,11 @@ void VideoPage::initVideoSettings() {
         }
     }
 
+    QCheckBox *adaptiveStreamCheckBox = this->findChild<QCheckBox*>("adaptiveStreamCheckBox");
+    if (adaptiveStreamCheckBox) {
+        adaptiveStreamCheckBox->setChecked(GlobalSetting::instance().getAdaptiveStreamEnabled());
+    }
+
     captureSnapshot();
     clearDirty();
 }
@@ -830,6 +855,9 @@ void VideoPage::captureSnapshot()
     QCheckBox *smoothTransformCheckBox = this->findChild<QCheckBox*>("smoothTransformCheckBox");
     m_snap_smoothTransform = smoothTransformCheckBox ? smoothTransformCheckBox->isChecked() : false;
 
+    QCheckBox *adaptiveStreamCheckBox = this->findChild<QCheckBox*>("adaptiveStreamCheckBox");
+    m_snap_adaptiveStream = adaptiveStreamCheckBox ? adaptiveStreamCheckBox->isChecked() : true;
+
     // Media backend
     QComboBox *mediaBackendBox = this->findChild<QComboBox*>("mediaBackendBox");
     m_snap_mediaBackendIndex = mediaBackendBox ? mediaBackendBox->currentIndex() : -1;
@@ -893,6 +921,11 @@ void VideoPage::revertToSnapshot()
         smoothTransformCheckBox->setChecked(m_snap_smoothTransform);
     }
 
+    QCheckBox *adaptiveStreamCheckBox = this->findChild<QCheckBox*>("adaptiveStreamCheckBox");
+    if (adaptiveStreamCheckBox) {
+        adaptiveStreamCheckBox->setChecked(m_snap_adaptiveStream);
+    }
+
     // Media backend — restore combo, then trigger the visibility update slot
     QComboBox *mediaBackendBox = this->findChild<QComboBox*>("mediaBackendBox");
     if (mediaBackendBox && m_snap_mediaBackendIndex >= 0) {
@@ -930,6 +963,7 @@ bool VideoPage::valuesMatchSnapshot() const
     QCheckBox *antialiasingCheckBox = this->findChild<QCheckBox*>("antialiasingCheckBox");
     QCheckBox *textAntialiasingCheckBox = this->findChild<QCheckBox*>("textAntialiasingCheckBox");
     QCheckBox *smoothTransformCheckBox = this->findChild<QCheckBox*>("smoothTransformCheckBox");
+    QCheckBox *adaptiveStreamCheckBox = this->findChild<QCheckBox*>("adaptiveStreamCheckBox");
     QComboBox *mediaBackendBox = this->findChild<QComboBox*>("mediaBackendBox");
     QCheckBox *overrideSettingsCheckBox = this->findChild<QCheckBox*>("overrideSettingsCheckBox");
     QLineEdit *customInputWidthEdit = this->findChild<QLineEdit*>("customInputWidthEdit");
@@ -944,6 +978,7 @@ bool VideoPage::valuesMatchSnapshot() const
         && (antialiasingCheckBox ? antialiasingCheckBox->isChecked() : false) == m_snap_antialiasing
         && (textAntialiasingCheckBox ? textAntialiasingCheckBox->isChecked() : false) == m_snap_textAntialiasing
         && (smoothTransformCheckBox ? smoothTransformCheckBox->isChecked() : false) == m_snap_smoothTransform
+        && (adaptiveStreamCheckBox ? adaptiveStreamCheckBox->isChecked() : true) == m_snap_adaptiveStream
         && (mediaBackendBox ? mediaBackendBox->currentIndex() : -1) == m_snap_mediaBackendIndex
         && (overrideSettingsCheckBox ? overrideSettingsCheckBox->isChecked() : false) == m_snap_overrideSettings
         && (customInputWidthEdit ? customInputWidthEdit->text().toInt() : 0) == m_snap_customWidth

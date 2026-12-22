@@ -15,12 +15,18 @@
 #include "../device/DeviceInfo.h"
 #include <QLoggingCategory>
 #include <QDateTime>
+#include <memory>
 
 // Forward declarations
 class GStreamerBackendHandler;
 class FFmpegBackendHandler;
 class QtBackendHandler;
 class VideoPane;
+
+namespace openterface {
+class AdaptiveStreamController;
+struct StreamProfile;
+}
 
 // Struct to represent a video format key, used for comparing and sorting video formats
 // It includes resolution, frame rate range, and pixel format
@@ -141,6 +147,14 @@ public:
     QSize currentCaptureResolution() const;
     int currentCaptureFramerate() const;
     QString currentCaptureFormatName() const;
+
+    // Adaptive stream quality (old MS2109 + FFmpeg): runtime control used by
+    // Preferences and MCP. Persists the setting and applies it immediately:
+    // disabling stops adaptation and restores 1080p30 if it had downgraded;
+    // enabling starts adaptation when the stream is currently 1080p30.
+    bool setAdaptiveStreamEnabled(bool enabled);
+    bool isAdaptiveStreamActive() const;
+    QString adaptiveStreamProfile() const;
     
 signals:
     void cameraActiveChanged(bool active);
@@ -170,6 +184,8 @@ private slots:
     void onImageCaptured(int id, const QImage& img);
     void onFFmpegCaptureError(const QString& error);
     void onMediaFoundationError(const QString& error);
+    // Per-frame health from the FFmpeg backend (queued from capture thread).
+    void onFrameHealth(bool structuralValid, bool decoded, int bytes);
 
 private:
     // Backend handler management
@@ -196,6 +212,16 @@ private:
     
     // FFmpeg backend specific methods
     void handleFFmpegDeviceDisconnection(const QString& devicePath);
+
+    // Adaptive stream controller (MS2109 MJPEG corruption -> step UVC mode down
+    // to 1080p20 etc. and probe back up when the stream is clean again).
+    bool adaptiveStreamingDesired() const;
+    void setupAdaptiveStream();
+    void teardownAdaptiveStream();
+    bool applyAdaptiveProfile(const openterface::StreamProfile& profile);
+    bool applyAdaptiveF807(int value);
+    int readAdaptiveF807();
+    void logAdaptiveEvent(const QString& event, const QString& detail);
     
     // Hotplug monitoring integration
     void connectToHotplugMonitor();
@@ -262,6 +288,21 @@ private:
             }
         }
     } m_autoSwitchRetry;
+
+    // Adaptive stream state (GUI thread only; frameHealth is queued here).
+    std::unique_ptr<openterface::AdaptiveStreamController> m_adaptiveController;
+    QTimer* m_adaptiveSetupTimer = nullptr;
+    bool m_adaptiveSwitchInFlight = false;
+    bool m_adaptiveF807OriginalValid = false;
+    quint8 m_adaptiveF807Original = 0;
+    // Frames arriving before this timestamp are warm-up / switch artefacts.
+    qint64 m_adaptiveIgnoreUntilMs = 0;
+    // Rolling throughput / corruption statistics (logged every 5 s as
+    // [ADAPTIVE] "stats").
+    int m_adaptiveStatFrames = 0;
+    int m_adaptiveStatBad = 0;
+    qint64 m_adaptiveStatBytes = 0;
+    qint64 m_adaptiveStatStartMs = 0;
 
 private slots:
     void onVideoInputsChanged();

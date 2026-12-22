@@ -58,6 +58,7 @@ extern "C" {
 #endif
 
 #include "log/opflogging.h"
+#include "host/adaptive/AdaptiveStreamController.h"
 
 OPF_LOGGING_CATEGORY(log_ffmpeg_backend, "opf.backend.ffmpeg")
 
@@ -744,6 +745,21 @@ void FFmpegBackendHandler::processFrame()
         qCWarning(log_ffmpeg_backend) << "processFrame: No packet available from capture manager";
         return;
     }
+
+    // Adaptive stream control: the MS2109 (534d:2109) MJPEG encoder emits
+    // structurally corrupt frames (illegal 0xFF xx markers in the entropy
+    // segment) when driven at 1080p30 with high-entropy content. Validate the
+    // raw packet before decoding so a corrupt frame is never shown and the
+    // controller gets per-frame health. Runs in O(n) with a memchr scan
+    // (~0.4 ms for a 1.9 MB frame) and only for MJPEG packets.
+    const bool adaptiveMjpeg = codecContext->codec_id == AV_CODEC_ID_MJPEG;
+    const int packetBytes = packet->size;
+    if (adaptiveMjpeg && packet->data && packet->size > 0 &&
+        !openterface::isMjpegFrameValid(packet->data, static_cast<size_t>(packet->size))) {
+        emit frameHealth(false, false, packetBytes);
+        av_packet_unref(packet);
+        return;
+    }
     
     // For real-time KVM capture every arriving packet represents the latest frame the
     // camera has produced.  av_read_frame in the capture thread naturally throttles at
@@ -825,6 +841,9 @@ void FFmpegBackendHandler::processFrame()
     av_packet_unref(packet);
     
     if (!image.isNull()) {
+        if (adaptiveMjpeg) {
+            emit frameHealth(true, true, packetBytes);
+        }
         m_frameCount++;
         m_lastFrameDisplayTime = currentSystemTime;
         m_lastForceDisplayTime = currentSystemTime;  // Update force display timer
@@ -888,6 +907,12 @@ void FFmpegBackendHandler::processFrame()
         // REMOVED: QCoreApplication::processEvents() - this was causing excessive CPU usage
         // Let Qt's event loop handle frame processing naturally
     } else {
+        if (adaptiveMjpeg) {
+            // Structurally valid MJPEG that produced no image: decode failure
+            // (or an occasional ShouldDropFrame throttle). The controller only
+            // steps down on repeated / windowed failures, so a lone drop is safe.
+            emit frameHealth(true, false, packetBytes);
+        }
         // Only warn for decode failures on packets with actual data
         if (packet->size > 0) {
             qCWarning(log_ffmpeg_backend) << "Failed to decode frame - pixmap is null";
@@ -1047,6 +1072,11 @@ void FFmpegBackendHandler::handleDeviceDisconnection()
     emit captureError("Camera device disconnected: " + m_currentDevice);
     
     qCDebug(log_ffmpeg_backend) << "Device disconnection handled";
+}
+
+int FFmpegBackendHandler::captureFramerate() const
+{
+    return m_currentFramerate;
 }
 
 bool FFmpegBackendHandler::restartCaptureWithDevice(const QString& devicePath, const QSize& resolution, int framerate)

@@ -40,6 +40,8 @@
 #include <memory>
 #include <QSet>
 #include "log/opflogging.h"
+#include "host/adaptive/AdaptiveStreamController.h"
+#include "../video/videohid.h"
 
 OPF_LOGGING_CATEGORY(log_ui_camera, "opf.ui.camera")
 OPF_LOGGING_CATEGORY(log_backend, "opf.backend")
@@ -413,6 +415,8 @@ CameraManager::CameraManager(QObject *parent)
 }
 
 CameraManager::~CameraManager() {
+    // Restore MS2109 0xF807 if the adaptive controller changed it.
+    teardownAdaptiveStream();
     // Disconnect from hotplug monitoring
     disconnectFromHotplugMonitor();
 }
@@ -738,6 +742,11 @@ void CameraManager::initializeBackendHandler()
             // frame-timeout watchdog falsely reports "no video signal".
             connect(m_backendHandler.get(), &MultimediaBackendHandler::frameReceived,
                     this, &CameraManager::onNewVideoFrameReceived, Qt::UniqueConnection);
+
+            // Per-frame health for the adaptive stream controller (queued from
+            // the FFmpeg capture thread onto the GUI thread).
+            connect(m_backendHandler.get(), &MultimediaBackendHandler::frameHealth,
+                    this, &CameraManager::onFrameHealth, Qt::QueuedConnection);
             
             // Connect FFmpeg-specific signals if this is an FFmpeg backend
             if (auto ffmpegHandler = qobject_cast<FFmpegBackendHandler*>(m_backendHandler.get())) {
@@ -765,6 +774,25 @@ void CameraManager::initializeBackendHandler()
                                 m_frameTimeoutWarningShown = false;
                                 m_frameTimeoutTimer->start(10000);  // Check every 10 seconds
                                 qCDebug(log_ui_camera) << "Frame timeout monitoring started (10s interval)";
+                            }
+                            // Start the adaptive controller once a fresh capture
+                            // is active. Switches initiated by the controller
+                            // itself already have their new rung applied.
+                            if (!m_adaptiveSwitchInFlight) {
+                                if (!m_adaptiveSetupTimer) {
+                                    m_adaptiveSetupTimer = new QTimer(this);
+                                    m_adaptiveSetupTimer->setSingleShot(true);
+                                    connect(m_adaptiveSetupTimer, &QTimer::timeout,
+                                            this, [this]() {
+                                        if (!m_adaptiveSwitchInFlight) {
+                                            setupAdaptiveStream();
+                                        }
+                                    });
+                                }
+                                // Let the HID polling thread finish its post-attach
+                                // detection before touching 0xF807 from the GUI
+                                // thread (its transport is still being opened).
+                                m_adaptiveSetupTimer->start(1200);
                             }
                         });
                         
@@ -977,6 +1005,9 @@ void CameraManager::startCamera()
 void CameraManager::stopCamera()
 {
     qCDebug(log_ui_camera) << "Stopping camera with FFmpeg backend";
+
+    // Restore the MS2109 0xF807 register before the device is stopped.
+    teardownAdaptiveStream();
 
     // Stop frame timeout monitoring
     if (m_frameTimeoutTimer) {
@@ -2222,7 +2253,7 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
                     
                     // Emit camera active signal to trigger UI updates (e.g., switch to VideoPane)
                     emit cameraActiveChanged(true);
-                    
+
                     return true;
                 } else {
                     qCWarning(log_ui_camera) << "Failed to start FFmpeg direct capture";
@@ -2370,6 +2401,408 @@ bool CameraManager::isCameraStreaming() const
     if (m_lastFrameTimestamp <= 0) return false;
     qint64 now = QDateTime::currentMSecsSinceEpoch();
     return (now - m_lastFrameTimestamp) < 5000;  // Frames received within last 5s
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive stream control (MS2109 MJPEG corruption at 1080p30, see
+// reports/fedora-flicker-2026-12-21/adaptive-quality-design.md)
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr quint16 kMs2109JpegQualityRegister = 0xF807;
+constexpr qint64 kAdaptivePostSwitchIgnoreMs = 1500;
+constexpr qint64 kAdaptiveF807SettleMs = 60;
+}
+
+bool CameraManager::adaptiveStreamingDesired() const
+{
+    const QString env = qEnvironmentVariable("OPENTERFACE_ADAPTIVE_STREAM").trimmed().toLower();
+    const bool envOff = (env == QLatin1String("0") || env == QLatin1String("false")
+                         || env == QLatin1String("off") || env == QLatin1String("no"));
+    if (envOff) {
+        return false;
+    }
+    const bool envOn = (env == QLatin1String("1") || env == QLatin1String("true")
+                        || env == QLatin1String("on") || env == QLatin1String("yes"));
+    if (!envOn && !GlobalSetting::instance().getAdaptiveStreamEnabled()) {
+        return false;
+    }
+    if (!isFFmpegBackend()) {
+        return false;
+    }
+    // Only the old MS2109 (534d:2109) has the encoder bug. MS2109S and
+    // MS2130S are clean - never touch their HID registers.
+    if (VideoHid::getInstance().getChipType() != VideoChipType::MS2109) {
+        return false;
+    }
+    return true;
+}
+
+bool CameraManager::setAdaptiveStreamEnabled(bool enabled)
+{
+    GlobalSetting::instance().setAdaptiveStreamEnabled(enabled);
+    if (!enabled) {
+        // If the controller had stepped down from the top rung, try to put the
+        // user's preferred mode back before dropping the controller.
+        bool restoreTop = false;
+        openterface::StreamProfile top;
+        if (m_adaptiveController && !m_adaptiveController->ladder().empty()
+            && m_adaptiveController->currentIndex() > 0) {
+            top = m_adaptiveController->ladder().front();
+            restoreTop = true;
+        }
+        teardownAdaptiveStream();
+        bool restored = true;
+        if (restoreTop) {
+            restored = applyAdaptiveProfile(top);
+        }
+        logAdaptiveEvent(QStringLiteral("set_enabled"),
+                         QStringLiteral("enabled=0 restored=%1").arg(restored ? 1 : 0));
+        return true;
+    }
+
+    setupAdaptiveStream();
+    logAdaptiveEvent(QStringLiteral("set_enabled"),
+                     QStringLiteral("enabled=1 active=%1").arg(m_adaptiveController ? 1 : 0));
+    return true;
+}
+
+bool CameraManager::isAdaptiveStreamActive() const
+{
+    return m_adaptiveController != nullptr;
+}
+
+QString CameraManager::adaptiveStreamProfile() const
+{
+    if (!m_adaptiveController) {
+        return QString();
+    }
+    const openterface::StreamProfile* profile = m_adaptiveController->currentProfile();
+    return profile ? QString::fromStdString(profile->id) : QString();
+}
+
+int CameraManager::readAdaptiveF807()
+{
+    if (m_adaptiveF807OriginalValid) {
+        return static_cast<int>(m_adaptiveF807Original);
+    }
+    VideoHid& hid = VideoHid::getInstance();
+    if (hid.getChipType() != VideoChipType::MS2109) {
+        return -1;
+    }
+    // Right after the HID transport opens, the first responses can be stale
+    // (the polling thread is still initialising it). Take three samples and
+    // accept only a stable majority; never cache a transient value as the
+    // "original" we would later restore.
+    quint8 samples[3] = {0, 0, 0};
+    bool ok[3] = {false, false, false};
+    int validCount = 0;
+    for (int i = 0; i < 3; ++i) {
+        ok[i] = hid.readXdataByte(kMs2109JpegQualityRegister, &samples[i]);
+        if (ok[i]) {
+            ++validCount;
+        }
+        if (i < 2) {
+            QThread::msleep(25);
+        }
+    }
+    if (validCount < 2) {
+        logAdaptiveEvent(QStringLiteral("f807_read_failed"), QStringLiteral("original"));
+        return -1;
+    }
+    quint8 chosen = 0;
+    bool haveMajority = false;
+    for (int i = 0; i < 3; ++i) {
+        if (!ok[i]) {
+            continue;
+        }
+        int same = 1;
+        for (int j = 0; j < 3; ++j) {
+            if (j != i && ok[j] && samples[j] == samples[i]) {
+                ++same;
+            }
+        }
+        if (same >= 2) {
+            chosen = samples[i];
+            haveMajority = true;
+            break;
+        }
+    }
+    if (!haveMajority) {
+        logAdaptiveEvent(QStringLiteral("f807_read_failed"), QStringLiteral("unstable"));
+        return -1;
+    }
+    m_adaptiveF807Original = chosen;
+    m_adaptiveF807OriginalValid = true;
+    logAdaptiveEvent(QStringLiteral("f807_original"),
+                     QStringLiteral("0x%1").arg(chosen, 2, 16, QChar('0')));
+    return static_cast<int>(chosen);
+}
+
+bool CameraManager::applyAdaptiveF807(int value)
+{
+    VideoHid& hid = VideoHid::getInstance();
+    if (hid.getChipType() != VideoChipType::MS2109) {
+        return false;
+    }
+    auto* ff = getFFmpegBackend();
+    if (ff && ff->isRecording()) {
+        logAdaptiveEvent(QStringLiteral("f807_refused"), QStringLiteral("recording"));
+        return false;
+    }
+
+    quint8 target = 0;
+    if (value >= 0) {
+        if (!m_adaptiveF807OriginalValid) {
+            if (readAdaptiveF807() < 0) {
+                logAdaptiveEvent(QStringLiteral("f807_read_failed"), QStringLiteral("original"));
+                return false;
+            }
+        }
+        target = static_cast<quint8>(value);
+    } else {
+        if (!m_adaptiveF807OriginalValid) {
+            return true; // never changed it
+        }
+        target = m_adaptiveF807Original;
+    }
+
+    if (!hid.writeXdataByte(kMs2109JpegQualityRegister, target)) {
+        logAdaptiveEvent(QStringLiteral("f807_write_failed"),
+                         QStringLiteral("0x%1").arg(target, 2, 16, QChar('0')));
+        return false;
+    }
+
+    // The device re-configures its JPEG encoder asynchronously; verify the
+    // readback before the controller treats the rung as applied.
+    QThread::msleep(kAdaptiveF807SettleMs);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        quint8 readback = 0;
+        if (hid.readXdataByte(kMs2109JpegQualityRegister, &readback) && readback == target) {
+            logAdaptiveEvent(value >= 0 ? QStringLiteral("f807_written")
+                                        : QStringLiteral("f807_restored"),
+                             QStringLiteral("0x%1").arg(target, 2, 16, QChar('0')));
+            if (value < 0) {
+                m_adaptiveF807OriginalValid = false;
+            }
+            return true;
+        }
+        QThread::msleep(30);
+    }
+    logAdaptiveEvent(QStringLiteral("f807_verify_failed"),
+                     QStringLiteral("0x%1").arg(target, 2, 16, QChar('0')));
+    return false;
+}
+
+bool CameraManager::applyAdaptiveProfile(const openterface::StreamProfile& profile)
+{
+    if (m_adaptiveSwitchInFlight) {
+        return false;
+    }
+    auto* ff = getFFmpegBackend();
+    if (!ff) {
+        return false;
+    }
+    if (ff->isRecording()) {
+        logAdaptiveEvent(QStringLiteral("profile_refused"), QStringLiteral("recording"));
+        return false;
+    }
+    const QString devicePath = ff->currentDevicePath();
+    if (devicePath.isEmpty()) {
+        return false;
+    }
+
+    m_adaptiveSwitchInFlight = true;
+    const qint64 startMs = QDateTime::currentMSecsSinceEpoch();
+    const bool ok = ff->restartCaptureWithDevice(
+        devicePath, QSize(profile.width, profile.height), profile.fps);
+    const qint64 endMs = QDateTime::currentMSecsSinceEpoch();
+    m_adaptiveSwitchInFlight = false;
+
+    // The controller samples nowMs before calling this hook, and the restart
+    // blocks for ~1-2 s. Ignore queued old-stream frames for a settle window
+    // measured from the end of the restart instead.
+    m_adaptiveIgnoreUntilMs = endMs + kAdaptivePostSwitchIgnoreMs;
+    // Restart the throughput window so the switch gap doesn't count as downtime.
+    m_adaptiveStatFrames = 0;
+    m_adaptiveStatBad = 0;
+    m_adaptiveStatBytes = 0;
+    m_adaptiveStatStartMs = 0;
+
+    logAdaptiveEvent(QStringLiteral("apply_profile"),
+                     QStringLiteral("%1 %2x%3@%4 ok=%5 took=%6ms resolved=%7x%8@%9")
+                         .arg(QString::fromStdString(profile.id))
+                         .arg(profile.width).arg(profile.height).arg(profile.fps)
+                         .arg(ok ? 1 : 0)
+                         .arg(endMs - startMs)
+                         .arg(ff->captureResolution().width())
+                         .arg(ff->captureResolution().height())
+                         .arg(ff->captureFramerate()));
+    return ok;
+}
+
+void CameraManager::setupAdaptiveStream()
+{
+    if (m_adaptiveSetupTimer) {
+        m_adaptiveSetupTimer->stop();
+    }
+    teardownAdaptiveStream();
+    if (!adaptiveStreamingDesired()) {
+        return;
+    }
+    auto* ff = getFFmpegBackend();
+    if (!ff) {
+        return;
+    }
+    qCInfo(log_ui_camera) << "[ADAPTIVE] setup: chip=MS2109 mode"
+                          << ff->captureResolution() << "@" << ff->captureFramerate()
+                          << "device" << ff->currentDevicePath();
+
+    // Only adapt the default 1080p30 operating point. If the user or the
+    // capture mode deliberately opened another mode, respect it.
+    const QSize actual = ff->captureResolution();
+    const int actualFps = ff->captureFramerate();
+    if (actual != QSize(1920, 1080) || actualFps < 29) {
+        qCInfo(log_ui_camera) << "[ADAPTIVE] skipped: initial mode"
+                              << actual << "@" << actualFps
+                              << "is not 1080p30";
+        return;
+    }
+    if (ff->currentDevicePath().isEmpty()) {
+        return;
+    }
+
+    // Rung 4 (0xF807=0x00) is opt-in only. Measured on the MS2109 (.6, Dec
+    // 2026): writing 0x00 does drop the stream to ~2 fps, but it also wedges
+    // subsequent UVC mode changes until the register is restored, and the
+    // firmware rewrites 0xF807 by itself on capture start/stop (0x0C <-> 0x05/0x09),
+    // so the "original" cached at setup is not a reliable restore target.
+    // Default floor is therefore 720p30; opt in with
+    // OPENTERFACE_ADAPTIVE_ALLOW_F807=1 for experiments only.
+    const QString allowF807 = qEnvironmentVariable("OPENTERFACE_ADAPTIVE_ALLOW_F807").trimmed().toLower();
+    const bool f807OptIn = (allowF807 == QStringLiteral("1") || allowF807 == QStringLiteral("true") ||
+                            allowF807 == QStringLiteral("on") || allowF807 == QStringLiteral("yes"));
+    if (f807OptIn) {
+        readAdaptiveF807(); // cache the original value before anything can change it
+    }
+
+    using namespace openterface;
+    std::vector<StreamProfile> ladder;
+    ladder.push_back(StreamProfile{"1080p30", 1920, 1080, 30, -1});
+    ladder.push_back(StreamProfile{"1080p20", 1920, 1080, 20, -1});
+    ladder.push_back(StreamProfile{"720p30", 1280, 720, 30, -1});
+    if (f807OptIn) {
+        ladder.push_back(StreamProfile{"1080p30+f807:0", 1920, 1080, 30, 0});
+        qCInfo(log_ui_camera) << "[ADAPTIVE] f807 rung enabled (opt-in)";
+    }
+
+    AdaptiveStreamController::Hooks hooks;
+    hooks.applyProfile = [this](const StreamProfile& p) {
+        return applyAdaptiveProfile(p);
+    };
+    hooks.applyF807 = [this](int value) {
+        return applyAdaptiveF807(value);
+    };
+    hooks.readF807 = [this]() {
+        return readAdaptiveF807();
+    };
+    hooks.log = [this](const std::string& event, const std::string& detail) {
+        logAdaptiveEvent(QString::fromStdString(event), QString::fromStdString(detail));
+    };
+
+    m_adaptiveController = std::make_unique<AdaptiveStreamController>();
+    m_adaptiveIgnoreUntilMs = 0;
+
+    // Test hook: start directly at a given ladder rung (e.g. 3 = last-resort
+    // 0xF807=0x00) to validate the fallback and restoration path on hardware.
+    int initialIndex = 0;
+    const QString forcedRung = qEnvironmentVariable("OPENTERFACE_ADAPTIVE_FORCE_RUNG").trimmed();
+    if (!forcedRung.isEmpty()) {
+        bool ok = false;
+        const int v = forcedRung.toInt(&ok);
+        if (ok) {
+            initialIndex = qBound(0, v, static_cast<int>(ladder.size()) - 1);
+            qCInfo(log_ui_camera) << "[ADAPTIVE] forced initial rung" << initialIndex
+                                  << QString::fromStdString(ladder[static_cast<size_t>(initialIndex)].id);
+        }
+    }
+
+    m_adaptiveController->start(std::move(ladder), initialIndex, std::move(hooks),
+                                QDateTime::currentMSecsSinceEpoch());
+    qCInfo(log_ui_camera) << "[ADAPTIVE] enabled on" << ff->currentDevicePath()
+                          << "starting at 1080p30";
+}
+
+void CameraManager::teardownAdaptiveStream()
+{
+    if (m_adaptiveSetupTimer) {
+        m_adaptiveSetupTimer->stop();
+    }
+    if (m_adaptiveController) {
+        m_adaptiveController->stop();
+        m_adaptiveController.reset();
+    }
+    m_adaptiveSwitchInFlight = false;
+    m_adaptiveIgnoreUntilMs = 0;
+    m_adaptiveF807OriginalValid = false;
+    m_adaptiveStatFrames = 0;
+    m_adaptiveStatBad = 0;
+    m_adaptiveStatBytes = 0;
+    m_adaptiveStatStartMs = 0;
+}
+
+void CameraManager::onFrameHealth(bool structuralValid, bool decoded, int bytes)
+{
+    // Any packet means the capture is alive. Corrupt packets are dropped
+    // before decode and never emit frameReceived, so refresh the watchdog
+    // timestamp here or a noisy screen would be mistaken for "no signal".
+    m_lastFrameTimestamp = QDateTime::currentMSecsSinceEpoch();
+    if (!m_adaptiveController || m_adaptiveSwitchInFlight) {
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now < m_adaptiveIgnoreUntilMs) {
+        return;
+    }
+
+    // Rolling 5 s throughput / corruption statistics.
+    m_adaptiveStatFrames++;
+    if (!structuralValid) {
+        m_adaptiveStatBad++;
+    }
+    m_adaptiveStatBytes += bytes;
+    if (m_adaptiveStatStartMs == 0) {
+        m_adaptiveStatStartMs = now;
+    } else if (now - m_adaptiveStatStartMs >= 5000) {
+        const qint64 elapsed = now - m_adaptiveStatStartMs;
+        const double fps = static_cast<double>(m_adaptiveStatFrames) * 1000.0 /
+                           static_cast<double>(elapsed);
+        const double badPct = m_adaptiveStatFrames > 0
+                                  ? 100.0 * m_adaptiveStatBad / m_adaptiveStatFrames
+                                  : 0.0;
+        const double avgBytes = m_adaptiveStatFrames > 0
+                                    ? static_cast<double>(m_adaptiveStatBytes) / m_adaptiveStatFrames
+                                    : 0.0;
+        logAdaptiveEvent(QStringLiteral("stats"),
+                         QStringLiteral("window=%1ms frames=%2 fps=%3 bad=%4 (%5%) avgB=%6")
+                             .arg(elapsed)
+                             .arg(m_adaptiveStatFrames)
+                             .arg(fps, 0, 'f', 2)
+                             .arg(m_adaptiveStatBad)
+                             .arg(badPct, 0, 'f', 1)
+                             .arg(avgBytes, 0, 'f', 0));
+        m_adaptiveStatFrames = 0;
+        m_adaptiveStatBad = 0;
+        m_adaptiveStatBytes = 0;
+        m_adaptiveStatStartMs = now;
+    }
+
+    m_adaptiveController->onFrame(structuralValid, decoded, bytes, now);
+}
+
+void CameraManager::logAdaptiveEvent(const QString& event, const QString& detail)
+{
+    qCInfo(log_ui_camera) << "[ADAPTIVE]" << event << detail;
 }
 
 void CameraManager::onNewVideoFrameReceived()

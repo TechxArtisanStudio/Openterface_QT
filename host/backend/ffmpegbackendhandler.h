@@ -127,6 +127,10 @@ public:
     bool startDirectCapture(const QString& devicePath, const QSize& resolution, int framerate);
     void stopDirectCapture();
     bool waitForCaptureStop(int timeoutMs = 2000);
+
+    QSize captureResolution() const override { return m_currentResolution; }
+    int captureFramerate() const override;
+    QString currentDevicePath() const { return m_currentDevice; }
 public slots:
     void processFrame();
     bool isDirectCaptureRunning() const;
