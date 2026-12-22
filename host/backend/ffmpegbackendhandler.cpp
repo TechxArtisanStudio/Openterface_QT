@@ -1092,6 +1092,16 @@ bool FFmpegBackendHandler::restartCaptureWithDevice(const QString& devicePath, c
     if (m_captureRunning) {
         qCDebug(log_ffmpeg_backend) << "Stopping current capture before restart";
         stopDirectCapture();
+        // On Windows/DirectShow the capture thread often does not exit within
+        // the 100 ms quick-path window, so StopCapture() falls back to a
+        // detached cleanup thread. Reopening the device before that cleanup
+        // has closed the old graph and joined the old capture thread crashes
+        // (observed APPCRASH 0xc0000005). Wait for it to finish first.
+        if (m_captureManager && !m_captureManager->WaitForCleanupComplete(4000)) {
+            qCWarning(log_ffmpeg_backend)
+                << "Capture cleanup did not complete before mode switch; aborting restart";
+            return false;
+        }
         QThread::msleep(200); // Give time for cleanup
     }
 
