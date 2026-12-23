@@ -79,6 +79,7 @@ SOURCES += main.cpp \
     server/mcp/screenAnalyzer.cpp \
     ai/bios_focus_detector/bios_focus_detector.c \
     target/KeyboardLayouts.cpp \
+    target/SystemKeyboardLayout.cpp \
     target/KeyboardManager.cpp \
     target/MouseManager.cpp \
     target/mouseeventdto.cpp \
@@ -283,6 +284,7 @@ HEADERS  += \
     server/mcp/mcpSseTransport.h \
     server/mcp/screenAnalyzer.h \
     target/KeyboardLayouts.h \
+    target/SystemKeyboardLayout.h \
     target/KeyboardManager.h \
     target/MouseManager.h \
     target/Keymapping.h \

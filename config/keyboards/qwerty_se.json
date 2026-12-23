@@ -111,7 +111,10 @@
 		"Key_BraceRight": "0x27",
 		"Key_Bar": "0x2E",
 		"Key_Dead_Tilde": "0x30",
-		"Key_Backslash": "0x64"
+		"Key_Backslash": "0x64",
+		"Key_Dead_Abovering": "0x2F", "Key_Dead_Caron": "0x30", "Key_Dead_Hook": "0xD",
+		"Key_Dead_Horn": "0xD", "Key_Dead_Cedilla": "0x36", "Key_Dead_Ogonek": "0x36",
+		"Key_Dead_Belowdot": "0x38", "Key_Dead_Abovedot": "0x38"
 	},
 	"char_mapping": {
 		"a": "Key_A",

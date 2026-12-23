@@ -22,6 +22,8 @@
 
 #include "globalsetting.h"
 #include "global.h"
+#include "target/KeyboardLayouts.h"
+#include "target/SystemKeyboardLayout.h"
 #include <QMutex>
 #include <QFile>
 #include <QDateTime>
@@ -430,10 +432,25 @@ void GlobalSetting::setCustomVIDDescriptor(QString customVIDDescriptor){
 
 void GlobalSetting::setKeyboardLayout(QString keyboardLayout){
     m_settings.setValue("keyboard/keyboardLayout", keyboardLayout);
+    // Only a layout the user picked explicitly is pinned; otherwise the app keeps
+    // following the host desktop layout on every start.
+    m_settings.setValue("keyboard/keyboardLayoutUserSelected", true);
 }
 
 void GlobalSetting::getKeyboardLayout(QString &keyboardLayout){
-    keyboardLayout = m_settings.value("keyboard/keyboardLayout", "US QWERTY").toString();
+    const QString saved = m_settings.value("keyboard/keyboardLayout").toString();
+    const bool userSelected = m_settings.value("keyboard/keyboardLayoutUserSelected", false).toBool();
+    // A saved layout wins once the user has chosen one (or if it is not the plain
+    // US default that older versions persisted automatically on first launch).
+    if (!saved.isEmpty() && (userSelected || saved != QLatin1String("US QWERTY"))) {
+        keyboardLayout = saved;
+        return;
+    }
+    // No explicit choice yet: follow the host desktop layout instead of defaulting
+    // to US QWERTY, which silently drops keys on non-US keyboards (issue #700).
+    const QString detected = SystemKeyboardLayout::detectBundledLayoutName(
+        KeyboardLayoutManager::getInstance().getAvailableLayouts());
+    keyboardLayout = detected.isEmpty() ? QStringLiteral("US QWERTY") : detected;
 }
 
 void GlobalSetting::setHideKeyboardInput(bool hide){

@@ -173,6 +173,7 @@ set(SERVER_SOURCES
 # Target sources
 set(TARGET_SOURCES
     target/KeyboardLayouts.cpp target/KeyboardLayouts.h
+    target/SystemKeyboardLayout.cpp target/SystemKeyboardLayout.h
     target/KeyboardManager.cpp target/KeyboardManager.h
     target/Keymapping.h
     target/HIDScancodeReference.h

@@ -2266,10 +2266,15 @@ void MainWindow::initializeKeyboardLayouts() {
     double aspectRatio = GlobalSetting::instance().getScreenRatio();
     bool isPortraitMode = (aspectRatio < 1.0);
     m_cornerWidgetManager->updatePosition(width(), height(), menuBar()->height(), m_windowLayoutCoordinator->isFullScreenMode(), isPortraitMode);
-    if (layouts.contains(defaultLayout)) {
-        changeKeyboardLayout(defaultLayout);
-    } else if (!layouts.isEmpty()) {
-        changeKeyboardLayout(layouts.first());
+    // Apply the initial layout without persisting it: an auto-detected host layout
+    // must be re-evaluated on the next start, and a user's explicit pick is already
+    // stored by changeKeyboardLayout()/GlobalSetting::setKeyboardLayout().
+    const QString initialLayout = layouts.contains(defaultLayout)
+        ? defaultLayout
+        : (layouts.isEmpty() ? QString() : layouts.first());
+    if (!initialLayout.isEmpty()) {
+        qCDebug(log_ui_mainwindow) << "Set initial layout" << initialLayout;
+        HostManager::getInstance().setKeyboardLayout(initialLayout);
     }
 }
 
