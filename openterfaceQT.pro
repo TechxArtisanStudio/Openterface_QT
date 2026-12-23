@@ -56,6 +56,7 @@ SOURCES += main.cpp \
     scripts/KeyboardMouse.cpp \
     scripts/Lexer.cpp \
     scripts/Parser.cpp \
+    scripts/SendCommandBuilder.cpp \
     scripts/semanticAnalyzer.cpp \
     scripts/scriptEditor.cpp \
     scripts/scriptRunner.cpp \
@@ -261,6 +262,7 @@ HEADERS  += \
     scripts/SendKeyMaps.h \
     scripts/Lexer.h \
     scripts/Parser.h \
+    scripts/SendCommandBuilder.h \
     scripts/semanticAnalyzer.h \
     scripts/scriptEditor.h \
     scripts/scriptRunner.h \

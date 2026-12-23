@@ -28,6 +28,7 @@
 #include <QThread>
 #include "KeyboardMouse.h"
 #include "SendKeyMaps.h"
+#include "SendCommandBuilder.h"
 #include "host/HostManager.h"
 #include "global.h"
 #include "log/opflogging.h"
@@ -264,7 +265,7 @@ void SemanticAnalyzer::analyzeSleepStatement(const CommandStatementNode* node){
 
 void SemanticAnalyzer::analyzeSendStatement(const CommandStatementNode* node) {
     const auto& options = node->getOptions();
-    
+
     if (options.empty()) {
         qCDebug(log_script) << "No keys provided for Send command";
         return;
@@ -285,189 +286,65 @@ void SemanticAnalyzer::analyzeSendStatement(const CommandStatementNode* node) {
     }
     qCDebug(log_script) << "Processing keys:" << tmpKeys;
 
-    int pos = 0;
-    int packetCount = 0;
-    const int MAX_PACKETS = tmpKeys.length() * 2 + 10;  // 2 packets per char (press+release) + margin
-
-    // backtickEscapeMap and shiftRequiredChars are defined in SendKeyMaps.h
-
-    // Resolve a literal character through the active keyboard layout so that
+    // Resolve literal characters through the active keyboard layout so that
     // Send / keyboard_send_keys produce the character the layout defines
-    // (e.g. 'z' -> HID 0x1C on German QWERTZ, '@' -> AltGr+Q). Returns false
-    // when the layout has no mapping, in which case the caller falls back to
-    // the legacy US HID table.
-    auto appendCharWithLayout = [&](QChar ch, uint8_t baseControl) -> bool {
+    // (e.g. 'z' -> HID 0x1C on German QWERTZ, '@' -> AltGr+Q). Returns an
+    // empty list when the layout has no mapping, in which case the builder
+    // falls back to the legacy US HID table.
+    const SendCommand::LayoutMapper layoutMapper = [](QChar ch) {
+        QVector<SendCommand::Stroke> mapped;
         const QList<KeyboardManager::LayoutKeyStroke> strokes =
             HostManager::getInstance().getKeyboardManager().mapCharToHid(ch);
-        if (strokes.isEmpty()) {
-            return false;
-        }
-        bool appended = false;
         for (const KeyboardManager::LayoutKeyStroke& stroke : strokes) {
             if (stroke.hidKey == 0) continue;
-            std::array<uint8_t, 6> press = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-            press[0] = stroke.hidKey;
-            keyPacket pack(press, static_cast<uint8_t>(baseControl | stroke.modifiers));
-            keyboardMouse->addKeyPacket(pack);
-            packetCount++;
-            std::array<uint8_t, 6> release = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-            keyPacket releasePack(release, 0x00);
-            keyboardMouse->addKeyPacket(releasePack);
-            packetCount++;
-            appended = true;
+            mapped.append(SendCommand::Stroke{stroke.hidKey, stroke.modifiers});
         }
-        return appended;
+        return mapped;
     };
 
-    while (pos < tmpKeys.length() && packetCount < MAX_PACKETS) {
-        std::array<uint8_t, 6> general = {0x00,0x00,0x00,0x00,0x00,0x00};
-        uint8_t control = 0x00;
+    const QVector<SendCommand::Action> actions = SendCommand::buildActions(tmpKeys, layoutMapper);
 
-        // [Phase 4] Backtick escape sequences (highest priority, before modifier check)
-        if (tmpKeys[pos] == '`' && pos + 1 < tmpKeys.length()) {
-            QChar nextCh = tmpKeys[pos + 1];
-            if (backtickEscapeMap.contains(nextCh)) {
-                // Control escapes (newline/tab/CR) stay physical keys; literal
-                // symbols follow the active layout.
-                if (nextCh != 'n' && nextCh != 't' && nextCh != 'r' &&
-                    appendCharWithLayout(nextCh, 0x00)) {
-                    pos += 2;
-                    continue;
-                }
-                QPair<uint8_t, bool> entry = backtickEscapeMap.value(nextCh);
-                general[0] = entry.first;
-                uint8_t escCtrl = entry.second ? 0x02 : 0x00;
-                keyPacket pack(general, escCtrl);
-                keyboardMouse->addKeyPacket(pack);
-                packetCount++;
-                std::array<uint8_t, 6> release = {0x00,0x00,0x00,0x00,0x00,0x00};
-                keyPacket releasePack(release, 0x00);
-                keyboardMouse->addKeyPacket(releasePack);
-                packetCount++;
-                qCDebug(log_script) << "Added backtick escape:" << nextCh;
-                pos += 2;
+    const int MAX_PACKETS = tmpKeys.length() * 2 + 10;  // 2 packets per char (press+release) + margin
+    int packetCount = 0;
+
+    for (const SendCommand::Action& action : actions) {
+        if (action.type == SendCommand::Action::Type::Click) {
+            if (!mouseManager) {
+                qCDebug(log_script) << "Send: mouseManager is null, skipping click at"
+                                    << action.clickX << "," << action.clickY;
                 continue;
             }
-            // Unrecognized backtick sequence: skip the backtick itself
-            qCDebug(log_script) << "Send: unrecognized backtick escape:" << tmpKeys[pos + 1] << "(skipping)";
-            pos++;
+            // Send any pending keyboard packets first
+            if (packetCount > 0) {
+                qCDebug(log_script) << "Send: sending" << packetCount << "packets before click";
+                keyboardMouse->dataSend();
+                packetCount = 0;
+            }
+
+            qCDebug(log_script) << "Send: executing click at:" << action.clickX << "," << action.clickY;
+            // Perform mouse click: press, wait, release
+            mouseManager->handleAbsoluteMouseAction(action.clickX, action.clickY, Qt::LeftButton, 0);  // Press
+            QThread::msleep(5);  // Wait 5ms
+            mouseManager->handleAbsoluteMouseAction(action.clickX, action.clickY, 0, 0);  // Release
             continue;
         }
 
-        // [Phase 3] Accumulate AHK modifier prefixes: ^=Ctrl, !=Alt, +=Shift, #=Win
-        // Multiple modifiers may be combined (e.g. "^+c" = Ctrl+Shift+C)
-        int modifierStartPos = pos;  // Record position for error reporting
-        while (pos < tmpKeys.length() && controldata.contains(QString(tmpKeys[pos]))) {
-            control |= controldata.value(QString(tmpKeys[pos]));
-            qCDebug(log_script) << "Added modifier prefix at pos" << pos << ":" << tmpKeys[pos] << "(control now:" << QString("0x%1").arg(control, 2, 16, QChar('0')) << ")";
-            pos++;
-        }
-        
-        // Check if we have modifiers but no key to apply them to
-        if (pos >= tmpKeys.length() && control != 0x00) {
-            qCDebug(log_script) << "Send: ERROR - modifier prefix(es) at position" << modifierStartPos 
-                                << "with no key to modify. Use backtick escape for literal symbols: `^, `!, `+, `#";
-            break;  // Stop processing
-        }
-        
-        if (pos >= tmpKeys.length()) break;
-
-        // Check brace key (e.g., {Enter}, {Tab}) — re-evaluated after modifier advance
-        QRegularExpressionMatch braceMatch = regex.braceKeyRegex.match(tmpKeys, pos);
-        if (braceMatch.hasMatch() && braceMatch.capturedStart() == pos) {
-            QString keyName = braceMatch.captured(1);
-
-            // Check if this is a Click command
-            if (keyName.startsWith("Click", Qt::CaseInsensitive)) {
-                // Extract coordinates from "Click x, y"
-                QRegularExpression clickRegex(R"(Click\s+(\d+)\s*,\s*(\d+))", QRegularExpression::CaseInsensitiveOption);
-                QRegularExpressionMatch clickMatch = clickRegex.match(keyName);
-
-                if (clickMatch.hasMatch() && mouseManager) {
-                    int x = clickMatch.captured(1).toInt();
-                    int y = clickMatch.captured(2).toInt();
-                    qCDebug(log_script) << "Send: executing click at:" << x << "," << y;
-
-                    // Send any pending keyboard packets first
-                    if (packetCount > 0) {
-                        qCDebug(log_script) << "Send: sending" << packetCount << "packets before click";
-                        keyboardMouse->dataSend();
-                        packetCount = 0;
-                    }
-
-                    // Perform mouse click: press, wait, release
-                    mouseManager->handleAbsoluteMouseAction(x, y, Qt::LeftButton, 0);  // Press
-                    QThread::msleep(5);  // Wait 5ms
-                    mouseManager->handleAbsoluteMouseAction(x, y, 0, 0);  // Release
-                } else {
-                    qCDebug(log_script) << "Send: invalid Click format or mouseManager null:" << keyName;
-                }
-                pos = braceMatch.capturedEnd();
-                continue;
-            }
-
-            // Normalize key name: capitalize first letter
-            if (!keyName.isEmpty()) {
-                keyName = keyName.at(0).toUpper() + keyName.mid(1).toLower();
-            }
-            if (keydata.contains(keyName)) {
-                general[0] = keydata.value(keyName);
-                keyPacket pack(general, control);
-                keyboardMouse->addKeyPacket(pack);
-                packetCount++;
-                qCDebug(log_script) << "Added brace key press:" << keyName 
-                                   << "(HID:" << QString("0x%1").arg(general[0], 2, 16, QChar('0')) 
-                                   << ", modifiers:" << QString("0x%1").arg(control, 2, 16, QChar('0')) << ")";
-
-                // Send key release
-                std::array<uint8_t, 6> release = {0x00,0x00,0x00,0x00,0x00,0x00};
-                keyPacket releasePack(release, 0x00);
-                keyboardMouse->addKeyPacket(releasePack);
-                packetCount++;
-            } else {
-                qCDebug(log_script) << "Send: unsupported brace key:" << keyName << "(skipping)";
-                // Changed from return to continue: unknown brace key skips rather than aborting
-            }
-            pos = braceMatch.capturedEnd();
-            continue;
+        if (packetCount + 2 > MAX_PACKETS) {
+            qCDebug(log_script) << "Send: packet count exceeded limit";
+            return;
         }
 
-        // Handle simple character
-        QChar ch = tmpKeys[pos];
-        // Prefer the active keyboard layout mapping (layout-aware send)
-        if (appendCharWithLayout(ch, control)) {
-            pos++;
-            continue;
-        }
-        // Legacy fallback: US HID table
-        // [Phase 2] Detect Shift requirement for uppercase letters and symbol characters
-        if (ch.isUpper() || shiftRequiredChars.contains(ch)) control |= 0x02;
-        QString chStr(ch);
+        std::array<uint8_t, 6> general = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        general[0] = action.hidKey;
+        keyPacket pack(general, action.modifiers);
+        keyboardMouse->addKeyPacket(pack);
+        packetCount++;
 
-        if (keydata.contains(chStr)) {
-            general[0] = keydata.value(chStr);
-            keyPacket pack(general, control);
-            keyboardMouse->addKeyPacket(pack);
-            packetCount++;
-            qCDebug(log_script) << "Added char press:" << ch 
-                               << "(HID:" << QString("0x%1").arg(general[0], 2, 16, QChar('0')) 
-                               << ", modifiers:" << QString("0x%1").arg(control, 2, 16, QChar('0')) << ")";
-
-            // Send key release
-            std::array<uint8_t, 6> release = {0x00,0x00,0x00,0x00,0x00,0x00};
-            keyPacket releasePack(release, 0x00);
-            keyboardMouse->addKeyPacket(releasePack);
-            packetCount++;
-        } else {
-            qCDebug(log_script) << "Send: unsupported char:" << ch << "(skipping)";
-            // Changed from return to continue: unknown character is skipped instead of aborting
-        }
-        pos++;
-    }
-
-    if (packetCount >= MAX_PACKETS) {
-        qCDebug(log_script) << "Send: packet count exceeded limit";
-        return;
+        // Send key release
+        std::array<uint8_t, 6> release = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        keyPacket releasePack(release, 0x00);
+        keyboardMouse->addKeyPacket(releasePack);
+        packetCount++;
     }
 
     qCDebug(log_script) << "Send: sending" << packetCount << "packets";
