@@ -120,6 +120,7 @@ set(SCRIPT_SOURCES
     scripts/SendKeyMaps.h
     scripts/Lexer.cpp scripts/Lexer.h
     scripts/Parser.cpp scripts/Parser.h
+    scripts/SendCommandBuilder.cpp scripts/SendCommandBuilder.h
     scripts/semanticAnalyzer.cpp scripts/semanticAnalyzer.h
     scripts/scriptExecutor.cpp scripts/scriptExecutor.h
     scripts/scriptRunner.cpp scripts/scriptRunner.h

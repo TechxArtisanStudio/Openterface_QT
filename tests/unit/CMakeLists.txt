@@ -64,3 +64,12 @@ target_compile_definitions(tst_keyboard_layouts PRIVATE OPF_KEYBOARDS_DIR="${OPF
 target_link_libraries(tst_keyboard_layouts PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
 set_target_properties(tst_keyboard_layouts PROPERTIES AUTOMOC ON)
 add_test(NAME keyboard_layouts COMMAND tst_keyboard_layouts)
+
+add_executable(tst_sendcommand
+    tst_sendcommand.cpp
+    ${OPF_REPO_ROOT}/scripts/SendCommandBuilder.cpp
+)
+target_include_directories(tst_sendcommand PRIVATE ${OPF_REPO_ROOT})
+target_link_libraries(tst_sendcommand PRIVATE Qt6::Core Qt6::Test)
+set_target_properties(tst_sendcommand PROPERTIES AUTOMOC ON)
+add_test(NAME sendcommand COMMAND tst_sendcommand)
