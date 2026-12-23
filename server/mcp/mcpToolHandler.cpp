@@ -595,6 +595,33 @@ QJsonArray McpToolHandler::listTools() const
         tools.append(tool);
     }
 
+    // ---- Adaptive stream quality tools (old MS2109 + FFmpeg) ----
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_VIDEO_ADAPTIVE_GET;
+        tool["description"] = "Report the adaptive stream quality setting for old MS2109 devices (the 'Enable adaptive stream quality' switch in Preferences -> Video): configured (persisted preference, default true), active (whether the adaptive controller is running on the current stream), eligible (old MS2109 chip with the FFmpeg backend), env_override when OPENTERFACE_ADAPTIVE_STREAM forces on/off, current profile on the ladder, and the current capture mode. Adaptive streaming watches for structurally corrupt MJPEG frames and steps capture down 1080p30 -> 1080p20 -> 720p30, then probes back up to 1080p30 when the stream stays clean.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        schema["properties"] = QJsonObject();
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_VIDEO_ADAPTIVE_SET;
+        tool["description"] = "Enable or disable adaptive stream quality at runtime (same as the 'Enable adaptive stream quality' checkbox in Preferences -> Video), and persist the choice for the next launch. Takes effect immediately without restarting the app: enabling starts the 1080p30 -> 1080p20 -> 720p30 fallback on an active 1080p30 stream; disabling stops adaptation and restores 1080p30 if the controller had downgraded capture. A change may pause video for about 1-2 s. Only affects old MS2109 devices using the FFmpeg backend; other chips and backends are untouched. OPENTERFACE_ADAPTIVE_STREAM=0/1 in the environment still overrides the stored setting.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["enabled"] = QJsonObject{{"type", "boolean"},
+            {"description", "true to enable adaptive stream quality, false to disable it"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray{"enabled"};
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+
     return tools;
 }
 
@@ -632,6 +659,8 @@ QJsonObject McpToolHandler::callTool(const QString& name, const QJsonObject& arg
     if (name == MCP_TOOL_DEVICE_SELECT)              return toolDeviceSelect(arguments);
     if (name == MCP_TOOL_VIDEO_BACKEND_GET)          return toolVideoBackendGet(arguments);
     if (name == MCP_TOOL_VIDEO_BACKEND_SET)          return toolVideoBackendSet(arguments);
+    if (name == MCP_TOOL_VIDEO_ADAPTIVE_GET)         return toolVideoAdaptiveGet(arguments);
+    if (name == MCP_TOOL_VIDEO_ADAPTIVE_SET)         return toolVideoAdaptiveSet(arguments);
 
     return errorResult("Unknown tool: " + name);
 }
@@ -1654,6 +1683,117 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
     out["has_frame"]  = !m_cameraManager->getLatestOriginalFrame().isNull();
     out["note"] = "Capture restarted on the same device. Frames may take a few seconds to "
                   "reappear; call video_backend_get to confirm.";
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolVideoAdaptiveGet(const QJsonObject& args)
+{
+    Q_UNUSED(args);
+    QJsonObject out;
+    out["configured"] = GlobalSetting::instance().getAdaptiveStreamEnabled();
+
+    const QString env = qEnvironmentVariable("OPENTERFACE_ADAPTIVE_STREAM").trimmed().toLower();
+    if (env == QLatin1String("0") || env == QLatin1String("false")
+        || env == QLatin1String("off") || env == QLatin1String("no")) {
+        out["env_override"] = "off";
+    } else if (env == QLatin1String("1") || env == QLatin1String("true")
+               || env == QLatin1String("on") || env == QLatin1String("yes")) {
+        out["env_override"] = "on";
+    }
+
+    const VideoChipType chip = VideoHid::getInstance().getChipType();
+    QString chipName;
+    switch (chip) {
+    case VideoChipType::MS2109:  chipName = QStringLiteral("MS2109"); break;
+    case VideoChipType::MS2109S: chipName = QStringLiteral("MS2109S"); break;
+    case VideoChipType::MS2130S: chipName = QStringLiteral("MS2130S"); break;
+    default: break;
+    }
+    if (!chipName.isEmpty()) {
+        out["chip"] = chipName;
+    }
+
+    QString backend;
+    if (m_cameraManager) {
+        out["active"] = m_cameraManager->isAdaptiveStreamActive();
+        backend = m_cameraManager->currentBackendName();
+        if (backend.isEmpty()) {
+            backend = m_cameraManager->configuredBackendName();
+        }
+        const QString profile = m_cameraManager->adaptiveStreamProfile();
+        if (!profile.isEmpty()) {
+            out["profile"] = profile;
+        }
+        const QSize capture = m_cameraManager->currentCaptureResolution();
+        if (capture.isValid()) {
+            out["capture_width"]  = capture.width();
+            out["capture_height"] = capture.height();
+        }
+        const int captureFps = m_cameraManager->currentCaptureFramerate();
+        if (captureFps > 0) {
+            out["capture_fps"] = captureFps;
+        }
+    } else {
+        out["active"] = false;
+    }
+
+    if (!backend.isEmpty()) {
+        out["backend"] = backend;
+    }
+    out["eligible"] = (chip == VideoChipType::MS2109)
+                      && backend.compare(QLatin1String("ffmpeg"), Qt::CaseInsensitive) == 0;
+    out["note"] = "configured is the persisted preference; active is whether the adaptive controller "
+                  "is running now. The controller is only eligible on old MS2109 (534d:2109) with the "
+                  "FFmpeg backend and starts only when the capture is 1080p30. env_override, when "
+                  "present, is OPENTERFACE_ADAPTIVE_STREAM and wins over the stored setting.";
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolVideoAdaptiveSet(const QJsonObject& args)
+{
+    if (!m_cameraManager) {
+        return errorResult("Camera manager is not available in this mode");
+    }
+    if (!args.contains("enabled") || !args.value("enabled").isBool()) {
+        return errorResult("Missing or invalid argument: pass enabled (true or false)");
+    }
+    const bool enabled = args.value("enabled").toBool();
+    const bool previous = GlobalSetting::instance().getAdaptiveStreamEnabled();
+
+    const bool ok = m_cameraManager->setAdaptiveStreamEnabled(enabled);
+
+    QJsonObject out;
+    out["requested"]    = enabled;
+    out["previous"]     = previous;
+    out["configured"]   = GlobalSetting::instance().getAdaptiveStreamEnabled();
+    out["applied"]      = ok;
+    out["active"]       = m_cameraManager->isAdaptiveStreamActive();
+    const QString profile = m_cameraManager->adaptiveStreamProfile();
+    if (!profile.isEmpty()) {
+        out["profile"] = profile;
+    }
+    const QSize capture = m_cameraManager->currentCaptureResolution();
+    if (capture.isValid()) {
+        out["capture_width"]  = capture.width();
+        out["capture_height"] = capture.height();
+    }
+    const int captureFps = m_cameraManager->currentCaptureFramerate();
+    if (captureFps > 0) {
+        out["capture_fps"] = captureFps;
+    }
+    const QString env = qEnvironmentVariable("OPENTERFACE_ADAPTIVE_STREAM").trimmed().toLower();
+    if (env == QLatin1String("0") || env == QLatin1String("false")
+        || env == QLatin1String("off") || env == QLatin1String("no")) {
+        out["env_override"] = "off";
+    } else if (env == QLatin1String("1") || env == QLatin1String("true")
+               || env == QLatin1String("on") || env == QLatin1String("yes")) {
+        out["env_override"] = "on";
+    }
+    out["note"] = "Preference saved and applied immediately (no app restart). Enabling starts "
+                  "adaptation only on old MS2109 + FFmpeg with a 1080p30 capture; disabling stops "
+                  "adaptation and restores 1080p30 if the controller had downgraded capture. A mode "
+                  "change may pause video for about 1-2 s. An env_override, when present, still "
+                  "wins over this setting at runtime.";
     return jsonResult(out);
 }
 

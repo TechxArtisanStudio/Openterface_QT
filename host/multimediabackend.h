@@ -144,6 +144,14 @@ signals:
     // this to keep the frame-alive timestamp fresh so the frame-timeout
     // watchdog doesn't falsely report "no video signal".
     void frameReceived();
+
+    // Per-frame health emitted by backends that can inspect the raw camera
+    // packet before decode (currently FFmpeg/MJPEG). structuralValid == false
+    // means the packet failed MJPEG structural validation and was dropped
+    // without decoding; decoded == false means a structurally valid packet was
+    // decoded but produced no image. CameraManager's adaptive stream controller
+    // uses this to step the UVC mode down/up.
+    void frameHealth(bool structuralValid, bool decoded, int bytes);
     
     // Recording signals
     void recordingStarted(const QString& outputPath);

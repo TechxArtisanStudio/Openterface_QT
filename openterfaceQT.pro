@@ -34,6 +34,7 @@ SOURCES += main.cpp \
     host/audiomanager.cpp \
     host/audiothread.cpp \
     host/cameramanager.cpp \
+    host/adaptive/AdaptiveStreamController.cpp \
     host/usbcontrol.cpp \
     host/UsbPortResetter.cpp \
     host/multimediabackend.cpp \
@@ -235,6 +236,7 @@ HEADERS  += \
     host/audiomanager.h \
     host/audiothread.h \
     host/cameramanager.h \
+    host/adaptive/AdaptiveStreamController.h \
     host/usbcontrol.h \
     host/UsbPortResetter.h \
     host/multimediabackend.h \

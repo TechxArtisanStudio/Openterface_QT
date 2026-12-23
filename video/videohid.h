@@ -322,6 +322,11 @@ public:
     VideoChipType getChipType() const;
     VideoChip* getChipImpl() const;
 
+    // Single-byte XDATA access, serialized with the polling reader. Used by
+    // the adaptive stream controller to read/write the MS2109 0xF807 register.
+    bool readXdataByte(quint16 addr, quint8* out);
+    bool writeXdataByte(quint16 addr, quint8 value);
+
 public slots:
     bool performWriteEeprom(quint16 address, const QByteArray &data);
 

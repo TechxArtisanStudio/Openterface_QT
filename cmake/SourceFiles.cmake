@@ -47,6 +47,7 @@ set(HOST_SOURCES
     host/audiomanager.cpp host/audiomanager.h
     host/audiothread.cpp host/audiothread.h
     host/cameramanager.cpp host/cameramanager.h
+    host/adaptive/AdaptiveStreamController.cpp host/adaptive/AdaptiveStreamController.h
     host/usbcontrol.cpp host/usbcontrol.h
     host/UsbPortResetter.cpp host/UsbPortResetter.h
     host/multimediabackend.cpp host/multimediabackend.h
