@@ -82,6 +82,7 @@ private:
     // Helper methods
     void fadeInVolume(int timeout, int durationInSeconds);
     void initializeAudioWithDevice(const QAudioDevice& inputDevice);
+    bool isOpenterfaceAudioDevice(const QAudioDevice& device, const QString& portChain) const;
     bool matchAudioDeviceId(const QString& audioDeviceId, const QString& hotplugDeviceId) const;
 #ifdef Q_OS_WIN
     QString extractAudioDeviceGuid(const QString& deviceId) const;
