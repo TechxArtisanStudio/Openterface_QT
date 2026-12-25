@@ -665,16 +665,6 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage, bo
                               errorMessage, /*allowRollback=*/true, forceRestart);
 }
 
-QSize CameraManager::currentCaptureResolution() const
-{
-    return m_backendHandler ? m_backendHandler->captureResolution() : QSize();
-}
-
-int CameraManager::currentCaptureFramerate() const
-{
-    return m_backendHandler ? m_backendHandler->captureFramerate() : 0;
-}
-
 // Push the session-wide "no display sink here" decision into a freshly created
 // handler, if this session has already measured it.
 void CameraManager::applySessionFrameRenderingPreference()

@@ -1093,11 +1093,6 @@ void FFmpegBackendHandler::handleDeviceDisconnection()
     qCDebug(log_ffmpeg_backend) << "Device disconnection handled";
 }
 
-int FFmpegBackendHandler::captureFramerate() const
-{
-    return m_currentFramerate;
-}
-
 bool FFmpegBackendHandler::restartCaptureWithDevice(const QString& devicePath, const QSize& resolution, int framerate)
 {
     qCDebug(log_ffmpeg_backend) << "Attempting to restart capture with device:" << devicePath;
