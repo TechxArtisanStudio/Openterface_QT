@@ -26,6 +26,13 @@ Q_DECLARE_LOGGING_CATEGORY(log_multimedia_backend)
 #ifdef Q_OS_WIN
 namespace {
 
+// MinGW-w64 v9 headers (the GCC 11.2 toolchain bundled with Qt 6.6.3 on
+// Windows) declare MFVideoFormat_NV12/I420 but not MFVideoFormat_NV21, so
+// spell out the subtype GUID instead of relying on the SDK name.
+const GUID kSubtypeNV21 = {
+    0x3132564e, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
+
 QString mfSubtypeName(const GUID& subtype)
 {
     if (IsEqualGUID(subtype, MFVideoFormat_RGB24)) return QStringLiteral("RGB24");
@@ -34,7 +41,7 @@ QString mfSubtypeName(const GUID& subtype)
     if (IsEqualGUID(subtype, MFVideoFormat_YUY2))  return QStringLiteral("YUY2");
     if (IsEqualGUID(subtype, MFVideoFormat_MJPG))  return QStringLiteral("MJPG");
     if (IsEqualGUID(subtype, MFVideoFormat_H264))  return QStringLiteral("H264");
-    if (IsEqualGUID(subtype, MFVideoFormat_NV21))  return QStringLiteral("NV21");
+    if (IsEqualGUID(subtype, kSubtypeNV21))        return QStringLiteral("NV21");
     if (IsEqualGUID(subtype, MFVideoFormat_I420))  return QStringLiteral("I420");
     return QStringLiteral("unknown");
 }
