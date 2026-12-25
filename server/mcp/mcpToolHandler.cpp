@@ -23,6 +23,7 @@
 #include "mcpToolHandler.h"
 #include "mcpProtocol.h"
 #include "screenAnalyzer.h"
+#include "global.h"
 #include "ai/SharedToolExecutor.h"
 #include "host/HostManager.h"
 #include "ui/globalsetting.h"
@@ -572,7 +573,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_GET;
-        tool["description"] = "Report the multimedia backend used for the video stream: the backend actually decoding right now (active), the persisted preference (configured, used on the next launch), the list of supported values, and live stream stats (frame size, fps, whether frames are arriving).";
+        tool["description"] = "Report the multimedia backend used for the video stream: the backend actually decoding right now (active), the persisted preference (configured, used on the next launch), the list of supported values, and live stream stats: frame size as delivered to the pane (frame_width), the mode opened on the device (capture_width), the mode the target sends as reported over HID (signal_width), and whether frames and the stream are alive. Also reports capture_mode (\"auto\" = backend picks the largest mode, \"signal\" = capture at the target's mode).";
         QJsonObject schema;
         schema["type"] = "object";
         schema["properties"] = QJsonObject();
@@ -583,14 +584,26 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
-        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Use video_backend_get to see the supported values and the current state. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Either argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
-        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" / \"gstreamer\" (Linux), \"ffmpeg\" / \"mediafoundation\" (Windows)"},
+#ifdef Q_OS_WIN
+        // Keep the advertised enum identical to what this platform can switch to;
+        // a stale list makes well-behaved clients reject the valid values.
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" (DirectShow) or \"mediafoundation\""},
+                                       {"enum", QJsonArray{"ffmpeg", "mediafoundation"}}};
+#else
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" or \"gstreamer\""},
                                        {"enum", QJsonArray{"ffmpeg", "gstreamer"}}};
+#endif
+        props["capture_mode"] = QJsonObject{{"type", "string"},
+            {"description", "Capture mode: \"auto\" (backend opens the largest mode the device offers) or \"signal\" (open the mode the target sends, as reported over HID). Optional; omit to leave the persisted setting untouched."},
+            {"enum", QJsonArray{"auto", "signal"}}};
         schema["properties"] = props;
-        schema["required"] = QJsonArray{"backend"};
+        // Neither argument is mandatory on its own: backend changes the backend,
+        // capture_mode changes the mode, and sending both does both.
+        schema["required"] = QJsonArray();
         tool["inputSchema"] = schema;
         tools.append(tool);
     }
@@ -1616,8 +1629,14 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
         out["frame_height"] = frame.height();
     }
 
-    // The mode the active backend negotiated with the device (only backends
-    // that report it fill these in, currently Media Foundation).
+    // Two different sizes matter and they are easy to confuse:
+    //  - signal_width/height: the mode the target actually sends, reported by the
+    //    KVM over HID. It is the *input*, not the size captured over USB.
+    //  - capture_width/height: the mode the active backend asked the device for.
+    //    FFmpeg's direct path opens the largest mode (typically 1920x1080, an
+    //    upscale of a 1024x768 signal) unless video/captureMode is "signal".
+    // frame_width/height is the QImage handed to the pane; GStreamer scales it to
+    // the overlay, so it differs from both when a video overlay is in use.
     const QSize capture = m_cameraManager->currentCaptureResolution();
     if (capture.isValid()) {
         out["capture_width"]  = capture.width();
@@ -1631,17 +1650,30 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
     if (!captureFormat.isEmpty()) {
         out["capture_format"] = captureFormat;
     }
+    const int signalWidth = GlobalVar::instance().getInputWidth();
+    const int signalHeight = GlobalVar::instance().getInputHeight();
+    if (signalWidth > 0 && signalHeight > 0) {
+        out["signal_width"]  = signalWidth;
+        out["signal_height"] = signalHeight;
+    }
+    out["capture_mode"] = GlobalSetting::instance().getCaptureMode();
 
     // Backend specific knobs that affect how frames reach the screen.
     if (active == QLatin1String("gstreamer")) {
         out["gstreamer_sink_priority"] =
             QJsonArray::fromStringList(GlobalSetting::instance().getGStreamerSinkPriority());
         out["note"] = "GStreamer renders through VideoPane (QImage). Sink order is "
-                      "'video/gstreamerSinkPriority' in the settings file.";
+                      "'video/gstreamerSinkPriority' in the settings file. "
+                      "frame_width/frame_height is the scaled overlay size; "
+                      "capture_width/capture_height is the pipeline mode, "
+                      "signal_width/signal_height is what the target sends.";
     } else if (active == QLatin1String("ffmpeg")) {
         out["ffmpeg_hw_accel"] = GlobalSetting::instance().getHardwareAcceleration();
         out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "
-                      "'video/hardwareAcceleration' in the settings file.";
+                      "'video/hardwareAcceleration' in the settings file. "
+                      "capture_width/capture_height is the mode opened on the device; "
+                      "with capture_mode=auto that is the largest mode it offers, "
+                      "not the target signal mode.";
     } else if (active == QLatin1String("mediafoundation")) {
         out["note"] = "Media Foundation reports the negotiated native mode in "
                       "capture_width/capture_height/capture_fps and the sample format in "
@@ -1658,16 +1690,55 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
         return errorResult("Camera manager is not available in this mode");
     }
 
-    const QString requested = args.value("backend").toString().trimmed().toLower();
-    if (requested.isEmpty()) {
-        return errorResult("Missing required argument: backend (\"ffmpeg\" or \"gstreamer\")");
+    const QString requestedArg = args.value("backend").toString().trimmed().toLower();
+    const QString modeArg = args.value("capture_mode").toString().trimmed().toLower();
+
+    if (requestedArg.isEmpty() && modeArg.isEmpty()) {
+        return errorResult("Missing argument: pass backend (\"ffmpeg\" / \"gstreamer\") "
+                           "and/or capture_mode (\"auto\" / \"signal\")");
+    }
+    if (!modeArg.isEmpty() && modeArg != QLatin1String("auto")
+        && modeArg != QLatin1String("signal")) {
+        return errorResult(QString("Invalid capture_mode '%1' (supported: auto, signal)")
+                               .arg(modeArg));
     }
 
+    QString requested = requestedArg;
+    if (requested.isEmpty()) {
+        // Only the capture mode changes: keep the backend that is running.
+        requested = m_cameraManager->currentBackendName();
+        if (requested.isEmpty()) {
+            requested = m_cameraManager->configuredBackendName();
+        }
+        if (requested.isEmpty()) {
+            return errorResult("No active backend; pass backend explicitly");
+        }
+    }
+
+    const QString previousMode = GlobalSetting::instance().getCaptureMode();
+    const bool modeChanged = !modeArg.isEmpty() && modeArg != previousMode;
+    if (modeChanged) {
+        GlobalSetting::instance().setCaptureMode(modeArg);
+    }
+
+    // A capture mode change needs the device to be re-opened even when the
+    // backend stays the same, so ask for a restart in that case.
+    const bool forceRestart = modeChanged
+        && requested == m_cameraManager->currentBackendName().toLower();
+
     QString error;
-    const bool ok = m_cameraManager->switchBackend(requested, &error);
+    const bool ok = m_cameraManager->switchBackend(requested, &error, forceRestart);
     const QString active = m_cameraManager->currentBackendName();
 
     if (!ok) {
+        // Do not leave the machine with a capture mode it cannot run: put the old
+        // one back and re-open capture once so the picture returns.
+        if (modeChanged) {
+            GlobalSetting::instance().setCaptureMode(previousMode);
+            if (!active.isEmpty()) {
+                m_cameraManager->switchBackend(active, nullptr, /*forceRestart=*/true);
+            }
+        }
         return errorResult(QString("Backend switch to '%1' failed: %2 (active: %3, configured: %4)")
                                .arg(requested,
                                     error.isEmpty() ? QStringLiteral("unknown error") : error,
@@ -1676,10 +1747,16 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
     }
 
     QJsonObject out;
-    out["requested"]  = requested;
-    out["active"]     = active;
-    out["configured"] = m_cameraManager->configuredBackendName();
-    out["switched"]   = true;
+    out["requested"]     = requested;
+    out["active"]        = active;
+    out["configured"]    = m_cameraManager->configuredBackendName();
+    out["capture_mode"]  = GlobalSetting::instance().getCaptureMode();
+    out["switched"]      = true;
+    const QSize capture = m_cameraManager->currentCaptureResolution();
+    if (capture.isValid()) {
+        out["capture_width"]  = capture.width();
+        out["capture_height"] = capture.height();
+    }
     out["has_frame"]  = !m_cameraManager->getLatestOriginalFrame().isNull();
     out["note"] = "Capture restarted on the same device. Frames may take a few seconds to "
                   "reappear; call video_backend_get to confirm.";

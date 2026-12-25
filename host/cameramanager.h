@@ -61,6 +61,13 @@ public:
     // Camera control - FFmpeg backend only
     void startCamera();
     void stopCamera();
+
+    // Wait (bounded) until the capture node of `device` is free again, i.e. this
+    // process holds no descriptor on it any more. Called before a backend switch
+    // hands the device to a new handler, because both backends release the node
+    // from their own streaming thread. Returns false when the node was still busy
+    // after the timeout - reported, never fatal.
+    bool confirmCaptureDeviceReleased(const QCameraDevice& device);
     
     // Image capture - uses FFmpeg backend
     void takeImage(const QString& file);
@@ -142,7 +149,10 @@ public:
     // Switch the multimedia backend at runtime: persists the preference,
     // recreates the backend handler and re-attaches the current video output
     // on the same device. Returns false and fills errorMessage on failure.
-    bool switchBackend(const QString& name, QString* errorMessage = nullptr);
+    // forceRestart re-opens capture even when the requested backend is already
+    // active, so a capture-mode change can be applied without changing backend.
+    bool switchBackend(const QString& name, QString* errorMessage = nullptr,
+                       bool forceRestart = false);
     // Mode the active backend asked the device for (invalid when unknown).
     QSize currentCaptureResolution() const;
     int currentCaptureFramerate() const;
@@ -190,7 +200,17 @@ private slots:
 private:
     // Backend handler management
     void initializeBackendHandler();
+    // Apply the session-wide QImage rendering decision to a fresh handler.
+    void applySessionFrameRenderingPreference();
     void updateBackendHandler();
+
+    // Body of switchBackend(). allowRollback is false for the rollback attempt
+    // itself, so a rollback that also fails cannot recurse forever.
+    bool applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
+                            QString* errorMessage, bool allowRollback, bool forceRestart = false);
+    // True when this build can actually create a handler for the type and the
+    // platform has a capture path for it.
+    static bool isBackendSupported(MultimediaBackendType type);
     
     // Helper method to convert Qt camera device to platform-specific device path
     QString convertCameraDeviceToPath(const QCameraDevice& device) const;
@@ -249,12 +269,12 @@ private:
     QString m_currentCameraPortChain;  // Track the port chain of current camera device
     QString m_lastActiveCameraPortChain;  // HOTPLUG FIX (修复十一): Saved port chain before deactivation
     qint64 m_lastFrameTimestamp = 0;   // Timestamp (ms since epoch) of last received frame
-    // Capture mode of the backend that was running before a runtime backend
+    // Resolution of the backend that was running before a runtime backend
     // switch. The new backend reuses it instead of its own default mode, which
     // the connected bridge may not support (MS2109 hands back a stream that does
-    // not match 1280x720 caps and the pane stays black).
+    // not match 1280x720 caps and the pane stays black). Only the size is
+    // carried over - the framerate is re-negotiated by the new backend.
     QSize m_preservedSwitchResolution;
-    int m_preservedSwitchFps = 0;
 #ifdef Q_OS_WIN
     // Media Foundation pushes decoded frames through frameReadyImage() only, so
     // keep the last one for has_frame / screenshot queries.
@@ -266,6 +286,14 @@ private:
     int m_hotplugCameraRestartRetries = 0;    // Retry counter for camera restart after hotplug
     static constexpr int MAX_HOTPLUG_CAMERA_RESTART_RETRIES = 3;
     QTimer* m_hotplugDebounceTimer = nullptr;  // Coalesces rapid hotplug events
+
+    // True while applyBackendSwitch() is running. The switch pumps the event loop
+    // (waitForFirstFrame) so a second request - an MCP call over the SSE transport,
+    // a UI click - can arrive and re-enter the switch while the old FFmpeg/GStreamer
+    // context is half torn down. Two overlapping teardowns free the same AVFrame
+    // buffers twice: measured on Arch as SIGSEGV in av_frame_free -> av_buffer_unref,
+    // with the v4l2 release callback as the top frame.
+    bool m_backendSwitchInProgress = false;
 
     // Recording management
     QString m_currentRecordingPath;  // Path to the current recording file

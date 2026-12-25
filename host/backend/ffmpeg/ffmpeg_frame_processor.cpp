@@ -307,6 +307,21 @@ QImage FFmpegFrameProcessor::ProcessWithFFmpegDecoding(AVPacket* packet, AVCodec
         }
     }
 
+    // libavdevice can hand back a frame whose buffers are owned by the capture
+    // device (the AVBufferRef release callback then lives in libavdevice and
+    // dereferences the device context). Holding that reference until the backend
+    // is destroyed - which happens long after CloseDevice() - is a use-after-free:
+    // it surfaced as "general protection fault ... in libavdevice.so" inside
+    // av_frame_free when a capture-mode change rebuilt the backend, and only on
+    // some runs because it depends on which frame is in flight at teardown.
+    // Drop the buffer references at the end of every decode and keep only the
+    // reusable AVFrame struct. avcodec_receive_frame() unrefs the frame before
+    // filling it anyway, so this costs nothing on the hot path.
+    struct FrameRefGuard {
+        AVFrame* frame;
+        ~FrameRefGuard() { if (frame) av_frame_unref(frame); }
+    } frame_ref_guard{AV_FRAME_RAW(temp_frame_)};
+
     // Send packet to decoder
     int ret = avcodec_send_packet(codec_context, packet);
     if (ret < 0) {

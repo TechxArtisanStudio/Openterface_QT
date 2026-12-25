@@ -81,24 +81,32 @@ static const char* qEventTypeName(QEvent::Type t)
     }
 }
 
-// GstVideoOverlay embedding needs a real X11 window handle. Wayland sessions
-// (including XWayland, where Qt runs as xcb but the X server is nested) either
-// expose no XID at all or lack the Xv extension used by xvimagesink, so the
-// pipeline can run without anything ever reaching the screen. In those
-// environments frames are rendered through VideoPane's QImage path instead.
+// Decides whether decoded frames are handed to a display sink (which embeds a
+// native child window through GstVideoOverlay) or painted by VideoPane.
 static bool platformRequiresFrameRenderingFallback()
 {
+    // Escape hatch for bringing the native overlay path back for a test run.
+    if (!qgetenv("OPENTERFX_GST_OVERLAY").isEmpty()) {
+        return false;
+    }
+
     const QString platform = QGuiApplication::platformName();
     if (platform.isEmpty()) {
         return false;
     }
 
-    const bool isWaylandSession = platform.contains("wayland", Qt::CaseInsensitive)
-                                  || !qgetenv("WAYLAND_DISPLAY").isEmpty();
-    const bool isXcb = platform.contains("xcb", Qt::CaseInsensitive);
-    const bool hasXDisplay = !qgetenv("DISPLAY").isEmpty();
-
-    return isWaylandSession || !isXcb || !hasXDisplay;
+    // Render through VideoPane on every platform this app runs on. Embedding a
+    // display sink needs a native child window that the sink draws into with
+    // XvShmPutImage; on a composited desktop that produces no damage the
+    // compositor can see, and once an overlay widget has been created and
+    // destroyed (a backend switch does exactly that) the pane is left with a
+    // stale native window and the picture freezes on the last frame while the
+    // pipeline keeps running at 30 fps. The QImage path the FFmpeg backend
+    // already uses has none of that: VideoPane paints the frames as pixmaps.
+    qCInfo(log_gstreamer_backend) << "Native video overlay disabled on platform"
+                                  << platform
+                                  << "- delivering GStreamer frames through VideoPane QImage rendering";
+    return true;
 }
 
 QList<int> GStreamerBackendHandler::getSupportedFrameRates(const QCameraFormat& format) const
@@ -384,9 +392,13 @@ bool GStreamerBackendHandler::createGStreamerPipeline(const QString& device, con
         return false;
     }
     
-    if (framerate <= 0) {
-        qCCritical(log_gstreamer_backend) << "Cannot create pipeline: invalid framerate" << framerate;
-        return false;
+    // framerate <= 0 means "let the device decide": the caps then carry only the
+    // size and v4l2src keeps whatever interval it negotiated. A caller that has
+    // no declared mode (a switch that only knows the previous size) must use this
+    // instead of guessing 30 - the bridge may be streaming 1080p60, where 30/1 is
+    // not an interval it offers and the pipeline never prerolls.
+    if (framerate < 0) {
+        framerate = 0;
     }
     
     m_currentDevicePath = device;
@@ -404,8 +416,11 @@ bool GStreamerBackendHandler::createGStreamerPipeline(const QString& device, con
 
     // Do not clear a fallback decision made earlier in this session (e.g. an
     // overlay embedding failure), only decide it when none has been made yet.
+    // A caller that already measured the display path failing pins the decision
+    // through setPreferFrameRendering().
     if (!m_frameRenderingFallback) {
-        m_frameRenderingFallback = m_videoPane && platformRequiresFrameRenderingFallback();
+        m_frameRenderingFallback = m_videoPane
+            && (m_preferFrameRendering || platformRequiresFrameRenderingFallback());
     }
 
     // Without native overlay support no display sink is required: frames are
@@ -502,6 +517,23 @@ bool GStreamerBackendHandler::createGStreamerPipeline(const QString& device, con
     }
     
     qCDebug(log_gstreamer_backend) << "GStreamer pipeline created and validated successfully";
+    attachJpegResyncGuard();
+
+    // Attach the capture branch while the pipeline is still in NULL. The branch
+    // has to exist for the QImage path anyway, and adding a live branch to a
+    // PLAYING pipeline makes the bin report an asynchronous state change until
+    // the new sink has prerolled. On the MS2109 bridge that window sometimes
+    // never closes: the source delivers one partial JPEG plus one whole frame
+    // and then nothing, the pipeline never prerolls, and the switch falls into
+    // the retry ladder. Building the branch here keeps the topology constant
+    // from the first state change on, which is what gst-launch does (the same
+    // pipeline, same device, 8 of 8 clean starts after the app released the
+    // node - measured on Fedora 45).
+    if (prefersFrameRendering() && !m_captureAppSink) {
+        if (!createCaptureAppSink()) {
+            qCWarning(log_gstreamer_backend) << "Could not attach the capture branch before starting";
+        }
+    }
     return true;
 }
 
@@ -518,12 +550,8 @@ QString GStreamerBackendHandler::generatePipelineString(const QString& device, c
         return generatePipelineString(device, fallbackResolution, framerate, videoSink);
     }
 
-    if (framerate <= 0) {
-        qCWarning(log_gstreamer_backend) << "Invalid framerate:" << framerate << "- using fallback 30fps";
-        return generatePipelineString(device, resolution, 30, videoSink);
-    }
-
-    // Delegate to PipelineBuilder which centralizes pipeline templates and tuning
+    // framerate 0 is valid here ("no declared mode"): the builder then leaves the
+    // interval out of the caps and the source keeps its own.
     return Openterface::GStreamer::PipelineBuilder::buildFlexiblePipeline(device, resolution, framerate, videoSink);
 }
 
@@ -579,7 +607,17 @@ bool GStreamerBackendHandler::startDirectPipeline()
     // larger initial size and then shrunk by the layout manager. X11 sinks (xvimagesink)
     // render video at the pipeline's output resolution — if the pipeline output is larger
     // than the widget, the video will be clipped.
-    if (!m_initialPipelineCreated) {
+    //
+    // That only ever applies to the *startup* pipeline. A runtime backend switch
+    // creates a brand new handler with a brand new overlay widget that is not
+    // shown yet, so a bare "!m_initialPipelineCreated" check (and any test of the
+    // overlay's own visibility) made every switch pay the delay again - while the
+    // caller was already polling for a first frame. Measured on the Mint box the
+    // pipeline had barely one second of runtime before the probe window closed,
+    // which read as "no frame", tore down a pipeline that was still prerolling
+    // and cost a rebuild. The switcher knows the window has been up and laid out
+    // for a while and says so through setLayoutSettled().
+    if (!m_initialPipelineCreated && !m_layoutSettled) {
         qCDebug(log_gstreamer_backend) << "Deferring initial pipeline creation until layout settles";
         QTimer::singleShot(1000, this, [this]() {
             if (!m_isDestructing && !m_currentDevicePath.isEmpty() && !m_initialPipelineCreated) {
@@ -603,6 +641,7 @@ bool GStreamerBackendHandler::startDirectPipeline()
         qCWarning(log_gstreamer_backend) << "createGStreamerPipeline failed";
         return false;
     }
+    m_initialPipelineCreated = true;
 
     return startGStreamerPipeline();
 }
@@ -754,12 +793,81 @@ bool GStreamerBackendHandler::startGStreamerPipeline()
 
 // startExternalGstProcess removed: ExternalGstRunner is used instead
 
+void GStreamerBackendHandler::updateNegotiatedModeFromPipeline()
+{
+#ifdef HAVE_GSTREAMER
+    if (!m_pipeline) {
+        return;
+    }
+
+    // The caller may have left the size and/or rate open (a backend switch only
+    // knows the previous size, and no framerate). Report what v4l2src settled on
+    // so capture_* is the truth instead of the request.
+    GstIterator* it = gst_bin_iterate_sources(GST_BIN(m_pipeline));
+    GValue item = G_VALUE_INIT;
+    bool looked = false;
+    bool done = false;
+    while (!done) {
+        switch (gst_iterator_next(it, &item)) {
+        case GST_ITERATOR_OK: {
+            GstElement* element = GST_ELEMENT(g_value_get_object(&item));
+            GstElementFactory* factory = element ? gst_element_get_factory(element) : nullptr;
+            const gchar* factoryName = factory
+                ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : nullptr;
+            if (factoryName && QString::fromUtf8(factoryName).startsWith(QStringLiteral("v4l2src"))) {
+                GstPad* pad = gst_element_get_static_pad(element, "src");
+                GstCaps* caps = pad ? gst_pad_get_current_caps(pad) : nullptr;
+                if (caps && gst_caps_get_size(caps) > 0) {
+                    const GstStructure* structure = gst_caps_get_structure(caps, 0);
+                    gint width = 0, height = 0, num = 0, den = 0;
+                    gst_structure_get_int(structure, "width", &width);
+                    gst_structure_get_int(structure, "height", &height);
+                    gst_structure_get_fraction(structure, "framerate", &num, &den);
+                    if (width > 0 && height > 0) {
+                        m_currentResolution = QSize(width, height);
+                        if (m_videoPane) {
+                            m_videoPane->setOriginalVideoSize(m_currentResolution);
+                        }
+                    }
+                    if (num > 0 && den > 0) {
+                        m_currentFramerate = qMax(1, qRound(static_cast<double>(num) / den));
+                    }
+                    qCInfo(log_gstreamer_backend) << "Negotiated capture mode:"
+                                                  << m_currentResolution << m_currentFramerate << "fps";
+                    looked = true;
+                }
+                if (caps) gst_caps_unref(caps);
+                if (pad) gst_object_unref(pad);
+            }
+            g_value_unset(&item);
+            break;
+        }
+        case GST_ITERATOR_RESYNC:
+            gst_iterator_resync(it);
+            break;
+        default:
+            done = true;
+            break;
+        }
+    }
+    gst_iterator_free(it);
+    if (!looked) {
+        qCDebug(log_gstreamer_backend) << "Negotiated capture mode not readable yet";
+    }
+#else
+    // no GStreamer build: nothing to read back
+#endif
+}
+
 void GStreamerBackendHandler::handlePipelineStarted(const QString& sink)
 {
     m_pipelineRunning = true;
     m_noFrameHealthTicks = 0;
+    m_asyncStateTicks = 0;
     m_capsFallbackExhausted = false;
     qCDebug(log_gstreamer_backend) << "Pipeline started successfully with sink:" << sink;
+
+    updateNegotiatedModeFromPipeline();
 
     if (!m_frameRenderingFallback) {
         qCDebug(log_gstreamer_backend) << "Attempting overlay setup after pipeline start (sink:" << sink << ")";
@@ -837,6 +945,203 @@ bool GStreamerBackendHandler::retryWithRelaxedCaps()
 #endif
 }
 
+// Start the current device on the given sink, walking the caps profiles from
+// firstProfile upwards. Shared by the sink ladder below.
+bool GStreamerBackendHandler::restartPipelineWithSink(const QString& sink, int firstProfile)
+{
+#ifdef HAVE_GSTREAMER
+    if (m_isDestructing || sink.isEmpty()) {
+        return false;
+    }
+
+    m_pipelineRunning = false;
+    m_healthCheckTimer->stop();
+
+    const QSize displaySize = m_frameRenderingFallback ? QSize()
+        : (m_pipelineDisplaySize.isValid() ? m_pipelineDisplaySize : getDisplaySizeForPipeline());
+
+    for (int profile = qMax(0, firstProfile); profile <= 3; ++profile) {
+        cleanupGStreamer();
+
+        QString createErr;
+        m_pipeline = Openterface::GStreamer::PipelineFactory::createPipeline(
+            m_currentDevicePath, m_currentResolution, m_currentFramerate, sink, createErr, displaySize, profile);
+        if (!m_pipeline) {
+            qCWarning(log_gstreamer_backend) << "Sink" << sink << "caps profile" << profile
+                                             << "could not create a pipeline:" << createErr;
+            continue;
+        }
+        m_selectedSink = sink;
+        m_selectedCapsProfile = profile;
+        m_bus = gst_element_get_bus(m_pipeline);
+
+        QString err;
+        if (!m_inProcessRunner->start(m_pipeline, 5000, &err)) {
+            qCWarning(log_gstreamer_backend) << "Sink" << sink << "caps profile" << profile
+                                             << "failed to start:" << err;
+            Openterface::GStreamer::GstHelpers::parseAndLogGstErrorMessage(m_bus, "NEXT_SINK");
+            cleanupGStreamer();
+            continue;
+        }
+
+        qCInfo(log_gstreamer_backend) << "Pipeline restarted with sink" << sink
+                                      << "caps profile" << profile;
+        handlePipelineStarted(sink);
+        return true;
+    }
+#else
+    Q_UNUSED(sink);
+    Q_UNUSED(firstProfile);
+#endif
+    return false;
+}
+
+// A display sink that never prerolled can be blocked inside its own render call
+// with the queue downstream of it full. Setting the pipeline to NULL cannot
+// interrupt that, so the V4L2 node stays streaming and the *next* pipeline (even
+// one with fakesink) is doomed to the same fate. Give the node a moment to come
+// back before the next pipeline opens it.
+static bool waitForV4l2NodeRelease(int timeoutMs)
+{
+#ifdef Q_OS_LINUX
+    const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + timeoutMs;
+    while (QDateTime::currentMSecsSinceEpoch() <= deadline) {
+        bool busy = false;
+        QDir fdDir(QStringLiteral("/proc/self/fd"));
+        const QStringList entries = fdDir.entryList(QDir::Files | QDir::System);
+        for (const QString& entry : entries) {
+            const QString target = QFile::symLinkTarget(fdDir.filePath(entry));
+            if (target.contains(QStringLiteral("/dev/video"))) {
+                busy = true;
+                break;
+            }
+        }
+        if (!busy) {
+            return true;
+        }
+        QThread::msleep(100);
+    }
+    qCWarning(log_gstreamer_backend) << "V4L2 node still open" << timeoutMs << "ms after the pipeline was stopped";
+    return false;
+#else
+    Q_UNUSED(timeoutMs);
+    return true;
+#endif
+}
+
+bool GStreamerBackendHandler::prerollStalled() const
+{
+#ifdef HAVE_GSTREAMER
+    if (!m_pipeline) {
+        return false;
+    }
+    GstState state = GST_STATE_VOID_PENDING;
+    GstState pending = GST_STATE_VOID_PENDING;
+    // A zero timeout only reads the current state; it never blocks the caller.
+    const GstStateChangeReturn ret = gst_element_get_state(m_pipeline, &state, &pending, 0);
+    if (ret != GST_STATE_CHANGE_ASYNC) {
+        return false;
+    }
+    // ASYNC towards PAUSED is preroll, and preroll is exactly where a stalled
+    // source sits forever. ASYNC towards PLAYING is normal for a live pipeline.
+    return state <= GST_STATE_PAUSED && pending == GST_STATE_PAUSED;
+#else
+    return false;
+#endif
+}
+
+bool GStreamerBackendHandler::prefersFrameRendering() const
+{
+    return m_preferFrameRendering || m_frameRenderingFallback
+           || platformRequiresFrameRenderingFallback();
+}
+
+bool GStreamerBackendHandler::switchToFrameRendering(const QString& reason)
+{
+#ifdef HAVE_GSTREAMER
+    if (m_isDestructing || !m_videoPane || m_frameRenderingFallback) {
+        return false;
+    }
+
+    qCWarning(log_gstreamer_backend) << "Switching to QImage frame rendering:" << reason;
+
+    m_frameRenderingFallback = true;
+    m_capsFallbackExhausted = false;
+    m_noFrameHealthTicks = 0;
+    m_asyncStateTicks = 0;
+
+    // Replaces the native overlay widget with the QGraphicsPixmapItem path the
+    // FFmpeg backend already uses.
+    if (!m_videoPane->isDirectFFmpegModeEnabled() || m_videoPane->isDirectGStreamerModeEnabled()) {
+        m_videoPane->enableDirectFFmpegMode(true);
+    }
+
+    // Take the failing pipeline down completely first: its sink may be stuck and
+    // still holding the device, which would starve the fakesink pipeline too.
+    stopGStreamerPipeline();
+    waitForV4l2NodeRelease(1500);
+
+    return restartPipelineWithSink(QStringLiteral("fakesink"), 0);
+#else
+    Q_UNUSED(reason);
+    return false;
+#endif
+}
+
+bool GStreamerBackendHandler::retryWithNextSink()
+{
+#ifdef HAVE_GSTREAMER
+    if (m_isDestructing || !m_pipeline || !m_inProcessRunner) {
+        return false;
+    }
+
+    // A sink that instantiates and reaches PLAYING still may not render: on an X
+    // server without the XVideo extension xvimagesink stops after the first frame
+    // and nothing downstream sees a buffer again. Relaxing the caps cannot fix
+    // that, so walk the candidate list instead and, once no display sink is left,
+    // paint the decoded frames through VideoPane (the path FFmpeg already uses).
+    const QStringList candidates = m_frameRenderingFallback
+        ? QStringList{QStringLiteral("fakesink")}
+        : Openterface::GStreamer::SinkSelector::candidateSinks(QGuiApplication::platformName());
+
+    int next = 0;
+    const int currentIdx = candidates.indexOf(m_selectedSink);
+    if (currentIdx >= 0) {
+        next = currentIdx + 1;
+    }
+
+    for (; next < candidates.size(); ++next) {
+        const QString sink = candidates.at(next);
+        if (sink == m_selectedSink) {
+            continue;
+        }
+        qCWarning(log_gstreamer_backend) << "Sink" << m_selectedSink
+                                         << "produced no frames; trying sink" << sink << "instead";
+        m_capsFallbackExhausted = false;
+        m_noFrameHealthTicks = 0;
+        // Free the node before the next pipeline opens it: a sink blocked in its
+        // render call keeps the source streaming and would starve the new one.
+        stopGStreamerPipeline();
+        waitForV4l2NodeRelease(1500);
+        if (restartPipelineWithSink(sink, 0)) {
+            return true;
+        }
+    }
+
+    if (switchToFrameRendering(QStringLiteral("no display sink produced frames"))) {
+        return true;
+    }
+
+    // Nothing worked. Stop retrying; the camera manager's frame-timeout watchdog
+    // (and the switch rollback) takes over.
+    qCWarning(log_gstreamer_backend) << "No remaining sink produced frames";
+    m_capsFallbackExhausted = true;
+    return false;
+#else
+    return false;
+#endif
+}
+
 void GStreamerBackendHandler::stopGStreamerPipeline()
 {
     qCDebug(log_gstreamer_backend) << "Stopping GStreamer pipeline";
@@ -868,6 +1173,7 @@ void GStreamerBackendHandler::stopGStreamerPipeline()
         }
         // Detach any frame probe we may have installed
         detachFrameProbe();
+        detachJpegResyncGuard();
         qCDebug(log_gstreamer_backend) << "GStreamer pipeline stopped";
     }
 #else
@@ -1674,7 +1980,32 @@ void GStreamerBackendHandler::checkPipelineHealth()
         } else if (ret == GST_STATE_CHANGE_ASYNC) {
             // Pipeline is still transitioning, this is normal - don't report as error
             qCDebug(log_gstreamer_backend) << "GStreamer pipeline state change in progress (ASYNC), current state:" << state;
+            // ...but a transition that never completes is the symptom of source
+            // caps no mode of the camera offers: the sink waits for a first
+            // buffer forever, so the "no frames while PLAYING" ladder below never
+            // runs. Relax the caps from here too, otherwise the only way out is
+            // tearing the backend down.
+            // A transition that never completes means the sink never prerolled:
+            // it is waiting for a buffer the source cannot supply, or it cannot
+            // render at all (xvimagesink into a foreign window that the FFmpeg
+            // backend's QImage layer still covers answers exactly like this).
+            // Relaxing the source caps cannot help there, so walk to the next
+            // sink - and finally to QImage rendering - instead.
+            //
+            // The threshold is deliberately longer than the 4 s the camera
+            // manager waits for its own recovery: on a backend switch that
+            // recovery goes straight to QImage rendering, and racing it with a
+            // second display sink only risks wedging the node twice.
+            ++m_asyncStateTicks;
+            if (m_asyncStateTicks >= 5 && !m_capsFallbackExhausted && retryWithNextSink()) {
+                return;
+            }
         } else if (ret == GST_STATE_CHANGE_SUCCESS && state == GST_STATE_PLAYING) {
+            m_asyncStateTicks = 0;
+            if (m_currentFramerate <= 0) {
+                // The caller left the rate open; pick up what v4l2src settled on.
+                updateNegotiatedModeFromPipeline();
+            }
             qCDebug(log_gstreamer_backend) << "GStreamer pipeline health check: OK (PLAYING)";
             // Log realtime FPS measured via pad probe (frames counted since last health check tick)
             quint64 framesSinceLast = m_frameCount.exchange(0, std::memory_order_relaxed);
@@ -1693,10 +2024,16 @@ void GStreamerBackendHandler::checkPipelineHealth()
                 // A pipeline that stays PLAYING without producing buffers
                 // usually means the source caps do not match any mode the
                 // camera advertises. Relax them before the UI reports a lost
-                // signal.
-                if (m_noFrameHealthTicks >= 3 && !m_capsFallbackExhausted
-                    && m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
-                    return;
+                // signal, then try the next sink: a sink that cannot render in
+                // this session (xvimagesink without the XVideo extension) also
+                // reports PLAYING while delivering nothing.
+                if (m_noFrameHealthTicks >= 3 && !m_capsFallbackExhausted) {
+                    if (m_selectedCapsProfile < 3 && retryWithRelaxedCaps()) {
+                        return;
+                    }
+                    if (retryWithNextSink()) {
+                        return;
+                    }
                 }
             }
         }
@@ -2070,6 +2407,7 @@ void GStreamerBackendHandler::cleanupGStreamer()
     if (m_pipeline) {
         // Detach any frame probe attached to this pipeline
         detachFrameProbe();
+        detachJpegResyncGuard();
         // Clear any overlay sink cached
         if (m_currentOverlaySink) {
             if (GST_IS_VIDEO_OVERLAY(m_currentOverlaySink))
@@ -2326,6 +2664,141 @@ void GStreamerBackendHandler::attachFrameProbe()
 
     if (videoSink) gst_object_unref(videoSink);
 }
+
+void GStreamerBackendHandler::attachJpegResyncGuard()
+{
+#ifdef HAVE_GSTREAMER
+    if (!m_pipeline || m_jpegGuardId) {
+        return;
+    }
+    // Only needed when the build has no jpegparse to resynchronise on the JPEG
+    // SOI marker. With jpegparse in the plugin set it already guarantees whole
+    // frames and this guard would only add work.
+    GstElementFactory* parseFactory = gst_element_factory_find("jpegparse");
+    if (parseFactory) {
+        gst_object_unref(parseFactory);
+        return;
+    }
+
+    GstElement* source = nullptr;
+    GstIterator* it = gst_bin_iterate_elements(GST_BIN(m_pipeline));
+    GValue item = G_VALUE_INIT;
+    gboolean done = FALSE;
+    while (!done) {
+        switch (gst_iterator_next(it, &item)) {
+        case GST_ITERATOR_OK: {
+            GstElement* el = GST_ELEMENT(g_value_get_object(&item));
+            GstElementFactory* f = gst_element_get_factory(el);
+            if (f && g_str_has_prefix(GST_OBJECT_NAME(f), "v4l2src")) {
+                source = GST_ELEMENT(gst_object_ref(el));
+                done = TRUE;
+            }
+            g_value_reset(&item);
+            break;
+        }
+        case GST_ITERATOR_RESYNC:
+            gst_iterator_resync(it);
+            break;
+        case GST_ITERATOR_ERROR:
+        case GST_ITERATOR_DONE:
+            done = TRUE;
+            break;
+        }
+    }
+    g_value_unset(&item);
+    gst_iterator_free(it);
+
+    if (!source) {
+        qCDebug(log_gstreamer_backend) << "attachJpegResyncGuard: no v4l2src in the pipeline";
+        return;
+    }
+    GstPad* srcPad = gst_element_get_static_pad(source, "src");
+    gst_object_unref(source);
+    if (!srcPad) {
+        return;
+    }
+
+    m_jpegGuardDropped = 0;
+    m_jpegGuardDone = false;
+    gst_object_ref(srcPad);
+    m_jpegGuardPad = srcPad;
+    m_jpegGuardId = gst_pad_add_probe(srcPad, GST_PAD_PROBE_TYPE_BUFFER,
+                                      (GstPadProbeCallback)GStreamerBackendHandler::jpeg_resync_probe_cb,
+                                      this, nullptr);
+    if (!m_jpegGuardId) {
+        gst_object_unref(m_jpegGuardPad);
+        m_jpegGuardPad = nullptr;
+        qCWarning(log_gstreamer_backend) << "attachJpegResyncGuard: could not add the probe";
+    } else {
+        qCDebug(log_gstreamer_backend) << "attachJpegResyncGuard: watching the first source buffers";
+    }
+#endif
+}
+
+void GStreamerBackendHandler::detachJpegResyncGuard()
+{
+#ifdef HAVE_GSTREAMER
+    if (m_jpegGuardPad && m_jpegGuardId) {
+        gst_pad_remove_probe(m_jpegGuardPad, m_jpegGuardId);
+    }
+    m_jpegGuardId = 0;
+    if (m_jpegGuardPad) {
+        gst_object_unref(m_jpegGuardPad);
+        m_jpegGuardPad = nullptr;
+    }
+#endif
+}
+
+#ifdef HAVE_GSTREAMER
+GstPadProbeReturn GStreamerBackendHandler::jpeg_resync_probe_cb(GstPad* pad, GstPadProbeInfo* info,
+                                                               gpointer user_data)
+{
+    Q_UNUSED(pad);
+    auto* self = static_cast<GStreamerBackendHandler*>(user_data);
+    if (!self || self->m_jpegGuardDone) {
+        return GST_PAD_PROBE_OK;
+    }
+
+    GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (!buffer) {
+        return GST_PAD_PROBE_OK;
+    }
+    GstMapInfo map;
+    if (!gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+        return GST_PAD_PROBE_OK;
+    }
+    const gsize size = map.size;
+    const bool complete = size >= 4 && map.data[0] == 0xFF && map.data[1] == 0xD8
+                          && map.data[size - 2] == 0xFF && map.data[size - 1] == 0xD9;
+    gst_buffer_unmap(buffer, &map);
+
+    if (complete) {
+        self->m_jpegGuardDone = true;
+        if (self->m_jpegGuardDropped) {
+            qCInfo(log_gstreamer_backend) << "JPEG resync: dropped" << self->m_jpegGuardDropped
+                                          << "partial buffer(s) before the first whole frame";
+        }
+        return GST_PAD_PROBE_OK;
+    }
+
+    // A bridge starts streaming wherever it happens to be in the signal, so the
+    // first buffer can be the tail of a frame. jpegdec does not resynchronise
+    // without jpegparse: it keeps that partial data and waits for the rest of
+    // the frame, which needs more buffers than the v4l2 pool holds - the source
+    // then blocks forever in DQBUF with no error on the bus. Measured on the
+    // Mint box: exactly three buffers produced, then silence, on roughly half of
+    // the pipeline creations. Dropping the partial buffer hands it straight back
+    // to the pool (GST_PAD_PROBE_DROP releases it) and lets the decoder start on
+    // a whole frame. Give up after a few so a stream that never produces a whole
+    // frame behaves as before instead of starving.
+    if (++self->m_jpegGuardDropped > 10) {
+        self->m_jpegGuardDone = true;
+        qCWarning(log_gstreamer_backend) << "JPEG resync: no whole frame in the first buffers, giving up";
+        return GST_PAD_PROBE_OK;
+    }
+    return GST_PAD_PROBE_DROP;
+}
+#endif
 
 void GStreamerBackendHandler::detachFrameProbe()
 {

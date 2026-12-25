@@ -5,6 +5,7 @@
 #   - RPM  (%install)  installs this file as /usr/lib/udev/rules.d/99-openterfaceqt.rules
 #   - DEB  (postinst)  writes an equivalent inline copy to
 #                      /etc/udev/rules.d/51-openterface.rules
+#   - Gentoo (ebuild)  calls udev_dorules on ${S}/packaging/openterfaceqt-udev.rules
 # Keep those copies in sync when editing this file.
 #
 # TAG+="uaccess" asks udev to grant an ACL to the *locally logged-in* user on
@@ -21,9 +22,19 @@
 # token is a no-op there and simply keeps both generations working.
 # Removing these rules only makes the app fall back to "permission denied".
 
-# --- Video capture chip (MS2109) ---------------------------------------------
+# --- Video capture chip (MS2109) — Mini-KVM -----------------------------------
 SUBSYSTEM=="usb", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess", RUN{builtin}+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", TAG+="uaccess", RUN{builtin}+="uaccess"
+
+# --- Video capture chip — KVM-GO (345f:2109, 345f:2132) ----------------------
+# Same MS2109/MS2130S family as above, but under Openterface's own vendor id.
+# The hidraw node is not optional: resolution, frame rate and the MS2109
+# register block are read and written over HID, so without these two lines the
+# video preview works but the app cannot query or change the capture mode.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="2109", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="2109", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="2132", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="2132", TAG+="uaccess", RUN{builtin}+="uaccess"
 
 # --- Serial adapter / CH9329 keyboard-mouse bridge (1a86:7523) ---------------
 # Two different nodes must be tagged for the same physical device:

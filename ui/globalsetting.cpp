@@ -371,6 +371,22 @@ QString GlobalSetting::getHardwareAcceleration() const {
     return hwAccel;
 }
 
+void GlobalSetting::setCaptureMode(const QString &mode) {
+    const QString normalized = mode.trimmed().toLower();
+    m_settings.setValue("video/captureMode",
+                        normalized == QLatin1String("signal") ? "signal" : "auto");
+    m_settings.sync();  // Ensure the setting is written immediately
+}
+
+QString GlobalSetting::getCaptureMode() const {
+    const QString mode = m_settings.value("video/captureMode", "auto").toString().toLower();
+    return mode == QLatin1String("signal") ? "signal" : "auto";
+}
+
+bool GlobalSetting::isSignalCaptureMode() const {
+    return getCaptureMode() == QLatin1String("signal");
+}
+
 void GlobalSetting::setScalingQuality(const QString &quality) {
     m_settings.setValue("video/scalingQuality", quality);
     m_settings.sync();

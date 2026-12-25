@@ -46,6 +46,13 @@
 OPF_LOGGING_CATEGORY(log_ui_camera, "opf.ui.camera")
 OPF_LOGGING_CATEGORY(log_backend, "opf.backend")
 
+namespace {
+// Set once a switch showed that the GStreamer display path cannot deliver a
+// frame in this session. Scoped to the process: a new launch probes again, so a
+// transient failure (a busy bus, a sleeping monitor) is not remembered for ever.
+bool g_gstreamerPrefersFrameRendering = false;
+}
+
 CameraManager::CameraManager(QObject *parent)
     : QObject(parent), m_graphicsVideoOutput(nullptr), m_video_width(0), m_video_height(0)
 {
@@ -457,6 +464,100 @@ QString backendIdString(MultimediaBackendType type)
     }
 }
 
+// How many descriptors this process still has open on a V4L2 node. An empty
+// path counts every capture node the process holds.
+#ifdef Q_OS_LINUX
+static int openV4l2DescriptorCount(const QString& devicePath = QString())
+{
+    int count = 0;
+    const QDir fdDir(QStringLiteral("/proc/self/fd"));
+    const QStringList entries = fdDir.entryList(QDir::Files | QDir::System
+                                                | QDir::NoDotAndDotDot);
+    for (const QString& entry : entries) {
+        const QString target = QFile::symLinkTarget(fdDir.filePath(entry));
+        if (!target.startsWith(QLatin1String("/dev/video"))) {
+            continue;
+        }
+        // /proc/self/fd/<n> resolves to the node path itself. A demuxer that
+        // opened "/dev/video0" shows exactly that, but a bind mount or a
+        // symlinked node resolves differently, so also accept a full match on
+        // the resolved name only - never a prefix, or video1 would mask video10.
+        if (!devicePath.isEmpty() && target != devicePath) {
+            continue;
+        }
+        ++count;
+    }
+    return count;
+}
+
+// Both backends release the device from their own streaming thread, and neither
+// joins that thread on stop (FFmpegBackendHandler::stopDirectCapture() must not
+// block the UI on a dead USB device). Opening /dev/videoN again while the old
+// descriptor is still alive lets v4l2src negotiate its caps but never receive a
+// buffer: the pipeline stays in PAUSED with an ASYNC transition, the first-frame
+// wait fails, the retry races the same way and the switch rolls back.
+//
+// So wait (bounded) until this process has no descriptor left on the node
+// instead of guessing a sleep, then let the node stay quiet for a moment before
+// the next backend opens it. The wait deliberately does *not* probe the node by
+// opening it: on the MS2109 bridge an extra open/close in this window wedges the
+// next STREAMON, and every ffmpeg -> gstreamer switch then needed the retry
+// ladder (measured on Fedora 45: 3 of 3 first attempts failed with the probe,
+// against 1 of 4 without it). Watching /proc/self/fd is passive and sees the
+// same release.
+//
+// The quiet period is not padding: uvcvideo has to send a zero-bandwidth commit
+// when the stream stops and negotiate the alt setting again when it starts, and
+// a node reopened a few dozen milliseconds after the previous close stalls in
+// STREAMON on some hosts (Fedora 45, MS2109 at 1080p), delivering one partial
+// JPEG and then nothing. OPENTERFX_V4L2_SETTLE_MS overrides the default when a
+// host needs more room.
+static int v4l2ReleaseSettleMs()
+{
+    static const int settleMs = []() {
+        bool ok = false;
+        const int value = qEnvironmentVariableIntValue("OPENTERFX_V4L2_SETTLE_MS", &ok);
+        if (ok && value >= 0 && value <= 5000) {
+            return value;
+        }
+        return 250;
+    }();
+    return settleMs;
+}
+
+static bool waitForV4l2Release(const QString& devicePath, int timeoutMs,
+                               qint64* waitedMs = nullptr, int settleMs = -1)
+{
+    const int quietMs = settleMs < 0 ? v4l2ReleaseSettleMs() : settleMs;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        if (openV4l2DescriptorCount(devicePath) != 0) {
+            QThread::msleep(20);
+            continue;
+        }
+
+        // The descriptor is gone, which means close() has been called. Leave the
+        // node alone for the settle period, then re-check: a backend that restarts
+        // its own capture in between (hotplug) must be seen, not raced.
+        if (quietMs > 0) {
+            QThread::msleep(quietMs);
+        }
+        if (openV4l2DescriptorCount(devicePath) == 0) {
+            if (waitedMs) {
+                *waitedMs = timer.elapsed();
+            }
+            return true;
+        }
+    }
+
+    if (waitedMs) {
+        *waitedMs = timer.elapsed();
+    }
+    return false;
+}
+#endif
+
 } // namespace
 
 // Spin the event loop briefly so backend worker threads / pull timers can
@@ -469,6 +570,25 @@ static bool waitForFirstFrame(CameraManager* manager, int timeoutMs)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         if (!manager->getLatestOriginalFrame().isNull()) {
             return true;
+        }
+        // Stop early when the pipeline proves it cannot deliver. GStreamer
+        // reports PLAYING while the state change is still ASYNC in PAUSED when
+        // the UVC source never prerolled - measured on the MS2109 bridge right
+        // after FFmpeg released the device, where it then stays wedged for good.
+        // Waiting out the full timeout for a sample that cannot come only makes
+        // the switch slower. The grace period is short on purpose: every attempt
+        // that did preroll here delivered in 0.06-0.5 s, and a wedged one never
+        // did at all, so a longer wait only delays the retry that fixes it.
+        if (timer.elapsed() > 900) {
+#ifndef Q_OS_WIN
+            if (GStreamerBackendHandler* gst = manager->getGStreamerBackend()) {
+                if (gst->prerollStalled()) {
+                    qCInfo(log_ui_camera) << "GStreamer pipeline stuck before preroll after"
+                                          << timer.elapsed() << "ms - recreating it instead of waiting";
+                    return false;
+                }
+            }
+#endif
         }
         QThread::msleep(20);
     }
@@ -504,32 +624,95 @@ QString CameraManager::currentCaptureFormatName() const
     return m_backendHandler ? m_backendHandler->captureFormatName() : QString();
 }
 
-bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
+bool CameraManager::isBackendSupported(MultimediaBackendType type)
 {
-    const QString target = name.trimmed().toLower();
-    const MultimediaBackendType wanted = MultimediaBackendFactory::parseBackendType(target);
-
-    if (wanted == MultimediaBackendType::Unknown) {
-        if (errorMessage) {
-            *errorMessage = QStringLiteral("Unsupported backend '%1' (supported: ffmpeg, gstreamer)")
-                                .arg(name);
-        }
-        return false;
-    }
-
 #ifdef Q_OS_WIN
     // Windows links two capture paths: FFmpeg (DirectShow) and Media Foundation.
     // GStreamer and the legacy Qt paths are not available on this platform.
-    if (wanted != MultimediaBackendType::FFmpeg
-        && wanted != MultimediaBackendType::MediaFoundation) {
+    return type == MultimediaBackendType::FFmpeg || type == MultimediaBackendType::MediaFoundation;
+#else
+    // Only these two handlers are compiled with a working V4L2 capture path.
+    // QtMultimediaBackendHandler exists in the tree but cannot open the device
+    // (its Qt Multimedia plugin has no v4l2 camera backend on a stock build), so
+    // selecting it would leave the window without any picture.
+    return type == MultimediaBackendType::FFmpeg || type == MultimediaBackendType::GStreamer;
+#endif
+}
+
+bool CameraManager::switchBackend(const QString& name, QString* errorMessage, bool forceRestart)
+{
+    // A switch pumps the event loop while it waits for the first frame, so the
+    // same request can arrive again from the MCP transport before the previous
+    // one finished. Letting both run tears the capture down twice and frees the
+    // same frame buffers twice - a segfault inside av_frame_free on Arch. Reject
+    // the nested call and let the caller report "busy".
+    if (m_backendSwitchInProgress) {
+        qCWarning(log_ui_camera) << "Ignoring a nested backend switch to" << name
+                                 << "- one is already in progress";
         if (errorMessage) {
-            *errorMessage = QStringLiteral("Unsupported backend '%1' on Windows "
-                                           "(supported: ffmpeg, mediafoundation)")
-                                .arg(name);
+            *errorMessage = QStringLiteral("another backend switch is already in progress");
         }
         return false;
     }
+    struct SwitchGuard {
+        bool& flag;
+        explicit SwitchGuard(bool& f) : flag(f) { flag = true; }
+        ~SwitchGuard() { flag = false; }
+    } guard(m_backendSwitchInProgress);
+
+    const QString target = name.trimmed().toLower();
+    return applyBackendSwitch(MultimediaBackendFactory::parseBackendType(target), name,
+                              errorMessage, /*allowRollback=*/true, forceRestart);
+}
+
+// Push the session-wide "no display sink here" decision into a freshly created
+// handler, if this session has already measured it.
+void CameraManager::applySessionFrameRenderingPreference()
+{
+#ifdef Q_OS_LINUX
+    if (!g_gstreamerPrefersFrameRendering) {
+        return;
+    }
+    if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
+        qCInfo(log_ui_camera) << "Reusing the QImage rendering path this session settled on";
+        gst->setPreferFrameRendering(true);
+    }
 #endif
+}
+
+bool CameraManager::applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
+                                       QString* errorMessage, bool allowRollback,
+                                       bool forceRestart)
+{
+    const QString target = requestedName.trimmed().toLower();
+#ifdef Q_OS_WIN
+    const QString supportedList = QStringLiteral("ffmpeg, mediafoundation");
+#else
+    const QString supportedList = QStringLiteral("ffmpeg, gstreamer");
+#endif
+
+    if (wanted == MultimediaBackendType::Unknown) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Unsupported backend '%1' (supported: %2)")
+                                .arg(requestedName, supportedList);
+        }
+        return false;
+    }
+
+    // parseBackendType() also accepts the legacy Qt names. They parse to a known
+    // enum value, so they used to slip past the check above: the handler was
+    // created, could not capture, the preference had already been persisted and
+    // the *next* launch picked the same dead backend. Reject them before anything
+    // is torn down or written to the settings file.
+    if (!isBackendSupported(wanted)) {
+        if (errorMessage) {
+            *errorMessage = QStringLiteral("Backend '%1' is not available in this build "
+                                           "(supported: %2)")
+                                .arg(requestedName, supportedList);
+        }
+        return false;
+    }
+
     const MultimediaBackendType current = m_backendHandler
         ? m_backendHandler->getBackendType()
         : MultimediaBackendType::Unknown;
@@ -537,32 +720,62 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
     // Persist first so a freshly created handler (and the next launch) picks it up.
     GlobalSetting::instance().setMediaBackend(target);
 
-    if (m_backendHandler && current == wanted) {
+    if (m_backendHandler && current == wanted && !forceRestart) {
         qCInfo(log_ui_camera) << "Multimedia backend already" << backendIdString(wanted)
                               << "- nothing to switch";
         return true;
     }
 
-    qCInfo(log_ui_camera) << "Switching multimedia backend"
-                          << backendIdString(current) << "->" << backendIdString(wanted);
+    if (forceRestart && m_backendHandler && current == wanted) {
+        qCInfo(log_ui_camera) << "Restarting capture on" << backendIdString(wanted)
+                              << "to apply the capture mode change";
+    } else {
+        qCInfo(log_ui_camera) << "Switching multimedia backend"
+                              << backendIdString(current) << "->" << backendIdString(wanted);
+    }
 
-    // Remember the mode the running backend actually negotiated. GStreamer's
+    // Remember the mode the running backend actually opened. GStreamer's
     // direct-capture path otherwise falls back to its built-in 1280x720 default,
     // and a bridge that is streaming 1080p (MS2109) then returns data that does
     // not match those caps: jpegdec reports "Not a JPEG file" and the pipeline
     // never prerolls.
-    const int activeWidth = GlobalVar::instance().getCaptureWidth();
-    const int activeHeight = GlobalVar::instance().getCaptureHeight();
-    const int activeFps = GlobalVar::instance().getCaptureFps();
-    if (activeWidth > 0 && activeHeight > 0) {
-        m_preservedSwitchResolution = QSize(activeWidth, activeHeight);
-        m_preservedSwitchFps = activeFps > 0 ? activeFps : 0;
-        qCInfo(log_ui_camera) << "Preserving capture mode across the switch:"
-                              << m_preservedSwitchResolution << m_preservedSwitchFps;
+    //
+    // Use the handler's own mode, not GlobalVar: GlobalVar carries the *signal*
+    // mode reported over HID (e.g. 1024x768), which is not what FFmpeg opened in
+    // capture_mode=auto (it opens the device maximum, 1920x1080).
+    // Only the resolution is carried over. The framerate deliberately is not:
+    // currentCaptureFramerate() is a *measurement* (FFmpeg counts frames over a
+    // 5 s window), not a mode the camera advertises. Pinning it into
+    // "image/jpeg,width=...,height=...,framerate=N/1" makes v4l2src fail to
+    // negotiate whenever the measured value is not a discrete interval the
+    // device offers (e.g. 59 fps at 1920x1080 on the MS2109), which costs a full
+    // teardown, a retry ladder and a rollback instead of a fast switch. The new
+    // backend leaves the interval to the device (framerate 0) in every capture
+    // mode, including capture_mode=signal, whose HID rate describes the source
+    // signal rather than the capture bridge.
+    QSize activeMode = currentCaptureResolution();
+    if (!activeMode.isValid()) {
+        activeMode = QSize(GlobalVar::instance().getInputWidth(),
+                           GlobalVar::instance().getInputHeight());
+    }
+    if (activeMode.isValid() && activeMode.width() > 0 && activeMode.height() > 0) {
+        m_preservedSwitchResolution = activeMode;
+        qCInfo(log_ui_camera) << "Preserving capture resolution across the switch:"
+                              << m_preservedSwitchResolution << "(framerate is re-negotiated)";
     } else {
         m_preservedSwitchResolution = QSize();
-        m_preservedSwitchFps = 0;
     }
+
+    // Snapshot the device tracking state before the teardown. Stopping the old
+    // backend can run through onFFmpegCaptureError(), which clears
+    // m_currentCameraDevice / m_currentCameraDeviceId; the restart below re-opens
+    // the same device but does not always put those members back. Without this
+    // snapshot hasActiveCameraDevice() and isCameraStreaming() keep reporting "no
+    // camera" (and recording / hotplug refuse to work) although frames flow.
+    const QCameraDevice previousDevice = m_currentCameraDevice;
+    const QString previousDeviceId = m_currentCameraDeviceId;
+    const QString previousPortChain = m_currentCameraPortChain;
+    const bool hadActiveDevice = hasActiveCameraDevice();
 
     // Tear down the current capture and handler.
     stopCamera();
@@ -578,6 +791,21 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
         }
         return false;
     }
+
+    // Once this session has proved that the display path cannot deliver a frame
+    // here, stop paying for the probe on every later switch: a fresh handler
+    // that renders through VideoPane switches in about a second, while waiting
+    // for a display sink that never prerolls costs the full frame timeout.
+    applySessionFrameRenderingPreference();
+
+    // A switch happens with the window up and laid out, so the new handler can
+    // build its pipeline straight away instead of paying the startup delay for a
+    // layout that settled minutes ago (see startDirectPipeline()).
+#ifndef Q_OS_WIN
+    if (GStreamerBackendHandler* gst = getGStreamerBackend()) {
+        gst->setLayoutSettled(true);
+    }
+#endif
 
     // Reset the render mode flags so the new backend wires its own path.
     if (m_videoPane) {
@@ -596,22 +824,121 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
         return false;
     };
 
+    // Do not hand the node to the new backend while the old capture thread is
+    // still tearing it down: v4l2src then negotiates its caps and waits for a
+    // buffer that never comes, which is what made the first ffmpeg -> gstreamer
+    // switch on Fedora 45 sit through the whole ladder and roll back. Confirm
+    // the release here, once, before anything opens the device again.
+    confirmCaptureDeviceReleased(previousDevice);
+
     bool ok = startCaptureNow();
 
     // Some backends create their pipeline fine but deliver no buffers on the
     // first attempt right after the previous backend released the device
     // (observed with GStreamer on V4L2). Retry the capture once before giving up.
-    if (ok && !waitForFirstFrame(this, 4000)) {
-        qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
-                                 << "- restarting capture once";
-        stopCamera();
-        if (m_videoPane) {
-            m_videoPane->enableDirectFFmpegMode(false);
-            m_videoPane->enableDirectGStreamerMode(false);
+    // A start that already reported failure needs the same ladder as one that
+    // started but delivered nothing. On Fedora 45's first switch after launch
+    // the handler's own preroll bail-out made startCaptureNow() return false, so
+    // this block was skipped entirely: the switch fell through to the single
+    // restart below and rolled back after 9.8 s, while the very next switch to
+    // GStreamer took 0.4 s.
+    const bool started = ok && waitForFirstFrame(this, 2500);
+    if (!started) {
+        // GStreamer has a second path that does not depend on a display sink
+        // rendering into the overlay window: fakesink plus the appsink branch,
+        // with VideoPane painting the frames the way FFmpeg does. Measured on
+        // the Mint box, rebuilding the pipeline inside the handler that just
+        // failed is unreliable (the stuck sink keeps something wedged), while a
+        // fresh handler started on the frame-rendering path is; so tear the
+        // handler down and build a new one that skips the display sink.
+        bool recovered = false;
+        if (wanted == MultimediaBackendType::GStreamer) {
+            qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
+                                     << "- restarting it on the QImage rendering path";
+            // The very first start on the QImage path is itself a coin flip on
+            // this device: measured about one attempt in two produces no buffer
+            // within the wait, and the next one always did. Rebuild and try
+            // again rather than rolling the whole switch back.
+            g_gstreamerPrefersFrameRendering = true;
+            // A pipeline that delivers anything delivers its first sample well
+            // inside a second; one that does not never recovers however long it
+            // is left alone. So probe shorter on retries instead of paying the
+            // full timeout three times: a wedged attempt then costs 1.8 s, and
+            // the whole ladder still fits in a switch.
+            for (int attempt = 1; attempt <= 3 && !recovered; ++attempt) {
+                if (attempt > 1) {
+                    qCInfo(log_ui_camera) << "Retrying the QImage rendering path, attempt" << attempt;
+                }
+                // Tear the previous attempt down here, not at the end of the
+                // loop: after the last attempt the end-of-loop teardown left
+                // m_backendHandler null, the fallback restart below then logged
+                // "No backend handler available" and could never run, so a
+                // switch that merely needed one more try always rolled back.
+                if (m_backendHandler) {
+                    stopCamera();
+                    disconnect(m_backendHandler.get(), nullptr, this, nullptr);
+                    m_backendHandler.reset();
+                }
+                initializeBackendHandler();
+#ifndef Q_OS_WIN
+                GStreamerBackendHandler* gst = getGStreamerBackend();
+                if (!gst) {
+                    break;
+                }
+                gst->setPreferFrameRendering(true);
+                gst->setLayoutSettled(true);
+#else
+                // Windows builds no GStreamer handler (see CMakeLists: GStreamer
+                // is Linux only), so there is nothing to prepare here. Keep the
+                // break: this ladder is entered only for the GStreamer backend,
+                // which this platform can never provide.
+                break;
+#endif
+                if (m_videoPane) {
+                    m_videoPane->enableDirectFFmpegMode(false);
+                    m_videoPane->enableDirectGStreamerMode(false);
+                }
+                // Confirm the UVC node is really free before reopening it. A fixed
+                // sleep assumed the previous attempt was torn down by then; when it
+                // was not, this attempt negotiated and then starved exactly like the
+                // one before it, and every retry burned its full timeout.
+                confirmCaptureDeviceReleased(previousDevice);
+                recovered = startCaptureNow() && waitForFirstFrame(this, 1800);
+            }
+            if (recovered) {
+                qCInfo(log_ui_camera) << "Capture recovered on" << backendIdString(wanted)
+                                      << "through QImage frame rendering";
+            }
         }
-        ok = startCaptureNow();
-        if (ok) {
-            ok = waitForFirstFrame(this, 4000);
+        if (!recovered) {
+            qCWarning(log_ui_camera) << "No frame after switching to" << backendIdString(wanted)
+                                     << "- restarting capture once";
+            stopCamera();
+            if (m_videoPane) {
+                m_videoPane->enableDirectFFmpegMode(false);
+                m_videoPane->enableDirectGStreamerMode(false);
+            }
+            confirmCaptureDeviceReleased(previousDevice);
+            ok = startCaptureNow();
+            if (ok) {
+                ok = waitForFirstFrame(this, 4000);
+            }
+        }
+    }
+
+    if (ok) {
+        // Put the tracking state back if the teardown cleared it (see snapshot).
+        if (m_currentCameraDevice.isNull() && !previousDevice.isNull()) {
+            m_currentCameraDevice = previousDevice;
+            m_currentCameraDeviceId = previousDeviceId;
+            qCInfo(log_ui_camera) << "Restored camera tracking state after the switch:"
+                                  << previousDevice.description();
+        }
+        if (m_currentCameraPortChain.isEmpty() && !previousPortChain.isEmpty()) {
+            m_currentCameraPortChain = previousPortChain;
+        }
+        if (!hadActiveDevice && hasActiveCameraDevice()) {
+            emit cameraActiveChanged(true);
         }
     }
 
@@ -621,13 +948,31 @@ bool CameraManager::switchBackend(const QString& name, QString* errorMessage)
     // The switch is over: later capture starts (hotplug, device change) go back
     // to selecting their own mode.
     m_preservedSwitchResolution = QSize();
-    m_preservedSwitchFps = 0;
 
-    if (!ok && errorMessage) {
-        *errorMessage = QStringLiteral("Backend '%1' is active but capture could not be restarted")
-                            .arg(target);
+    if (ok) {
+        return true;
     }
-    return ok;
+
+    // Do not leave the machine on a backend it cannot run: the preference is
+    // already persisted, so a failed switch would also break the next launch.
+    bool rolledBack = false;
+    if (allowRollback && current != MultimediaBackendType::Unknown && current != wanted) {
+        qCWarning(log_ui_camera) << "Backend" << backendIdString(wanted)
+                                 << "cannot capture here - rolling back to"
+                                 << backendIdString(current);
+        rolledBack = applyBackendSwitch(current, backendIdString(current), nullptr,
+                                        /*allowRollback=*/false);
+    }
+
+    if (errorMessage) {
+        *errorMessage = rolledBack
+            ? QStringLiteral("Backend '%1' is not usable on this machine (capture did not "
+                             "start); rolled back to '%2'")
+                  .arg(target, backendIdString(current))
+            : QStringLiteral("Backend '%1' is active but capture could not be restarted")
+                  .arg(target);
+    }
+    return false;
 }
 
 #ifdef Q_OS_WIN
@@ -1002,6 +1347,40 @@ void CameraManager::startCamera()
     }
 }
 
+bool CameraManager::confirmCaptureDeviceReleased(const QCameraDevice& device)
+{
+#ifdef Q_OS_LINUX
+    // Resolve the node before the caller's teardown can clear the device: the
+    // interesting window is right after the *previous* backend stopped, when
+    // m_currentCameraDevice may already be gone.
+    const QString path = device.isNull() ? QString()
+                                         : convertCameraDeviceToPath(device);
+    qint64 waited = 0;
+    const bool released = waitForV4l2Release(path, 2000, &waited);
+    if (released) {
+        // The settle period makes every successful wait at least
+        // v4l2ReleaseSettleMs() long, so only report waits that went past it.
+        if (waited > v4l2ReleaseSettleMs() + 200) {
+            qCInfo(log_ui_camera) << "Capture device"
+                                  << (path.isEmpty() ? QStringLiteral("/dev/video*") : path)
+                                  << "released after" << waited << "ms";
+        }
+    } else {
+        // Reported, not fatal: the next backend still gets its chance, and a
+        // start that then fails is handled by the switch's retry ladder.
+        qCWarning(log_ui_camera) << "Capture device"
+                                 << (path.isEmpty() ? QStringLiteral("/dev/video*") : path)
+                                 << "still busy" << waited << "ms after the previous backend"
+                                 << "stopped (" << openV4l2DescriptorCount(path)
+                                 << "descriptor(s) open) - starting the next backend anyway";
+    }
+    return released;
+#else
+    Q_UNUSED(device);
+    return true;
+#endif
+}
+
 void CameraManager::stopCamera()
 {
     qCDebug(log_ui_camera) << "Stopping camera with FFmpeg backend";
@@ -1026,6 +1405,20 @@ void CameraManager::stopCamera()
             m_backendHandler->stopCamera();
             emit cameraActiveChanged(false);
             qCDebug(log_ui_camera) << "FFmpeg backend camera stopped successfully";
+#ifdef Q_OS_LINUX
+            // The capture thread and its device descriptor outlive stopCamera();
+            // whoever starts the next capture needs the node free. 2 s is a hard
+            // ceiling so a wedged thread can never freeze the UI here, and no
+            // settle time is spent: this is a diagnostic, the switch path calls
+            // confirmCaptureDeviceReleased() with the quiet period before it opens
+            // the node again.
+            qint64 waited = 0;
+            if (!waitForV4l2Release(QString(), 2000, &waited, 0)) {
+                qCWarning(log_ui_camera) << "Device still open"
+                                         << openV4l2DescriptorCount() << "time(s)"
+                                         << waited << "ms after stopping the capture";
+            }
+#endif
         } else {
             qCWarning(log_ui_camera) << "No backend handler available";
         }
@@ -1628,9 +2021,11 @@ bool CameraManager::switchToCameraDevice(const QCameraDevice &cameraDevice, cons
             }
             gstHandler->setCurrentDevice(devicePath);
             // Ensure the GStreamer backend has sensible defaults for resolution and framerate
-            // if none were explicitly set by the caller. Use 1920x1080@30 as a safe default.
+            // if none were explicitly set by the caller. 1920x1080 is a safe size; the
+            // framerate stays 0 so the caps constrain only the size and the device keeps
+            // its own interval (a hardcoded 30 fails on a target that streams 25 or 60).
             QSize defaultResolution(1920, 1080);
-            int defaultFramerate = 30;
+            int defaultFramerate = 0;
             gstHandler->setResolutionAndFramerate(defaultResolution, defaultFramerate);
             qCDebug(log_ui_camera) << "GStreamer default resolution/framerate set to" << defaultResolution << defaultFramerate;
             qCDebug(log_ui_camera) << "Set device path in GStreamer backend:" << devicePath;
@@ -2171,9 +2566,23 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
 
                 // Get device path and configuration via helper
                 QString devicePath;
-                QSize resolution(0, 0); // Auto-detect maximum resolution  
+                // Default: let FFmpeg pick the largest mode the device offers
+                // (1920x1080 for the MS2109 bridge). In "signal" capture mode the
+                // target's own mode is requested instead, so the pipeline decodes
+                // 1024x768 natively instead of receiving the bridge's upscale.
+                QSize resolution(0, 0);
                 int framerate = 0; // Default to auto-detect
-                
+
+                if (GlobalSetting::instance().isSignalCaptureMode()) {
+                    const QSize desired(GlobalVar::instance().getInputWidth(),
+                                        GlobalVar::instance().getInputHeight());
+                    if (desired.isValid() && desired.width() > 0 && desired.height() > 0) {
+                        resolution = desired;
+                        qCDebug(log_ui_camera) << "Capture mode 'signal': requesting"
+                                               << resolution << "instead of the device maximum";
+                    }
+                }
+
                 // Try to get user-configured framerate from GlobalVar (set via videopage)
                 int configuredFps = GlobalVar::instance().getCaptureFps();
                 if (configuredFps > 0) {
@@ -2274,8 +2683,21 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
     if (isGStreamerBackend() && m_backendHandler) {
         auto* gstHandler = qobject_cast<GStreamerBackendHandler*>(m_backendHandler.get());
         if (gstHandler) {
-            // Enable direct GStreamer mode in VideoPane
-            videoPane->enableDirectGStreamerMode(true);
+            // Two render paths exist. With a display sink the frames go to a
+            // native child window that the sink draws into, so the pane has to
+            // offer it one (direct GStreamer mode). Without one (fakesink plus
+            // the appsink pull timer) the pane paints the frames itself exactly
+            // like the FFmpeg backend does - and in that case it must stay a
+            // plain Qt widget: a native overlay child would cover the painted
+            // pane and freeze the picture on whatever it last showed.
+            if (gstHandler->prefersFrameRendering()) {
+                qCDebug(log_ui_camera) << "GStreamer renders through VideoPane: keeping the pane in QImage mode";
+                videoPane->enableDirectGStreamerMode(false);
+                videoPane->enableDirectFFmpegMode(true);
+            } else {
+                // Enable direct GStreamer mode in VideoPane
+                videoPane->enableDirectGStreamerMode(true);
+            }
 
             // Set VideoPane as GStreamer video output for direct rendering
             gstHandler->setVideoOutput(videoPane);
@@ -2298,17 +2720,32 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
                 gstHandler->setCurrentDevicePortChain(detectedPortChain);
                 gstHandler->setCurrentDevice(devicePath);
                 // Ensure the GStreamer backend has sensible defaults for resolution and framerate
-                // if not otherwise configured. Use 1280x720@30 as a safe default, but keep the
-                // mode of the backend we are switching away from when we have one.
+                // if not otherwise configured. 1280x720 is a safe default size, and the
+                // framerate is always left to the device (0): the rate the target reports
+                // over HID describes the *target's* mode, not what the bridge streams, so
+                // pinning it makes v4l2src pick an interval the device may not offer.
                 QSize defaultResolution(1280, 720);
-                int defaultFramerate = 30;
-                if (m_preservedSwitchResolution.isValid()) {
-                    defaultResolution = m_preservedSwitchResolution;
-                    if (m_preservedSwitchFps > 0) {
-                        defaultFramerate = m_preservedSwitchFps;
+                int defaultFramerate = 0;
+                if (GlobalSetting::instance().isSignalCaptureMode()) {
+                    const QSize signal(GlobalVar::instance().getInputWidth(),
+                                       GlobalVar::instance().getInputHeight());
+                    if (signal.isValid()) {
+                        defaultResolution = signal;
+                        qCDebug(log_ui_camera) << "Capture mode 'signal': using" << defaultResolution
+                                               << "with the device's own framerate instead of 1280x720@30";
                     }
-                    qCDebug(log_ui_camera) << "Reusing pre-switch capture mode"
-                                           << defaultResolution << defaultFramerate;
+                } else if (m_preservedSwitchResolution.isValid()) {
+                    // Reuse the size the previous backend had negotiated and let
+                    // the device keep its own interval (framerate 0 = pin
+                    // nothing). Pinning a guessed rate - the measured fps or a
+                    // hardcoded 30 - breaks negotiation whenever the bridge
+                    // streams something else at that size: it reports PLAYING but
+                    // never delivers a buffer (MS2109 at 1920x1080@60, where 30/1
+                    // is not an interval it offers).
+                    defaultResolution = m_preservedSwitchResolution;
+                    defaultFramerate = 0;
+                    qCDebug(log_ui_camera) << "Reusing pre-switch resolution"
+                                           << defaultResolution << "with the device's own framerate";
                 }
                 gstHandler->setResolutionAndFramerate(defaultResolution, defaultFramerate);
                 qCDebug(log_ui_camera) << "GStreamer default resolution/framerate set to" << defaultResolution << defaultFramerate;

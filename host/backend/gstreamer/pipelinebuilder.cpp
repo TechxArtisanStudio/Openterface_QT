@@ -5,15 +5,52 @@
 #include <QLoggingCategory>
 #include "log/opflogging.h"
 
+#ifdef HAVE_GSTREAMER
+#include <gst/gst.h>
+#endif
+
 OPF_LOGGING_CATEGORY(log_gstreamer_pipelinebuilder, "opf.backend.gstreamer.pipelinebuilder")
 
 using namespace Openterface::GStreamer;
+
+namespace {
+
+// A capture bridge starts streaming wherever it happens to be in the signal, so
+// the very first buffer a freshly created pipeline gets can be the tail of a
+// frame: "Failed to decode JPEG image / Decode error #55: Not a JPEG file: starts
+// with 0x14 0x1a". jpegdec treats that as fatal and posts an error on the bus,
+// which tears the whole pipeline down - observed on Mint after every backend
+// switch, where the switch then rolled back with "capture did not start" although
+// the caps were right and a cold start worked.
+//
+// jpegparse is the fix: it resynchronises on the JPEG SOI marker and only hands
+// complete frames to jpegdec. Verified with a garbage-prefixed JPEG - plain
+// jpegdec exits 1 with five errors, jpegparse + jpegdec exits 0 with none.
+// Filtering the buffer in the source pad instead is not an option: dropping a
+// buffer that the v4l2 pool owns leaves the source blocked in DQBUF after the
+// first frame. gst-plugins-bad is not guaranteed to be installed, so probe.
+QString jpegDecoderElement()
+{
+    QString decoder;
+#ifdef HAVE_GSTREAMER
+    static const bool haveJpegParse = []() {
+        GstElementFactory* factory = gst_element_factory_find("jpegparse");
+        if (!factory) return false;
+        gst_object_unref(factory);
+        return true;
+    }();
+    if (haveJpegParse) decoder = QStringLiteral("jpegparse ! ");
+#endif
+    return decoder + QStringLiteral("jpegdec");
+}
+
+} // namespace
 
 QString PipelineBuilder::buildFlexiblePipeline(const QString& device, const QSize& resolution, int framerate, const QString& videoSink, const QSize& widgetSize, int capsProfile)
 {
     // Keep the same structure as old generatePipelineString to preserve recording/tee names
     QString sourceElement = "v4l2src device=%DEVICE% do-timestamp=true";
-    QString decoderElement = "image/jpeg,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! jpegdec";
+    QString decoderElement = "image/jpeg,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! " + jpegDecoderElement();
 
     // Cameras do not always advertise the configured mode exactly (e.g. 30/1 vs
     // 30000/1001, or only some sizes). Pinning all three fields makes v4l2src
@@ -21,15 +58,21 @@ QString PipelineBuilder::buildFlexiblePipeline(const QString& device, const QSiz
     // retry with progressively looser caps.
     switch (capsProfile) {
     case 1:
-        decoderElement = "image/jpeg,width=%WIDTH%,height=%HEIGHT% ! jpegdec";
+        decoderElement = "image/jpeg,width=%WIDTH%,height=%HEIGHT% ! " + jpegDecoderElement();
         break;
     case 2:
-        decoderElement = "image/jpeg ! jpegdec";
+        decoderElement = "image/jpeg ! " + jpegDecoderElement();
         break;
     case 3:
         decoderElement = "video/x-raw";
         break;
     default:
+        // framerate 0 = the caller has no mode to pin (e.g. the size was carried
+        // over from another backend). Constrain only the size so v4l2src keeps
+        // the interval the bridge already streams.
+        if (framerate <= 0) {
+            decoderElement = "image/jpeg,width=%WIDTH%,height=%HEIGHT% ! " + jpegDecoderElement();
+        }
         break;
     }
 
@@ -68,26 +111,30 @@ QString PipelineBuilder::buildFlexiblePipeline(const QString& device, const QSiz
 
 QString PipelineBuilder::buildVideotestMjpegFallback(const QSize& resolution, int framerate, const QString& videoSink)
 {
+    // framerate 0 means "do not constrain the rate"; "framerate=0/1" is not a
+    // caps the source can ever produce, so drop the field instead of writing 0.
+    QString rateCaps = framerate > 0 ? QString(",framerate=%1/1").arg(framerate) : QString();
     QString tmpl(
         "videotestsrc pattern=0 is-live=true ! "
-        "video/x-raw,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! "
+        "video/x-raw,width=%WIDTH%,height=%HEIGHT%%RATE% ! "
         "videoconvert ! "
         "tee name=t ! queue name=display-queue max-size-buffers=5 leaky=downstream ! %SINK% name=videosink sync=false "
         "t. ! valve name=recording-valve drop=true ! queue name=recording-queue max-size-buffers=10 leaky=upstream ! identity name=recording-ready");
 
     tmpl.replace("%WIDTH%", QString::number(resolution.width()));
     tmpl.replace("%HEIGHT%", QString::number(resolution.height()));
-    tmpl.replace("%FRAMERATE%", QString::number(framerate));
+    tmpl.replace("%RATE%", rateCaps);
     tmpl.replace("%SINK%", videoSink);
     return tmpl;
 }
 
 QString PipelineBuilder::buildV4l2JpegFallback(const QString& device, const QSize& resolution, int framerate, const QString& videoSink)
 {
+    QString rateCaps = framerate > 0 ? QString(",framerate=%1/1").arg(framerate) : QString();
     QString tmpl(
         "v4l2src device=%DEVICE% ! "
-        "image/jpeg,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! "
-        "jpegdec ! "
+        "image/jpeg,width=%WIDTH%,height=%HEIGHT%%RATE% ! "
+        "%DECODER% ! "
         "videoconvert ! "
         "tee name=t ! queue name=display-queue max-size-buffers=5 leaky=downstream ! %SINK% name=videosink sync=false "
         "t. ! valve name=recording-valve drop=true ! queue name=recording-queue max-size-buffers=10 leaky=upstream ! identity name=recording-ready");
@@ -95,16 +142,18 @@ QString PipelineBuilder::buildV4l2JpegFallback(const QString& device, const QSiz
     tmpl.replace("%DEVICE%", device);
     tmpl.replace("%WIDTH%", QString::number(resolution.width()));
     tmpl.replace("%HEIGHT%", QString::number(resolution.height()));
-    tmpl.replace("%FRAMERATE%", QString::number(framerate));
+    tmpl.replace("%RATE%", rateCaps);
+    tmpl.replace("%DECODER%", jpegDecoderElement());
     tmpl.replace("%SINK%", videoSink);
     return tmpl;
 }
 
 QString PipelineBuilder::buildV4l2RawFallback(const QString& device, const QSize& resolution, int framerate, const QString& videoSink)
 {
+    QString rateCaps = framerate > 0 ? QString(",framerate=%1/1").arg(framerate) : QString();
     QString tmpl(
         "v4l2src device=%DEVICE% ! "
-        "video/x-raw,width=%WIDTH%,height=%HEIGHT%,framerate=%FRAMERATE%/1 ! "
+        "video/x-raw,width=%WIDTH%,height=%HEIGHT%%RATE% ! "
         "videoconvert ! "
         "tee name=t ! queue name=display-queue max-size-buffers=5 leaky=downstream ! %SINK% name=videosink sync=false "
         "t. ! valve name=recording-valve drop=true ! queue name=recording-queue max-size-buffers=10 leaky=upstream ! identity name=recording-ready");
@@ -112,7 +161,7 @@ QString PipelineBuilder::buildV4l2RawFallback(const QString& device, const QSize
     tmpl.replace("%DEVICE%", device);
     tmpl.replace("%WIDTH%", QString::number(resolution.width()));
     tmpl.replace("%HEIGHT%", QString::number(resolution.height()));
-    tmpl.replace("%FRAMERATE%", QString::number(framerate));
+    tmpl.replace("%RATE%", rateCaps);
     tmpl.replace("%SINK%", videoSink);
     return tmpl;
 }

@@ -764,6 +764,39 @@ void MainWindow::onResolutionChange(const int& width, const int& height, const f
     GlobalVar::instance().setCaptureFps(fps);
     m_statusBarManager->setInputResolution(width, height, fps, pixelClk);
     m_statusBarManager->setCaptureResolution(width, height, fps);
+
+    // In "signal" capture mode the capture must follow the mode the target sends.
+    // The mode is only known once this report arrives, which is after the camera
+    // has been opened, so a launch always starts with the device maximum and has
+    // to be re-opened once. GStreamer already receives the signal mode through the
+    // preserved switch mode, so only the FFmpeg path needs the restart.
+    if (m_cameraManager && GlobalSetting::instance().isSignalCaptureMode()
+        && m_cameraManager->currentBackendName() == QLatin1String("ffmpeg")
+        && m_cameraManager->hasActiveCameraDevice()) {
+        const QSize capture = m_cameraManager->currentCaptureResolution();
+        if (capture.isValid() && (capture.width() != width || capture.height() != height)) {
+            qCInfo(log_ui_mainwindow) << "Capture mode 'signal': target is" << QSize(width, height)
+                                      << "but capture runs at" << capture << "- re-opening capture";
+            QTimer::singleShot(0, this, [this]() {
+                if (!m_cameraManager) {
+                    return;
+                }
+                const QString backend = m_cameraManager->currentBackendName();
+                if (backend.isEmpty()) {
+                    return;
+                }
+                QString error;
+                if (!m_cameraManager->switchBackend(backend, &error, /*forceRestart=*/true)) {
+                    // The device cannot produce this mode after all. Keep the screen
+                    // alive by going back to the backend's own choice.
+                    qCWarning(log_ui_mainwindow) << "Signal capture mode failed:" << error
+                                                 << "- falling back to capture_mode=auto";
+                    GlobalSetting::instance().setCaptureMode(QStringLiteral("auto"));
+                    m_cameraManager->switchBackend(backend, nullptr, /*forceRestart=*/true);
+                }
+            });
+        }
+    }
     
     // No popup message for resolution changes
 }
