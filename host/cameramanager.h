@@ -15,12 +15,18 @@
 #include "../device/DeviceInfo.h"
 #include <QLoggingCategory>
 #include <QDateTime>
+#include <memory>
 
 // Forward declarations
 class GStreamerBackendHandler;
 class FFmpegBackendHandler;
 class QtBackendHandler;
 class VideoPane;
+
+namespace openterface {
+class AdaptiveStreamController;
+struct StreamProfile;
+}
 
 // Struct to represent a video format key, used for comparing and sorting video formats
 // It includes resolution, frame rate range, and pixel format
@@ -55,6 +61,13 @@ public:
     // Camera control - FFmpeg backend only
     void startCamera();
     void stopCamera();
+
+    // Wait (bounded) until the capture node of `device` is free again, i.e. this
+    // process holds no descriptor on it any more. Called before a backend switch
+    // hands the device to a new handler, because both backends release the node
+    // from their own streaming thread. Returns false when the node was still busy
+    // after the timeout - reported, never fatal.
+    bool confirmCaptureDeviceReleased(const QCameraDevice& device);
     
     // Image capture - uses FFmpeg backend
     void takeImage(const QString& file);
@@ -136,7 +149,22 @@ public:
     // Switch the multimedia backend at runtime: persists the preference,
     // recreates the backend handler and re-attaches the current video output
     // on the same device. Returns false and fills errorMessage on failure.
-    bool switchBackend(const QString& name, QString* errorMessage = nullptr);
+    // forceRestart re-opens capture even when the requested backend is already
+    // active, so a capture-mode change can be applied without changing backend.
+    bool switchBackend(const QString& name, QString* errorMessage = nullptr,
+                       bool forceRestart = false);
+    // Mode the active backend asked the device for (invalid when unknown).
+    QSize currentCaptureResolution() const;
+    int currentCaptureFramerate() const;
+    QString currentCaptureFormatName() const;
+
+    // Adaptive stream quality (old MS2109 + FFmpeg): runtime control used by
+    // Preferences and MCP. Persists the setting and applies it immediately:
+    // disabling stops adaptation and restores 1080p30 if it had downgraded;
+    // enabling starts adaptation when the stream is currently 1080p30.
+    bool setAdaptiveStreamEnabled(bool enabled);
+    bool isAdaptiveStreamActive() const;
+    QString adaptiveStreamProfile() const;
     
 signals:
     void cameraActiveChanged(bool active);
@@ -166,11 +194,23 @@ private slots:
     void onImageCaptured(int id, const QImage& img);
     void onFFmpegCaptureError(const QString& error);
     void onMediaFoundationError(const QString& error);
+    // Per-frame health from the FFmpeg backend (queued from capture thread).
+    void onFrameHealth(bool structuralValid, bool decoded, int bytes);
 
 private:
     // Backend handler management
     void initializeBackendHandler();
+    // Apply the session-wide QImage rendering decision to a fresh handler.
+    void applySessionFrameRenderingPreference();
     void updateBackendHandler();
+
+    // Body of switchBackend(). allowRollback is false for the rollback attempt
+    // itself, so a rollback that also fails cannot recurse forever.
+    bool applyBackendSwitch(MultimediaBackendType wanted, const QString& requestedName,
+                            QString* errorMessage, bool allowRollback, bool forceRestart = false);
+    // True when this build can actually create a handler for the type and the
+    // platform has a capture path for it.
+    static bool isBackendSupported(MultimediaBackendType type);
     
     // Helper method to convert Qt camera device to platform-specific device path
     QString convertCameraDeviceToPath(const QCameraDevice& device) const;
@@ -192,6 +232,16 @@ private:
     
     // FFmpeg backend specific methods
     void handleFFmpegDeviceDisconnection(const QString& devicePath);
+
+    // Adaptive stream controller (MS2109 MJPEG corruption -> step UVC mode down
+    // to 1080p20 etc. and probe back up when the stream is clean again).
+    bool adaptiveStreamingDesired() const;
+    void setupAdaptiveStream();
+    void teardownAdaptiveStream();
+    bool applyAdaptiveProfile(const openterface::StreamProfile& profile);
+    bool applyAdaptiveF807(int value);
+    int readAdaptiveF807();
+    void logAdaptiveEvent(const QString& event, const QString& detail);
     
     // Hotplug monitoring integration
     void connectToHotplugMonitor();
@@ -219,12 +269,12 @@ private:
     QString m_currentCameraPortChain;  // Track the port chain of current camera device
     QString m_lastActiveCameraPortChain;  // HOTPLUG FIX (修复十一): Saved port chain before deactivation
     qint64 m_lastFrameTimestamp = 0;   // Timestamp (ms since epoch) of last received frame
-    // Capture mode of the backend that was running before a runtime backend
+    // Resolution of the backend that was running before a runtime backend
     // switch. The new backend reuses it instead of its own default mode, which
     // the connected bridge may not support (MS2109 hands back a stream that does
-    // not match 1280x720 caps and the pane stays black).
+    // not match 1280x720 caps and the pane stays black). Only the size is
+    // carried over - the framerate is re-negotiated by the new backend.
     QSize m_preservedSwitchResolution;
-    int m_preservedSwitchFps = 0;
 #ifdef Q_OS_WIN
     // Media Foundation pushes decoded frames through frameReadyImage() only, so
     // keep the last one for has_frame / screenshot queries.
@@ -236,6 +286,14 @@ private:
     int m_hotplugCameraRestartRetries = 0;    // Retry counter for camera restart after hotplug
     static constexpr int MAX_HOTPLUG_CAMERA_RESTART_RETRIES = 3;
     QTimer* m_hotplugDebounceTimer = nullptr;  // Coalesces rapid hotplug events
+
+    // True while applyBackendSwitch() is running. The switch pumps the event loop
+    // (waitForFirstFrame) so a second request - an MCP call over the SSE transport,
+    // a UI click - can arrive and re-enter the switch while the old FFmpeg/GStreamer
+    // context is half torn down. Two overlapping teardowns free the same AVFrame
+    // buffers twice: measured on Arch as SIGSEGV in av_frame_free -> av_buffer_unref,
+    // with the v4l2 release callback as the top frame.
+    bool m_backendSwitchInProgress = false;
 
     // Recording management
     QString m_currentRecordingPath;  // Path to the current recording file
@@ -258,6 +316,21 @@ private:
             }
         }
     } m_autoSwitchRetry;
+
+    // Adaptive stream state (GUI thread only; frameHealth is queued here).
+    std::unique_ptr<openterface::AdaptiveStreamController> m_adaptiveController;
+    QTimer* m_adaptiveSetupTimer = nullptr;
+    bool m_adaptiveSwitchInFlight = false;
+    bool m_adaptiveF807OriginalValid = false;
+    quint8 m_adaptiveF807Original = 0;
+    // Frames arriving before this timestamp are warm-up / switch artefacts.
+    qint64 m_adaptiveIgnoreUntilMs = 0;
+    // Rolling throughput / corruption statistics (logged every 5 s as
+    // [ADAPTIVE] "stats").
+    int m_adaptiveStatFrames = 0;
+    int m_adaptiveStatBad = 0;
+    qint64 m_adaptiveStatBytes = 0;
+    qint64 m_adaptiveStatStartMs = 0;
 
 private slots:
     void onVideoInputsChanged();

@@ -173,7 +173,7 @@ void KeyboardManager::handleKeyboardAction(int keyCode, int modifiers, bool isKe
               .arg(currentLayout.keyMap.size()).arg(currentLayout.name));
     DEBUG_LOG(QString("unicodeMap.size()=%1").arg(currentLayout.unicodeMap.size()));
 
-    qCInfo(log_host_kb_mapping) << "Initial keyMap lookup: keyCode=" << keyCode << "(0x" << QString::number(keyCode, 16) << ")"
+    qCDebug(log_host_kb_mapping) << "Initial keyMap lookup: keyCode=" << keyCode << "(0x" << QString::number(keyCode, 16) << ")"
                         << "-> mappedKeyCode=" << mappedKeyCode << "(0x" << QString::number(mappedKeyCode, 16) << ")"
                         << "keyMap size=" << currentLayout.keyMap.size();
 
@@ -749,7 +749,7 @@ void KeyboardManager::handleKeyboardAction(int keyCode, int modifiers, bool isKe
                 keyData.toHex(' ').constData(), combinedModifiers, mappedKeyCode, isKeyDown);
         fflush(stderr);
         sendKeyboardBody(keyData);
-        DEBUG_LOG("sendCommandAsync done");
+        DEBUG_LOG("sendKeyboardBody done");
 
         // If this is a lock key (NumLock, CapsLock, or ScrollLock), request key state update
         if (isLockKey(keyCode)) {
@@ -1047,7 +1047,60 @@ void KeyboardManager::getKeyboardLayout() {
     qCDebug(log_host_kb_state) << "Current keyboard layout:" << m_locale.language() << m_locale.territory();
 }
 
+QList<KeyboardManager::LayoutKeyStroke> KeyboardManager::mapCharToHid(const QChar& character) const
+{
+    QMutexLocker locker(&m_layoutMutex);
+    QList<LayoutKeyStroke> strokes;
+    const int charCode = character.unicode();
+
+    auto appendStep = [&](const KeyboardInputStep& step) {
+        uint8_t hid = currentLayout.keyMap.value(step.keyCode, 0);
+        if (hid == 0) {
+            hid = currentLayout.unicodeMap.value(static_cast<uint32_t>(step.keyCode), 0);
+        }
+        if (hid == 0) {
+            return;
+        }
+        uint8_t mod = 0;
+        if (step.modifiers & Qt::ShiftModifier) mod |= 0x02;
+        if (step.modifiers & Qt::GroupSwitchModifier) mod |= 0x40;
+        strokes.append({hid, mod});
+    };
+
+    // Dead-key / explicit-modifier sequences (e.g. AltGr+Key_Q -> '@' on German)
+    const QList<KeyboardInputStep> steps = currentLayout.charSequences.value(charCode);
+    if (!steps.isEmpty()) {
+        for (const KeyboardInputStep& step : steps) {
+            appendStep(step);
+        }
+        return strokes;
+    }
+
+    const int mappedKeyCode = currentLayout.charMapping.value(charCode, 0);
+    if (mappedKeyCode == 0) {
+        const uint8_t hid = currentLayout.unicodeMap.value(static_cast<uint32_t>(charCode), 0);
+        if (hid != 0) {
+            strokes.append({hid, 0});
+        }
+        return strokes;
+    }
+
+    uint8_t hid = currentLayout.keyMap.value(mappedKeyCode, 0);
+    if (hid == 0) {
+        hid = currentLayout.unicodeMap.value(static_cast<uint32_t>(mappedKeyCode), 0);
+    }
+    if (hid == 0) {
+        return strokes;
+    }
+    uint8_t mod = 0;
+    if (character.isUpper() || currentLayout.needShiftKeys.contains(charCode)) mod |= 0x02;
+    if (currentLayout.needAltGrKeys.contains(charCode)) mod |= 0x40;
+    strokes.append({hid, mod});
+    return strokes;
+}
+
 void KeyboardManager::setKeyboardLayout(const QString& layoutName) {
+    QMutexLocker locker(&m_layoutMutex);
     qCDebug(log_host_kb_state) << "Setting keyboard layout to:" << layoutName;
 
     if (layoutName.isEmpty()) {

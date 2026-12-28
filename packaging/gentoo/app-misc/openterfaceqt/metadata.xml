@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="project">
+		<email>info@techxartisan.com</email>
+		<name>TechxArtisan</name>
+	</maintainer>
+	<longdescription lang="en">
+		OpenterfaceQT is the Qt6 frontend for the Openterface Mini-KVM and
+		KVM-GO: it captures the target machine's HDMI output over USB, shows it
+		in a window and forwards keyboard and mouse input back to the target
+		through a CH9329 / CH32V208 bridge.
+
+		It also exposes firmware and EDID flashing, and an optional MCP server
+		that lets automation drive the target (screen capture, keystrokes,
+		BIOS navigation) over SSE.
+	</longdescription>
+	<use>
+		<flag name="v4l">Required on dev-qt/qtmultimedia: without it Qt's ffmpeg multimedia plugin has no V4L2 camera backend and the application sees zero video devices.</flag>
+	</use>
+	<upstream>
+		<remote-id type="github">TechxArtisanStudio/Openterface_QT</remote-id>
+	</upstream>
+</pkgmetadata>

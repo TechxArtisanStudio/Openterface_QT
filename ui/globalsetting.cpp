@@ -22,6 +22,8 @@
 
 #include "globalsetting.h"
 #include "global.h"
+#include "target/KeyboardLayouts.h"
+#include "target/SystemKeyboardLayout.h"
 #include <QMutex>
 #include <QFile>
 #include <QDateTime>
@@ -359,7 +361,30 @@ void GlobalSetting::setHardwareAcceleration(const QString &hwAccel) {
 }
 
 QString GlobalSetting::getHardwareAcceleration() const {
-    return m_settings.value("video/hardwareAcceleration", "CPU").toString();
+    // "none" is the value the FFmpeg backend and the preferences page use for
+    // CPU decoding. Older defaults and the Media Foundation backend use
+    // "CPU"/"cpu", which the FFmpeg backend would otherwise treat as "auto".
+    const QString hwAccel = m_settings.value("video/hardwareAcceleration", "none").toString();
+    if (hwAccel.compare("cpu", Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("none");
+    }
+    return hwAccel;
+}
+
+void GlobalSetting::setCaptureMode(const QString &mode) {
+    const QString normalized = mode.trimmed().toLower();
+    m_settings.setValue("video/captureMode",
+                        normalized == QLatin1String("signal") ? "signal" : "auto");
+    m_settings.sync();  // Ensure the setting is written immediately
+}
+
+QString GlobalSetting::getCaptureMode() const {
+    const QString mode = m_settings.value("video/captureMode", "auto").toString().toLower();
+    return mode == QLatin1String("signal") ? "signal" : "auto";
+}
+
+bool GlobalSetting::isSignalCaptureMode() const {
+    return getCaptureMode() == QLatin1String("signal");
 }
 
 void GlobalSetting::setScalingQuality(const QString &quality) {
@@ -369,6 +394,15 @@ void GlobalSetting::setScalingQuality(const QString &quality) {
 
 QString GlobalSetting::getScalingQuality() const {
     return m_settings.value("video/scalingQuality", "balanced").toString();
+}
+
+void GlobalSetting::setAdaptiveStreamEnabled(bool enabled) {
+    m_settings.setValue("video/adaptiveStreamEnabled", enabled);
+    m_settings.sync();
+}
+
+bool GlobalSetting::getAdaptiveStreamEnabled() const {
+    return m_settings.value("video/adaptiveStreamEnabled", true).toBool();
 }
 
 void GlobalSetting::setGStreamerPipelineTemplate(const QString &pipelineTemplate) {
@@ -430,10 +464,25 @@ void GlobalSetting::setCustomVIDDescriptor(QString customVIDDescriptor){
 
 void GlobalSetting::setKeyboardLayout(QString keyboardLayout){
     m_settings.setValue("keyboard/keyboardLayout", keyboardLayout);
+    // Only a layout the user picked explicitly is pinned; otherwise the app keeps
+    // following the host desktop layout on every start.
+    m_settings.setValue("keyboard/keyboardLayoutUserSelected", true);
 }
 
 void GlobalSetting::getKeyboardLayout(QString &keyboardLayout){
-    keyboardLayout = m_settings.value("keyboard/keyboardLayout", "US QWERTY").toString();
+    const QString saved = m_settings.value("keyboard/keyboardLayout").toString();
+    const bool userSelected = m_settings.value("keyboard/keyboardLayoutUserSelected", false).toBool();
+    // A saved layout wins once the user has chosen one (or if it is not the plain
+    // US default that older versions persisted automatically on first launch).
+    if (!saved.isEmpty() && (userSelected || saved != QLatin1String("US QWERTY"))) {
+        keyboardLayout = saved;
+        return;
+    }
+    // No explicit choice yet: follow the host desktop layout instead of defaulting
+    // to US QWERTY, which silently drops keys on non-US keyboards (issue #700).
+    const QString detected = SystemKeyboardLayout::detectBundledLayoutName(
+        KeyboardLayoutManager::getInstance().getAvailableLayouts());
+    keyboardLayout = detected.isEmpty() ? QStringLiteral("US QWERTY") : detected;
 }
 
 void GlobalSetting::setHideKeyboardInput(bool hide){

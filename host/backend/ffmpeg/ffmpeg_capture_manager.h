@@ -27,6 +27,7 @@
 #include <QString>
 #include <QSize>
 #include <QMutex>
+#include <QWaitCondition>
 #include <QTimer>
 #include <memory>
 #include "icapture_frame_reader.h"
@@ -72,6 +73,9 @@ public:
     bool StartCapture(const QString& devicePath, const QSize& resolution, int framerate);
     void StopCapture();
     bool IsRunning() const { return capture_running_; }
+    // Wait until a deferred (async) stop has fully closed the device and
+    // joined the capture thread. Returns false on timeout.
+    bool WaitForCleanupComplete(int timeoutMs);
     
     // ICaptureFrameReader interface implementation
     bool readFrame() override { return ReadFrame(); }
@@ -147,6 +151,8 @@ private:
     // The detached thread closes the device FIRST to unblock av_read_frame(), then waits for
     // the capture thread to exit.
     bool deferred_thread_cleanup_ = false;
+    bool deferred_cleanup_active_ = false;
+    QWaitCondition cleanup_cond_;
 
     // Performance monitoring (not owned)
     QTimer* performance_timer_;

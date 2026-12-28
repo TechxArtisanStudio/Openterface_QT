@@ -50,9 +50,7 @@
         "Key_Semicolon": "0x33", "Key_Plus": "0x33",
         "Key_Colon": "0x34", "Key_Asterisk": "0x34",
         "Key_At": "0x2F", "Key_QuoteLeft": "0x2F",
-        "Key_Caret": "0x2E",
         "Key_Yen": "0x89", "Key_Bar": "0x89",
-        "Key_KatakanaHiragana": "0x88",
         "Key_ZenkakuHankaku": "0x35",
         "Key_Muhenkan": "0x8B",
         "Key_Henkan": "0x8A",
@@ -88,8 +86,6 @@
         "Key_Hankaku": "0x72",
         "Key_Zenkaku": "0x73",
         "Key_Romaji": "0x76",
-        "Key_Kana": "0x77",
-        "Key_Furigana": "0x78",
         "Key_Mail": "0x87",
         "Key_Calculator": "0x92",
         "Key_Katakana": "0x98",
@@ -150,10 +146,6 @@
         "ん": "Key_N"
     },
     "need_shift_keys": [
-        "Key_Colon",
-        "Key_At",
-        "Key_Caret",
-        "Key_Yen",
-        "Key_Underscore"
+        ":", "@", "^", "¥", "_"
     ]
 }

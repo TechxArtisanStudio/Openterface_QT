@@ -51,7 +51,6 @@
         "Key_Odiaeresis": "0x33", "Key_Eacute": "0x33",
         "Key_Adiaeresis": "0x34", "Key_Agrave": "0x34",
         "Key_AsciiCircum": "0x35",
-        "key_Dead_Acute":"0x34",
         "Key_Comma": "0x36", "Key_Semicolon": "0x36",
         "Key_Period": "0x37", "Key_Colon": "0x37",
         "Key_Minus": "0x38", "Key_Underscore": "0x38",
@@ -82,7 +81,12 @@
         "Key_End": "0x4D",
         "Key_Insert": "0x49",
         "Key_Delete": "0x4C",
-        "Key_Less":"0x64", "Key_Greater": "0x64", "Key_Bar": "0x64"
+        "Key_Less":"0x64", "Key_Greater": "0x64", "Key_Bar": "0x64",
+        "Key_Dead_Acute": "0x2E", "Key_Dead_Grave": "0x2E", "Key_Dead_Cedilla": "0x2E",
+        "Key_Dead_Ogonek": "0x2E", "Key_Dead_Diaeresis": "0x2F", "Key_Dead_Abovering": "0x2F",
+        "Key_Dead_Belowdot": "0xD", "Key_Dead_Abovedot": "0xD", "Key_Dead_Doubleacute": "0x33",
+        "Key_Dead_Circumflex": "0x35", "Key_Dead_Caron": "0x34", "Key_Dead_Breve": "0x31",
+        "Key_Dead_Belowmacron": "0x64"
     },
     "char_mapping": {
         "a": "Key_A", "A": "Key_A",

@@ -160,6 +160,19 @@ struct KeyboardLayoutConfig {
         keyNameToQt["Muhenkan"] = Qt::Key_Muhenkan;     // 無変換
         keyNameToQt["Yen"] = Qt::Key_yen;               // ¥
         keyNameToQt["ZenkakuHankaku"] = Qt::Key_Zenkaku_Hankaku; // 全角/半角
+        keyNameToQt["Kana_Lock"] = Qt::Key_Kana_Lock;           // カナロック
+        keyNameToQt["Kana_Shift"] = Qt::Key_Kana_Shift;         // カナシフト
+        keyNameToQt["Kanji"] = Qt::Key_Kanji;                   // 漢字
+        keyNameToQt["Hiragana"] = Qt::Key_Hiragana;             // ひらがな
+        keyNameToQt["Katakana"] = Qt::Key_Katakana;             // カタカナ
+        keyNameToQt["Hiragana_Katakana"] = Qt::Key_Hiragana_Katakana; // ひらがな/カタカナ
+        keyNameToQt["Zenkaku"] = Qt::Key_Zenkaku;               // 全角
+        keyNameToQt["Hankaku"] = Qt::Key_Hankaku;               // 半角
+        keyNameToQt["Romaji"] = Qt::Key_Romaji;                 // ローマ字
+        keyNameToQt["Touroku"] = Qt::Key_Touroku;               // 登録
+        keyNameToQt["Massyo"] = Qt::Key_Massyo;                 // 削除
+        keyNameToQt["Mail"] = Qt::Key_LaunchMail;               // メール
+        keyNameToQt["Calculator"] = Qt::Key_Calculator;         // 電卓
         // Scandinavian keys
         keyNameToQt["AE"] = Qt::Key_AE;                 // Æ
         keyNameToQt["Aring"] = Qt::Key_Aring;           // Å
@@ -167,12 +180,57 @@ struct KeyboardLayoutConfig {
         keyNameToQt["section"] = Qt::Key_section;       // §
         keyNameToQt["Section"] = Qt::Key_section;       // §
         keyNameToQt["onehalf"] = Qt::Key_onehalf;       // ½
-	// Dead keys
-        keyNameToQt["Dead_Acute"] = Qt::Key_Dead_Acute;       // ´ (dead key)
-        keyNameToQt["Dead_Circumflex"] = Qt::Key_Dead_Circumflex; // ^ (dead key)
-        keyNameToQt["Dead_Diaeresis"] = Qt::Key_Dead_Diaeresis;  // ¨ (dead key)
-        keyNameToQt["Dead_Grave"] = Qt::Key_Dead_Grave;      // ` (dead key)
-        keyNameToQt["Dead_Tilde"] = Qt::Key_Dead_Tilde;      // ~ (dead key)
+        // Dead keys (full Qt::Key_Dead_* set, so every XKB dead_* symbol used by
+        // European layouts can be expressed in the layout JSON files)
+        keyNameToQt["Dead_Grave"] = Qt::Key_Dead_Grave;
+        keyNameToQt["Dead_Acute"] = Qt::Key_Dead_Acute;
+        keyNameToQt["Dead_Circumflex"] = Qt::Key_Dead_Circumflex;
+        keyNameToQt["Dead_Tilde"] = Qt::Key_Dead_Tilde;
+        keyNameToQt["Dead_Macron"] = Qt::Key_Dead_Macron;
+        keyNameToQt["Dead_Breve"] = Qt::Key_Dead_Breve;
+        keyNameToQt["Dead_Abovedot"] = Qt::Key_Dead_Abovedot;
+        keyNameToQt["Dead_Diaeresis"] = Qt::Key_Dead_Diaeresis;
+        keyNameToQt["Dead_Abovering"] = Qt::Key_Dead_Abovering;
+        keyNameToQt["Dead_Doubleacute"] = Qt::Key_Dead_Doubleacute;
+        keyNameToQt["Dead_Caron"] = Qt::Key_Dead_Caron;
+        keyNameToQt["Dead_Cedilla"] = Qt::Key_Dead_Cedilla;
+        keyNameToQt["Dead_Ogonek"] = Qt::Key_Dead_Ogonek;
+        keyNameToQt["Dead_Iota"] = Qt::Key_Dead_Iota;
+        keyNameToQt["Dead_Voiced_Sound"] = Qt::Key_Dead_Voiced_Sound;
+        keyNameToQt["Dead_Semivoiced_Sound"] = Qt::Key_Dead_Semivoiced_Sound;
+        keyNameToQt["Dead_Belowdot"] = Qt::Key_Dead_Belowdot;
+        keyNameToQt["Dead_Hook"] = Qt::Key_Dead_Hook;
+        keyNameToQt["Dead_Horn"] = Qt::Key_Dead_Horn;
+        keyNameToQt["Dead_Stroke"] = Qt::Key_Dead_Stroke;
+        keyNameToQt["Dead_Abovecomma"] = Qt::Key_Dead_Abovecomma;
+        keyNameToQt["Dead_Abovereversedcomma"] = Qt::Key_Dead_Abovereversedcomma;
+        keyNameToQt["Dead_Doublegrave"] = Qt::Key_Dead_Doublegrave;
+        keyNameToQt["Dead_Belowring"] = Qt::Key_Dead_Belowring;
+        keyNameToQt["Dead_Belowmacron"] = Qt::Key_Dead_Belowmacron;
+        keyNameToQt["Dead_Belowcircumflex"] = Qt::Key_Dead_Belowcircumflex;
+        keyNameToQt["Dead_Belowtilde"] = Qt::Key_Dead_Belowtilde;
+        keyNameToQt["Dead_Belowbreve"] = Qt::Key_Dead_Belowbreve;
+        keyNameToQt["Dead_Belowdiaeresis"] = Qt::Key_Dead_Belowdiaeresis;
+        keyNameToQt["Dead_Invertedbreve"] = Qt::Key_Dead_Invertedbreve;
+        keyNameToQt["Dead_Belowcomma"] = Qt::Key_Dead_Belowcomma;
+        keyNameToQt["Dead_Currency"] = Qt::Key_Dead_Currency;
+        keyNameToQt["Dead_a"] = Qt::Key_Dead_a;
+        keyNameToQt["Dead_A"] = Qt::Key_Dead_A;
+        keyNameToQt["Dead_e"] = Qt::Key_Dead_e;
+        keyNameToQt["Dead_E"] = Qt::Key_Dead_E;
+        keyNameToQt["Dead_i"] = Qt::Key_Dead_i;
+        keyNameToQt["Dead_I"] = Qt::Key_Dead_I;
+        keyNameToQt["Dead_o"] = Qt::Key_Dead_o;
+        keyNameToQt["Dead_O"] = Qt::Key_Dead_O;
+        keyNameToQt["Dead_u"] = Qt::Key_Dead_u;
+        keyNameToQt["Dead_U"] = Qt::Key_Dead_U;
+        keyNameToQt["Dead_Small_Schwa"] = Qt::Key_Dead_Small_Schwa;
+        keyNameToQt["Dead_Capital_Schwa"] = Qt::Key_Dead_Capital_Schwa;
+        keyNameToQt["Dead_Greek"] = Qt::Key_Dead_Greek;
+        keyNameToQt["Dead_Lowline"] = Qt::Key_Dead_Lowline;
+        keyNameToQt["Dead_Aboveverticalline"] = Qt::Key_Dead_Aboveverticalline;
+        keyNameToQt["Dead_Belowverticalline"] = Qt::Key_Dead_Belowverticalline;
+        keyNameToQt["Dead_Longsolidusoverlay"] = Qt::Key_Dead_Longsolidusoverlay;
         // Additional special characters
         keyNameToQt["AsciiCircum"] = Qt::Key_AsciiCircum;     // ^
         keyNameToQt["Grave"] = Qt::Key_QuoteLeft;       // `
@@ -189,6 +247,8 @@ struct KeyboardLayoutConfig {
 	keyNameToQt["Ntilde"] = Qt::Key_Ntilde;         // ñ
 	keyNameToQt["Masculine"] = Qt::Key_masculine;    // º
 	keyNameToQt["Ccedilla"] = Qt::Key_Ccedilla;     // ç
+	keyNameToQt["Exclamdown"] = Qt::Key_exclamdown; // ¡
+	keyNameToQt["questiondown"] = Qt::Key_questiondown; // ¿
 
     }
     

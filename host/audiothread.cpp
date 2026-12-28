@@ -2,6 +2,7 @@
 #include "../global.h"
 #include <QDebug>
 #include <QLoggingCategory>
+#include <QRegularExpression>
 #include "log/opflogging.h"
 
 OPF_LOGGING_CATEGORY(log_core_audio, "opf.core.audio")
@@ -292,6 +293,17 @@ void AudioThread::run()
         
         qCDebug(log_core_audio) << "Entering main audio processing loop";
         int loopCount = 0;
+
+        // QtMultimedia built without the PulseAudio backend (raw ALSA devices
+        // such as "default:CARD=MS2109") is pull-mode: bytesAvailable() always
+        // reports 0. With the paced read below the ALSA capture ring buffer
+        // overruns, the source raises UnderrunError and the health check
+        // treats it as a disconnect. Poll on every iteration instead.
+        bool alwaysPollAlsaSource = false;
+#ifdef Q_OS_LINUX
+        alwaysPollAlsaSource = QRegularExpression(QStringLiteral("(?:^|:)CARD="))
+            .match(QString::fromUtf8(m_inputDevice.id())).hasMatch();
+#endif
         
         // Main audio processing loop
         while (true) {
@@ -366,7 +378,7 @@ void AudioThread::run()
                 }
                 
                 // Try to read even when bytesAvailable is 0 - Qt might be buffering
-                if (bytesAvailable > 0 || (loopCount % 100 == 0)) {
+                if (alwaysPollAlsaSource || bytesAvailable > 0 || (loopCount % 100 == 0)) {
                     // Read audio data from source (try even if bytesAvailable is 0)
                     qint64 bytesRead = m_audioIODevice->read(buffer, bufferSize);
                     
@@ -390,6 +402,9 @@ void AudioThread::run()
                                 qCDebug(log_core_audio) << "Audio write mismatch:" << bytesWritten << "vs" << bytesRead;
                             }
                         }
+                    } else if (alwaysPollAlsaSource) {
+                        // Nothing captured this pass; back off briefly
+                        QThread::usleep(100);
                     } else if (loopCount % 10000 == 0 && bytesAvailable == 0) {
                         qCDebug(log_core_audio) << "No audio data available - check if audio input signal is present";
                     }

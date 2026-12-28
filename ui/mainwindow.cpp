@@ -764,6 +764,39 @@ void MainWindow::onResolutionChange(const int& width, const int& height, const f
     GlobalVar::instance().setCaptureFps(fps);
     m_statusBarManager->setInputResolution(width, height, fps, pixelClk);
     m_statusBarManager->setCaptureResolution(width, height, fps);
+
+    // In "signal" capture mode the capture must follow the mode the target sends.
+    // The mode is only known once this report arrives, which is after the camera
+    // has been opened, so a launch always starts with the device maximum and has
+    // to be re-opened once. GStreamer already receives the signal mode through the
+    // preserved switch mode, so only the FFmpeg path needs the restart.
+    if (m_cameraManager && GlobalSetting::instance().isSignalCaptureMode()
+        && m_cameraManager->currentBackendName() == QLatin1String("ffmpeg")
+        && m_cameraManager->hasActiveCameraDevice()) {
+        const QSize capture = m_cameraManager->currentCaptureResolution();
+        if (capture.isValid() && (capture.width() != width || capture.height() != height)) {
+            qCInfo(log_ui_mainwindow) << "Capture mode 'signal': target is" << QSize(width, height)
+                                      << "but capture runs at" << capture << "- re-opening capture";
+            QTimer::singleShot(0, this, [this]() {
+                if (!m_cameraManager) {
+                    return;
+                }
+                const QString backend = m_cameraManager->currentBackendName();
+                if (backend.isEmpty()) {
+                    return;
+                }
+                QString error;
+                if (!m_cameraManager->switchBackend(backend, &error, /*forceRestart=*/true)) {
+                    // The device cannot produce this mode after all. Keep the screen
+                    // alive by going back to the backend's own choice.
+                    qCWarning(log_ui_mainwindow) << "Signal capture mode failed:" << error
+                                                 << "- falling back to capture_mode=auto";
+                    GlobalSetting::instance().setCaptureMode(QStringLiteral("auto"));
+                    m_cameraManager->switchBackend(backend, nullptr, /*forceRestart=*/true);
+                }
+            });
+        }
+    }
     
     // No popup message for resolution changes
 }
@@ -2266,10 +2299,15 @@ void MainWindow::initializeKeyboardLayouts() {
     double aspectRatio = GlobalSetting::instance().getScreenRatio();
     bool isPortraitMode = (aspectRatio < 1.0);
     m_cornerWidgetManager->updatePosition(width(), height(), menuBar()->height(), m_windowLayoutCoordinator->isFullScreenMode(), isPortraitMode);
-    if (layouts.contains(defaultLayout)) {
-        changeKeyboardLayout(defaultLayout);
-    } else if (!layouts.isEmpty()) {
-        changeKeyboardLayout(layouts.first());
+    // Apply the initial layout without persisting it: an auto-detected host layout
+    // must be re-evaluated on the next start, and a user's explicit pick is already
+    // stored by changeKeyboardLayout()/GlobalSetting::setKeyboardLayout().
+    const QString initialLayout = layouts.contains(defaultLayout)
+        ? defaultLayout
+        : (layouts.isEmpty() ? QString() : layouts.first());
+    if (!initialLayout.isEmpty()) {
+        qCDebug(log_ui_mainwindow) << "Set initial layout" << initialLayout;
+        HostManager::getInstance().setKeyboardLayout(initialLayout);
     }
 }
 
@@ -2515,7 +2553,15 @@ void MainWindow::registerUIActions()
     // For each action, we create a QShortcut with 'this' (MainWindow) as parent
     if (ui->actionExit) mgr.registerAction(ui->actionExit, this);
     if (ui->actionPreferences) mgr.registerAction(ui->actionPreferences, this);
+#ifdef OPENTERFACE_NO_UPDATE_CHECK
+    // Built without the update check: take its entry out of the Help menu
+    if (ui->actionUpdate) {
+        ui->menuHelp->removeAction(ui->actionUpdate);
+        ui->actionUpdate->setEnabled(false);
+    }
+#else
     if (ui->actionUpdate) mgr.registerAction(ui->actionUpdate, this);
+#endif
     if (ui->actionEnvironment) mgr.registerAction(ui->actionEnvironment, this);
     if (ui->actionAbout) mgr.registerAction(ui->actionAbout, this);
     if (ui->actionPaste) mgr.registerAction(ui->actionPaste, this);

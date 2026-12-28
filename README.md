@@ -276,6 +276,28 @@ The RPM package includes:
 
 For detailed instructions and troubleshooting, see [Fedora Installation Guide](docs/fedora_installation.md).
 
+#### Option 6: Gentoo (ebuild)
+
+A local ebuild is maintained in this repository under `packaging/gentoo/`. Register
+that directory as an overlay and emerge it:
+
+```bash
+mkdir -p /var/db/repos/local/app-misc
+cp -r packaging/gentoo/app-misc/openterfaceqt /var/db/repos/local/app-misc/
+printf '[local]\nlocation = /var/db/repos/local\nmasters = gentoo\nauto-sync = no\n' \
+    > /etc/portage/repos.conf/local.conf
+cd /var/db/repos/local/app-misc/openterfaceqt && ebuild openterfaceqt-0.5.34.ebuild manifest
+echo 'app-misc/openterfaceqt ~amd64' >> /etc/portage/package.accept_keywords/openterfaceqt
+emerge --ask app-misc/openterfaceqt
+```
+
+`dev-qt/qtmultimedia` must be built with `USE=v4l` — without it Qt enumerates
+zero video devices and the application reports
+`Found 0 available camera devices`. The ebuild declares that as a hard
+dependency, so portage refuses the broken combination.
+
+For detailed instructions, see [Gentoo Build Guide](docs/gentoo_installation.md).
+
 > 💡 **Permission issues?** See the [Linux Permission Access Guide](https://github.com/TechxArtisanStudio/Openterface_QT/wiki/Linux-permission-access) on our Wiki for detailed troubleshooting of device permissions.
 
 ---

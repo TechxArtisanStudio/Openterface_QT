@@ -138,6 +138,18 @@ KeyboardLayoutConfig KeyboardLayoutConfig::fromJsonFile(const QString& filePath)
             if (keyName.startsWith("Key_")) {
                 keyName = keyName.mid(4);
             }
+            // "U+XXXX" refers to a Qt key code directly (the character's code
+            // point, e.g. U+00E0 for à or U+20AC for €), for keys that have no
+            // name in the Qt::Key enum. The HID then comes from key_map or
+            // unicode_map, so modifiers on the entry still work.
+            if (keyName.startsWith("U+", Qt::CaseInsensitive)) {
+                bool ok = false;
+                const uint codePoint = keyName.mid(2).toUInt(&ok, 16);
+                if (ok && codePoint <= 0x10FFFF) {
+                    step = {static_cast<int>(codePoint), modifiers};
+                    return true;
+                }
+            }
             int qtKey = keyNameToQt.value(keyName, Qt::Key_unknown);
             if (qtKey == Qt::Key_unknown) {
                 qCWarning(log_keyboard_layouts) << "Unknown key name in char_mapping:" << rawKey << "for char:" << charStr;

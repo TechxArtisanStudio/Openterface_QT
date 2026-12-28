@@ -547,6 +547,10 @@ void FFmpegCaptureManager::StopCaptureThread()
             //     T+2000ms: Replug → StartCapture → opens device (SAFE — old device already closed)
             qCWarning(log_ffmpeg_backend) << "Capture thread still running after 100ms — delegating device close + cleanup to detached thread";
 
+            {
+                QMutexLocker locker(&mutex_);
+                deferred_cleanup_active_ = true;
+            }
             deferred_thread_cleanup_ = true;
 
             // Move ownership of the raw pointer to the detached thread.
@@ -576,7 +580,28 @@ void FFmpegCaptureManager::StopCaptureThread()
 
                 // STEP 3: Clean up QThread memory.
                 delete rawThread;
+                {
+                    QMutexLocker locker(&mutex_);
+                    deferred_cleanup_active_ = false;
+                }
+                cleanup_cond_.wakeAll();
             }).detach();
         }
     }
+}
+
+
+bool FFmpegCaptureManager::WaitForCleanupComplete(int timeoutMs)
+{
+    QMutexLocker locker(&mutex_);
+    QElapsedTimer timer;
+    timer.start();
+    while (deferred_cleanup_active_) {
+        const qint64 remaining = static_cast<qint64>(timeoutMs) - timer.elapsed();
+        if (remaining <= 0) {
+            return false;
+        }
+        cleanup_cond_.wait(&mutex_, static_cast<unsigned long>(remaining));
+    }
+    return true;
 }

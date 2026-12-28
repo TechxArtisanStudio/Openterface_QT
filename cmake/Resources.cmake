@@ -15,6 +15,7 @@ set(mainwindow_resource_files
     "ui/../images/keyboard-pressed.svg"
     "ui/../images/keyboard-up.svg"
     "ui/../images/keyboard.svg"
+    "ui/../images/magic_wand.svg"
     "ui/../images/mouse-default.svg"
     "ui/../images/mouse-left-button.svg"
     "ui/../images/mouse-middle-button.svg"
@@ -300,23 +301,6 @@ if(UNIX)
         target_compile_options(openterfaceQT PRIVATE ${UDEV_CFLAGS_OTHER})
         target_link_directories(openterfaceQT PRIVATE ${UDEV_LIBRARY_DIRS})
     endif()
-
-    set(drivers_resource_files
-        "driver/linux/ch341.c"
-        "driver/linux/ch341.h"
-        "driver/linux/Makefile"
-    )
-
-    qt_add_resources(openterfaceQT "drivers"
-        PREFIX
-            "/drivers/linux"
-        BASE
-            "driver/linux"
-        FILES
-            ${drivers_resource_files}
-        OPTIONS
-            --compress-algo none
-    )
 endif()
 
 install(TARGETS openterfaceQT

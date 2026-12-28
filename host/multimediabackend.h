@@ -101,14 +101,23 @@ public:
     virtual void cleanupCamera();
 
     // Format and frame rate handling
-    virtual QList<int> getSupportedFrameRates(const QCameraFormat& format) const;
-    virtual bool isFrameRateSupported(const QCameraFormat& format, int frameRate) const;
+    virtual QList<int> getSupportedFrameRates(const QCameraFormat& format) const;    virtual bool isFrameRateSupported(const QCameraFormat& format, int frameRate) const;
     virtual int getOptimalFrameRate(const QCameraFormat& format, int desiredFrameRate) const;
     virtual void validateCameraFormat(const QCameraFormat& format) const;
     virtual QCameraFormat selectOptimalFormat(const QList<QCameraFormat>& formats, 
                                             const QSize& resolution, 
                                             int desiredFrameRate,
                                             QVideoFrameFormat::PixelFormat pixelFormat) const;
+
+    // Mode the handler asked the device for. This is not necessarily the target's
+    // signal mode: FFmpeg's direct path opens the largest mode the device offers
+    // unless a mode is requested, so reporting the signal here would be wrong.
+    // Empty/invalid when the backend has not opened a capture yet.
+    virtual QSize captureResolution() const { return QSize(); }
+    virtual int captureFramerate() const { return 0; }
+    // Name of the capture format/subtype actually negotiated with the device
+    // (e.g. "MJPG", "NV12"); empty when the backend does not report one.
+    virtual QString captureFormatName() const { return QString(); }
 
     // Error handling and recovery
     virtual void handleCameraError(int errorCode, const QString& errorString);
@@ -134,6 +143,14 @@ signals:
     // this to keep the frame-alive timestamp fresh so the frame-timeout
     // watchdog doesn't falsely report "no video signal".
     void frameReceived();
+
+    // Per-frame health emitted by backends that can inspect the raw camera
+    // packet before decode (currently FFmpeg/MJPEG). structuralValid == false
+    // means the packet failed MJPEG structural validation and was dropped
+    // without decoding; decoded == false means a structurally valid packet was
+    // decoded but produced no image. CameraManager's adaptive stream controller
+    // uses this to step the UVC mode down/up.
+    void frameHealth(bool structuralValid, bool decoded, int bytes);
     
     // Recording signals
     void recordingStarted(const QString& outputPath);

@@ -676,6 +676,29 @@ QList<DeviceInfo> LinuxDeviceManager::processDeviceMap(const QList<UdevDeviceDat
     qCDebug(log_device_linux) << "Processing device map for generation:" << generation;
 
     QList<DeviceInfo> devices;
+
+    // The capture and audio interfaces are part of the same USB device as the
+    // HID interface. Hub ports alone cannot tell them apart from another camera
+    // or sound card that sits behind the same upstream hub, so check the USB
+    // device they belong to, like the tty and hidraw lookups below do.
+    auto isOpenterfaceUsbDevice = [&generation](struct udev_device *usbDevice) {
+        const char *vid = udev_device_get_sysattr_value(usbDevice, "idVendor");
+        const char *pid = udev_device_get_sysattr_value(usbDevice, "idProduct");
+        if (!vid || !pid) {
+            return false;
+        }
+        const QString vidStr = QString(vid).toUpper();
+        const QString pidStr = QString(pid).toUpper();
+        if (generation == "Gen1") {
+            return vidStr == AbstractPlatformDeviceManager::OPENTERFACE_VID.toUpper() &&
+                   pidStr == AbstractPlatformDeviceManager::OPENTERFACE_PID.toUpper();
+        }
+        if (generation == "Gen2") {
+            return vidStr == AbstractPlatformDeviceManager::OPENTERFACE_VID_V2.toUpper() &&
+                   pidStr == AbstractPlatformDeviceManager::OPENTERFACE_PID_V2.toUpper();
+        }
+        return false;
+    };
     
     // Create a map to track which hub ports have Openterface devices
     QMap<QString, QString> hubPortToDevicePort;
@@ -860,11 +883,13 @@ QList<DeviceInfo> LinuxDeviceManager::processDeviceMap(const QList<UdevDeviceDat
                 QString devicePortChain = extractPortChainFromSyspath(QString(udev_device_get_syspath(usb_device)));
                 QString hubPort = extractHubPortFromDevicePort(devicePortChain);
                 
-                if (!hubPort.isEmpty() && deviceMap.contains(hubPort)) {
+                if (isOpenterfaceUsbDevice(usb_device) && !hubPort.isEmpty() && deviceMap.contains(hubPort)) {
                     QString devNode = videoDevice.properties.value("DEVNAME").toString();
                     if (!devNode.isEmpty() && devNode.contains("video")) {
-                        // Prefer video0 over video1 for camera device
-                        if (deviceMap[hubPort].cameraDevicePath.isEmpty() || devNode.contains("video0")) {
+                        // Prefer the capture node (index 0) over the metadata node
+                        const char *index = udev_device_get_sysattr_value(device, "index");
+                        const bool isCaptureNode = index && strcmp(index, "0") == 0;
+                        if (deviceMap[hubPort].cameraDevicePath.isEmpty() || isCaptureNode) {
                             deviceMap[hubPort].cameraDevicePath = devNode;
                             deviceMap[hubPort].cameraDeviceId = devNode;  // Use device path as ID for Linux
                             qCDebug(log_device_linux) << "Set" << generation << "camera info for hub port" << hubPort 
@@ -892,7 +917,7 @@ QList<DeviceInfo> LinuxDeviceManager::processDeviceMap(const QList<UdevDeviceDat
                 QString devicePortChain = extractPortChainFromSyspath(QString(udev_device_get_syspath(usb_device)));
                 QString hubPort = extractHubPortFromDevicePort(devicePortChain);
                 
-                if (!hubPort.isEmpty() && deviceMap.contains(hubPort)) {
+                if (isOpenterfaceUsbDevice(usb_device) && !hubPort.isEmpty() && deviceMap.contains(hubPort)) {
                     QString devNode = audioDevice.properties.value("DEVNAME").toString();
                     if (!devNode.isEmpty() && (devNode.contains("pcm") || devNode.contains("control"))) {
                         deviceMap[hubPort].audioDevicePath = devNode;

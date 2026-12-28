@@ -31,6 +31,7 @@
 #include <QLoggingCategory>
 #include <QSet>
 #include <QMap>
+#include <QMutex>
 #include <QLocale>
 #include <QApplication>
 #include <QInputMethod>
@@ -86,6 +87,20 @@ public:
 
     void setKeyboardLayout(const QString& layoutName);
 
+    // A single HID key stroke resolved from a character through the active
+    // keyboard layout. modifiers uses the CH9329 modifier byte bits
+    // (0x02 = Shift, 0x40 = AltGr/Right-Alt).
+    struct LayoutKeyStroke {
+        uint8_t hidKey = 0;
+        uint8_t modifiers = 0;
+    };
+
+    // Map a printable character to one or more HID key strokes using the
+    // active keyboard layout (same mapping typeText/paste uses). Dead-key
+    // characters return multiple strokes. Returns an empty list when the
+    // character is not mapped by the layout.
+    QList<LayoutKeyStroke> mapCharToHid(const QChar& character) const;
+
 private:
     QSet<unsigned int> currentMappedKeyCodes;
 
@@ -109,6 +124,7 @@ private:
     unsigned int mappedKeyCode;
 
     KeyboardLayoutConfig currentLayout;
+    mutable QMutex m_layoutMutex;
 
     // Define static members
     static const QList<int> SHIFT_KEYS;

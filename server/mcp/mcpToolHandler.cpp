@@ -23,6 +23,7 @@
 #include "mcpToolHandler.h"
 #include "mcpProtocol.h"
 #include "screenAnalyzer.h"
+#include "global.h"
 #include "ai/SharedToolExecutor.h"
 #include "host/HostManager.h"
 #include "ui/globalsetting.h"
@@ -60,6 +61,61 @@
 #include "log/opflogging.h"
 
 OPF_LOGGING_CATEGORY(log_server_mcp_tool, "opf.server.mcp.tool")
+
+namespace {
+
+enum class ScriptRunWait {
+    Success,
+    Failed,
+    Timeout,
+};
+
+// ScriptRunner::runTree() analyses and executes asynchronously on a worker
+// thread and reports the outcome through ScriptRunner::analysisFinished().
+// Callers that need the result must spin a local event loop until that
+// signal arrives; otherwise they observe the initial `false` state and report
+// failure while the script is still running in the background.
+//
+// runTree() can also emit analysisFinished() synchronously (e.g. a script is
+// already running), so the loop is only entered if no result has arrived yet.
+// The loop object is passed as originSender so results from runs started by
+// other callers (e.g. the script editor UI) are not mistaken for ours.
+ScriptRunWait runTreeAndWait(ScriptRunner* runner, std::shared_ptr<ASTNode> tree, int timeoutMs)
+{
+    QEventLoop loop;
+    bool done = false;
+    bool success = false;
+    bool timedOut = false;
+
+    QObject::connect(runner, &ScriptRunner::analysisFinished, &loop,
+                     [&](QObject* originSender, bool result) {
+        if (originSender != &loop)
+            return;
+        success = result;
+        done = true;
+        loop.quit();
+    });
+
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        loop.quit();
+    });
+    timeout.start(timeoutMs);
+
+    runner->runTree(std::move(tree), &loop);
+    if (!done)
+        loop.exec();
+
+    if (done)
+        return success ? ScriptRunWait::Success : ScriptRunWait::Failed;
+    if (timedOut)
+        return ScriptRunWait::Timeout;
+    return ScriptRunWait::Failed;
+}
+
+} // namespace
 
 McpToolHandler::McpToolHandler(QObject *parent)
     : QObject(parent)
@@ -518,7 +574,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_GET;
-        tool["description"] = "Report the multimedia backend used for the video stream: the backend actually decoding right now (active), the persisted preference (configured, used on the next launch), the list of supported values, and live stream stats (frame size, fps, whether frames are arriving).";
+        tool["description"] = "Report the multimedia backend used for the video stream: the backend actually decoding right now (active), the persisted preference (configured, used on the next launch), the list of supported values, and live stream stats: frame size as delivered to the pane (frame_width), the mode opened on the device (capture_width), the mode the target sends as reported over HID (signal_width), and whether frames and the stream are alive. Also reports capture_mode (\"auto\" = backend picks the largest mode, \"signal\" = capture at the target's mode).";
         QJsonObject schema;
         schema["type"] = "object";
         schema["properties"] = QJsonObject();
@@ -529,14 +585,53 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
-        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Use video_backend_get to see the supported values and the current state. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Either argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
-        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" / \"gstreamer\" (Linux), \"ffmpeg\" / \"mediafoundation\" (Windows)"},
+#ifdef Q_OS_WIN
+        // Keep the advertised enum identical to what this platform can switch to;
+        // a stale list makes well-behaved clients reject the valid values.
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" (DirectShow) or \"mediafoundation\""},
+                                       {"enum", QJsonArray{"ffmpeg", "mediafoundation"}}};
+#else
+        props["backend"] = QJsonObject{{"type", "string"}, {"description", "Backend identifier to activate: \"ffmpeg\" or \"gstreamer\""},
                                        {"enum", QJsonArray{"ffmpeg", "gstreamer"}}};
+#endif
+        props["capture_mode"] = QJsonObject{{"type", "string"},
+            {"description", "Capture mode: \"auto\" (backend opens the largest mode the device offers) or \"signal\" (open the mode the target sends, as reported over HID). Optional; omit to leave the persisted setting untouched."},
+            {"enum", QJsonArray{"auto", "signal"}}};
         schema["properties"] = props;
-        schema["required"] = QJsonArray{"backend"};
+        // Neither argument is mandatory on its own: backend changes the backend,
+        // capture_mode changes the mode, and sending both does both.
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+
+    // ---- Adaptive stream quality tools (old MS2109 + FFmpeg) ----
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_VIDEO_ADAPTIVE_GET;
+        tool["description"] = "Report the adaptive stream quality setting for old MS2109 devices (the 'Enable adaptive stream quality' switch in Preferences -> Video): configured (persisted preference, default true), active (whether the adaptive controller is running on the current stream), eligible (old MS2109 chip with the FFmpeg backend), env_override when OPENTERFACE_ADAPTIVE_STREAM forces on/off, current profile on the ladder, and the current capture mode. Adaptive streaming watches for structurally corrupt MJPEG frames and steps capture down 1080p30 -> 1080p20 -> 720p30, then probes back up to 1080p30 when the stream stays clean.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        schema["properties"] = QJsonObject();
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_VIDEO_ADAPTIVE_SET;
+        tool["description"] = "Enable or disable adaptive stream quality at runtime (same as the 'Enable adaptive stream quality' checkbox in Preferences -> Video), and persist the choice for the next launch. Takes effect immediately without restarting the app: enabling starts the 1080p30 -> 1080p20 -> 720p30 fallback on an active 1080p30 stream; disabling stops adaptation and restores 1080p30 if the controller had downgraded capture. A change may pause video for about 1-2 s. Only affects old MS2109 devices using the FFmpeg backend; other chips and backends are untouched. OPENTERFACE_ADAPTIVE_STREAM=0/1 in the environment still overrides the stored setting.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["enabled"] = QJsonObject{{"type", "boolean"},
+            {"description", "true to enable adaptive stream quality, false to disable it"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray{"enabled"};
         tool["inputSchema"] = schema;
         tools.append(tool);
     }
@@ -578,6 +673,8 @@ QJsonObject McpToolHandler::callTool(const QString& name, const QJsonObject& arg
     if (name == MCP_TOOL_DEVICE_SELECT)              return toolDeviceSelect(arguments);
     if (name == MCP_TOOL_VIDEO_BACKEND_GET)          return toolVideoBackendGet(arguments);
     if (name == MCP_TOOL_VIDEO_BACKEND_SET)          return toolVideoBackendSet(arguments);
+    if (name == MCP_TOOL_VIDEO_ADAPTIVE_GET)         return toolVideoAdaptiveGet(arguments);
+    if (name == MCP_TOOL_VIDEO_ADAPTIVE_SET)         return toolVideoAdaptiveSet(arguments);
 
     return errorResult("Unknown tool: " + name);
 }
@@ -820,23 +917,13 @@ QJsonObject McpToolHandler::toolKeyboardSendKeys(const QJsonObject& args)
 
     // Execute via ScriptRunner
     if (m_scriptRunner) {
-        // Use event loop to wait for completion
-        QEventLoop loop;
-        bool success = false;
-        QObject::connect(m_scriptRunner, &ScriptRunner::analysisFinished,
-                         &loop, [&](QObject* originSender, bool result) {
-            Q_UNUSED(originSender);
-            success = result;
-            loop.quit();
-        });
-        // Timeout safeguard
-        QTimer::singleShot(30000, &loop, &QEventLoop::quit);
-
-        m_scriptRunner->runTree(std::move(tree));
-
-        if (success) {
+        switch (runTreeAndWait(m_scriptRunner, std::move(tree), 30000)) {
+        case ScriptRunWait::Success:
             return textResult("Keystroke sequence executed successfully");
-        } else {
+        case ScriptRunWait::Timeout:
+            return errorResult("Keystroke sequence execution timed out after 30s");
+        case ScriptRunWait::Failed:
+        default:
             return errorResult("Keystroke sequence execution failed");
         }
     }
@@ -986,22 +1073,13 @@ QJsonObject McpToolHandler::toolExecuteScript(const QJsonObject& args)
 
     // Execute via ScriptRunner
     if (m_scriptRunner) {
-        QEventLoop loop;
-        bool success = false;
-        QObject::connect(m_scriptRunner, &ScriptRunner::analysisFinished,
-                         &loop, [&](QObject* originSender, bool result) {
-            Q_UNUSED(originSender);
-            success = result;
-            loop.quit();
-        });
-        // Timeout safeguard
-        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
-
-        m_scriptRunner->runTree(std::move(tree));
-
-        if (success) {
+        switch (runTreeAndWait(m_scriptRunner, std::move(tree), 60000)) {
+        case ScriptRunWait::Success:
             return textResult("Script executed successfully");
-        } else {
+        case ScriptRunWait::Timeout:
+            return errorResult("Script execution timed out after 60s");
+        case ScriptRunWait::Failed:
+        default:
             return errorResult("Script execution failed");
         }
     }
@@ -1591,16 +1669,56 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
         out["frame_height"] = frame.height();
     }
 
+    // Two different sizes matter and they are easy to confuse:
+    //  - signal_width/height: the mode the target actually sends, reported by the
+    //    KVM over HID. It is the *input*, not the size captured over USB.
+    //  - capture_width/height: the mode the active backend asked the device for.
+    //    FFmpeg's direct path opens the largest mode (typically 1920x1080, an
+    //    upscale of a 1024x768 signal) unless video/captureMode is "signal".
+    // frame_width/height is the QImage handed to the pane; GStreamer scales it to
+    // the overlay, so it differs from both when a video overlay is in use.
+    const QSize capture = m_cameraManager->currentCaptureResolution();
+    if (capture.isValid()) {
+        out["capture_width"]  = capture.width();
+        out["capture_height"] = capture.height();
+    }
+    const int captureFps = m_cameraManager->currentCaptureFramerate();
+    if (captureFps > 0) {
+        out["capture_fps"] = captureFps;
+    }
+    const QString captureFormat = m_cameraManager->currentCaptureFormatName();
+    if (!captureFormat.isEmpty()) {
+        out["capture_format"] = captureFormat;
+    }
+    const int signalWidth = GlobalVar::instance().getInputWidth();
+    const int signalHeight = GlobalVar::instance().getInputHeight();
+    if (signalWidth > 0 && signalHeight > 0) {
+        out["signal_width"]  = signalWidth;
+        out["signal_height"] = signalHeight;
+    }
+    out["capture_mode"] = GlobalSetting::instance().getCaptureMode();
+
     // Backend specific knobs that affect how frames reach the screen.
     if (active == QLatin1String("gstreamer")) {
         out["gstreamer_sink_priority"] =
             QJsonArray::fromStringList(GlobalSetting::instance().getGStreamerSinkPriority());
         out["note"] = "GStreamer renders through VideoPane (QImage). Sink order is "
-                      "'video/gstreamerSinkPriority' in the settings file.";
+                      "'video/gstreamerSinkPriority' in the settings file. "
+                      "frame_width/frame_height is the scaled overlay size; "
+                      "capture_width/capture_height is the pipeline mode, "
+                      "signal_width/signal_height is what the target sends.";
     } else if (active == QLatin1String("ffmpeg")) {
         out["ffmpeg_hw_accel"] = GlobalSetting::instance().getHardwareAcceleration();
         out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "
-                      "'video/hardwareAcceleration' in the settings file.";
+                      "'video/hardwareAcceleration' in the settings file. "
+                      "capture_width/capture_height is the mode opened on the device; "
+                      "with capture_mode=auto that is the largest mode it offers, "
+                      "not the target signal mode.";
+    } else if (active == QLatin1String("mediafoundation")) {
+        out["note"] = "Media Foundation reports the negotiated native mode in "
+                      "capture_width/capture_height/capture_fps and the sample format in "
+                      "capture_format (e.g. NV12 or MJPG). Capture prefers the highest "
+                      "native frame rate up to 60 fps at the requested resolution.";
     }
 
     return jsonResult(out);
@@ -1612,16 +1730,55 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
         return errorResult("Camera manager is not available in this mode");
     }
 
-    const QString requested = args.value("backend").toString().trimmed().toLower();
-    if (requested.isEmpty()) {
-        return errorResult("Missing required argument: backend (\"ffmpeg\" or \"gstreamer\")");
+    const QString requestedArg = args.value("backend").toString().trimmed().toLower();
+    const QString modeArg = args.value("capture_mode").toString().trimmed().toLower();
+
+    if (requestedArg.isEmpty() && modeArg.isEmpty()) {
+        return errorResult("Missing argument: pass backend (\"ffmpeg\" / \"gstreamer\") "
+                           "and/or capture_mode (\"auto\" / \"signal\")");
+    }
+    if (!modeArg.isEmpty() && modeArg != QLatin1String("auto")
+        && modeArg != QLatin1String("signal")) {
+        return errorResult(QString("Invalid capture_mode '%1' (supported: auto, signal)")
+                               .arg(modeArg));
     }
 
+    QString requested = requestedArg;
+    if (requested.isEmpty()) {
+        // Only the capture mode changes: keep the backend that is running.
+        requested = m_cameraManager->currentBackendName();
+        if (requested.isEmpty()) {
+            requested = m_cameraManager->configuredBackendName();
+        }
+        if (requested.isEmpty()) {
+            return errorResult("No active backend; pass backend explicitly");
+        }
+    }
+
+    const QString previousMode = GlobalSetting::instance().getCaptureMode();
+    const bool modeChanged = !modeArg.isEmpty() && modeArg != previousMode;
+    if (modeChanged) {
+        GlobalSetting::instance().setCaptureMode(modeArg);
+    }
+
+    // A capture mode change needs the device to be re-opened even when the
+    // backend stays the same, so ask for a restart in that case.
+    const bool forceRestart = modeChanged
+        && requested == m_cameraManager->currentBackendName().toLower();
+
     QString error;
-    const bool ok = m_cameraManager->switchBackend(requested, &error);
+    const bool ok = m_cameraManager->switchBackend(requested, &error, forceRestart);
     const QString active = m_cameraManager->currentBackendName();
 
     if (!ok) {
+        // Do not leave the machine with a capture mode it cannot run: put the old
+        // one back and re-open capture once so the picture returns.
+        if (modeChanged) {
+            GlobalSetting::instance().setCaptureMode(previousMode);
+            if (!active.isEmpty()) {
+                m_cameraManager->switchBackend(active, nullptr, /*forceRestart=*/true);
+            }
+        }
         return errorResult(QString("Backend switch to '%1' failed: %2 (active: %3, configured: %4)")
                                .arg(requested,
                                     error.isEmpty() ? QStringLiteral("unknown error") : error,
@@ -1630,13 +1787,130 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
     }
 
     QJsonObject out;
-    out["requested"]  = requested;
-    out["active"]     = active;
-    out["configured"] = m_cameraManager->configuredBackendName();
-    out["switched"]   = true;
+    out["requested"]     = requested;
+    out["active"]        = active;
+    out["configured"]    = m_cameraManager->configuredBackendName();
+    out["capture_mode"]  = GlobalSetting::instance().getCaptureMode();
+    out["switched"]      = true;
+    const QSize capture = m_cameraManager->currentCaptureResolution();
+    if (capture.isValid()) {
+        out["capture_width"]  = capture.width();
+        out["capture_height"] = capture.height();
+    }
     out["has_frame"]  = !m_cameraManager->getLatestOriginalFrame().isNull();
     out["note"] = "Capture restarted on the same device. Frames may take a few seconds to "
                   "reappear; call video_backend_get to confirm.";
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolVideoAdaptiveGet(const QJsonObject& args)
+{
+    Q_UNUSED(args);
+    QJsonObject out;
+    out["configured"] = GlobalSetting::instance().getAdaptiveStreamEnabled();
+
+    const QString env = qEnvironmentVariable("OPENTERFACE_ADAPTIVE_STREAM").trimmed().toLower();
+    if (env == QLatin1String("0") || env == QLatin1String("false")
+        || env == QLatin1String("off") || env == QLatin1String("no")) {
+        out["env_override"] = "off";
+    } else if (env == QLatin1String("1") || env == QLatin1String("true")
+               || env == QLatin1String("on") || env == QLatin1String("yes")) {
+        out["env_override"] = "on";
+    }
+
+    const VideoChipType chip = VideoHid::getInstance().getChipType();
+    QString chipName;
+    switch (chip) {
+    case VideoChipType::MS2109:  chipName = QStringLiteral("MS2109"); break;
+    case VideoChipType::MS2109S: chipName = QStringLiteral("MS2109S"); break;
+    case VideoChipType::MS2130S: chipName = QStringLiteral("MS2130S"); break;
+    default: break;
+    }
+    if (!chipName.isEmpty()) {
+        out["chip"] = chipName;
+    }
+
+    QString backend;
+    if (m_cameraManager) {
+        out["active"] = m_cameraManager->isAdaptiveStreamActive();
+        backend = m_cameraManager->currentBackendName();
+        if (backend.isEmpty()) {
+            backend = m_cameraManager->configuredBackendName();
+        }
+        const QString profile = m_cameraManager->adaptiveStreamProfile();
+        if (!profile.isEmpty()) {
+            out["profile"] = profile;
+        }
+        const QSize capture = m_cameraManager->currentCaptureResolution();
+        if (capture.isValid()) {
+            out["capture_width"]  = capture.width();
+            out["capture_height"] = capture.height();
+        }
+        const int captureFps = m_cameraManager->currentCaptureFramerate();
+        if (captureFps > 0) {
+            out["capture_fps"] = captureFps;
+        }
+    } else {
+        out["active"] = false;
+    }
+
+    if (!backend.isEmpty()) {
+        out["backend"] = backend;
+    }
+    out["eligible"] = (chip == VideoChipType::MS2109)
+                      && backend.compare(QLatin1String("ffmpeg"), Qt::CaseInsensitive) == 0;
+    out["note"] = "configured is the persisted preference; active is whether the adaptive controller "
+                  "is running now. The controller is only eligible on old MS2109 (534d:2109) with the "
+                  "FFmpeg backend and starts only when the capture is 1080p30. env_override, when "
+                  "present, is OPENTERFACE_ADAPTIVE_STREAM and wins over the stored setting.";
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolVideoAdaptiveSet(const QJsonObject& args)
+{
+    if (!m_cameraManager) {
+        return errorResult("Camera manager is not available in this mode");
+    }
+    if (!args.contains("enabled") || !args.value("enabled").isBool()) {
+        return errorResult("Missing or invalid argument: pass enabled (true or false)");
+    }
+    const bool enabled = args.value("enabled").toBool();
+    const bool previous = GlobalSetting::instance().getAdaptiveStreamEnabled();
+
+    const bool ok = m_cameraManager->setAdaptiveStreamEnabled(enabled);
+
+    QJsonObject out;
+    out["requested"]    = enabled;
+    out["previous"]     = previous;
+    out["configured"]   = GlobalSetting::instance().getAdaptiveStreamEnabled();
+    out["applied"]      = ok;
+    out["active"]       = m_cameraManager->isAdaptiveStreamActive();
+    const QString profile = m_cameraManager->adaptiveStreamProfile();
+    if (!profile.isEmpty()) {
+        out["profile"] = profile;
+    }
+    const QSize capture = m_cameraManager->currentCaptureResolution();
+    if (capture.isValid()) {
+        out["capture_width"]  = capture.width();
+        out["capture_height"] = capture.height();
+    }
+    const int captureFps = m_cameraManager->currentCaptureFramerate();
+    if (captureFps > 0) {
+        out["capture_fps"] = captureFps;
+    }
+    const QString env = qEnvironmentVariable("OPENTERFACE_ADAPTIVE_STREAM").trimmed().toLower();
+    if (env == QLatin1String("0") || env == QLatin1String("false")
+        || env == QLatin1String("off") || env == QLatin1String("no")) {
+        out["env_override"] = "off";
+    } else if (env == QLatin1String("1") || env == QLatin1String("true")
+               || env == QLatin1String("on") || env == QLatin1String("yes")) {
+        out["env_override"] = "on";
+    }
+    out["note"] = "Preference saved and applied immediately (no app restart). Enabling starts "
+                  "adaptation only on old MS2109 + FFmpeg with a 1080p30 capture; disabling stops "
+                  "adaptation and restores 1080p30 if the controller had downgraded capture. A mode "
+                  "change may pause video for about 1-2 s. An env_override, when present, still "
+                  "wins over this setting at runtime.";
     return jsonResult(out);
 }
 

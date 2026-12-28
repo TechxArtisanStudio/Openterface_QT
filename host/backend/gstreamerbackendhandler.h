@@ -95,6 +95,9 @@ public:
     
     // Resolution and framerate configuration
     void setResolutionAndFramerate(const QSize& resolution, int framerate);
+
+    QSize captureResolution() const override { return m_currentResolution; }
+    int captureFramerate() const override { return m_currentFramerate; }
     
     // Video scaling and render rectangle configuration
     void updateVideoRenderRectangle(const QSize& widgetSize);
@@ -155,6 +158,35 @@ public:
     // Start a direct GStreamer pipeline using the current device/resolution/framerate
     // Returns true on successful create + start, false otherwise
     // NOTE: moved to private section
+
+    // Jump straight to QImage rendering (fakesink + appsink) instead of walking
+    // the sink ladder. A display sink that cannot render in this session would
+    // otherwise burn every retry and end in a rollback. Public for the backend
+    // switch, which knows the first attempt produced no frame.
+    bool switchToFrameRendering(const QString& reason);
+
+    // Make the next pipeline skip the display sinks entirely and render through
+    // VideoPane. Set before the capture starts; used when a previous attempt in
+    // this session proved the display path cannot deliver a frame here.
+    void setPreferFrameRendering(bool on) { m_preferFrameRendering = on; }
+
+    // True when this handler renders frames into VideoPane as QImages instead of
+    // handing them to a display sink. The pane then must NOT create its native
+    // GStreamer overlay widget: that widget would cover the widget QPainter
+    // paints into and the picture stays frozen on the first frame while the
+    // pipeline keeps running.
+    bool prefersFrameRendering() const;
+
+    // Tell a freshly created handler that the window is already up and laid out,
+    // so the pipeline can be created immediately instead of waiting out the
+    // startup delay (see startDirectPipeline()).
+    void setLayoutSettled(bool on) { m_layoutSettled = on; }
+
+    // True when the pipeline was pushed to PLAYING but the state change is still
+    // ASYNC in PAUSED. That means the source never prerolled: no sample will
+    // ever arrive, so a caller waiting for a first frame can stop immediately
+    // and recreate the pipeline instead of burning its whole budget.
+    bool prerollStalled() const;
 
 private slots:
     void onPipelineMessage();
@@ -237,6 +269,9 @@ private:
     // sink, or an X11 embedding error). Frames are then delivered to VideoPane as
     // QImages through the appsink capture branch instead.
     bool m_frameRenderingFallback{false};
+    // Set by the backend switch once a display sink was measured not to render.
+    bool m_preferFrameRendering{false};
+    bool m_layoutSettled{false};
     QTimer* m_framePullTimer{nullptr};
     // Cached display size used when creating the current pipeline (for resize-triggered rebuilds)
     QSize m_pipelineDisplaySize;
@@ -281,9 +316,20 @@ private:
     // Common post-start work for a pipeline that reached PLAYING (overlay setup,
     // frame probe, health timer, capture appsink / frame pull timer).
     void handlePipelineStarted(const QString& sink);
+    // Read the size/rate v4l2src actually negotiated and publish them, so the
+    // reported capture mode is what the device streams (not what was requested,
+    // and not 0 when the caller left the framerate unspecified).
+    void updateNegotiatedModeFromPipeline();
     // Recreate the pipeline with successively looser source caps when it runs
     // but produces no buffers. Returns true when a new pipeline was started.
     bool retryWithRelaxedCaps();
+    // Move on to the next candidate sink when the current one runs but renders
+    // nothing (e.g. xvimagesink on an X server without the XVideo extension).
+    // Falls back to painting the decoded frames through VideoPane.
+    bool retryWithNextSink();
+    // Tear the pipeline down and start it again on the given sink, relaxing the
+    // source caps one profile at a time. Returns true on success.
+    bool restartPipelineWithSink(const QString& sink, int firstProfile);
 
     // Frame-based rendering fallback (used when native video overlay is unavailable)
     void enableFrameRenderingFallback(const QString& reason);
@@ -344,9 +390,20 @@ private:
     // Recording samples are handled by RecordingManager when GStreamer is available
     // FPS probe members
     std::atomic<quint64> m_frameCount{0};
+    // Consecutive health ticks spent in the ASYNC state; used to detect a
+    // transition that will never complete (un-negotiable source caps).
+    int m_asyncStateTicks = 0;
 #ifdef HAVE_GSTREAMER
     GstPad* m_frameProbePad{nullptr};
     guint m_frameProbeId{0};
+    // Bounded resync guard for builds without jpegparse (see the .cpp).
+    GstPad* m_jpegGuardPad{nullptr};
+    guint m_jpegGuardId{0};
+    int m_jpegGuardDropped{0};
+    bool m_jpegGuardDone{false};
+    static GstPadProbeReturn jpeg_resync_probe_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
+    void attachJpegResyncGuard();
+    void detachJpegResyncGuard();
     // GstPad probe callback (static so it can be passed to C API without instance)
     static GstPadProbeReturn gstreamer_frame_probe_cb(GstPad* pad, GstPadProbeInfo* info, gpointer user_data);
 #endif

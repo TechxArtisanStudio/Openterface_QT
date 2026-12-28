@@ -34,6 +34,7 @@ SOURCES += main.cpp \
     host/audiomanager.cpp \
     host/audiothread.cpp \
     host/cameramanager.cpp \
+    host/adaptive/AdaptiveStreamController.cpp \
     host/usbcontrol.cpp \
     host/UsbPortResetter.cpp \
     host/multimediabackend.cpp \
@@ -55,6 +56,7 @@ SOURCES += main.cpp \
     scripts/KeyboardMouse.cpp \
     scripts/Lexer.cpp \
     scripts/Parser.cpp \
+    scripts/SendCommandBuilder.cpp \
     scripts/semanticAnalyzer.cpp \
     scripts/scriptEditor.cpp \
     scripts/scriptRunner.cpp \
@@ -77,8 +79,10 @@ SOURCES += main.cpp \
     server/mcp/mcpToolHandler.cpp \
     server/mcp/mcpSseTransport.cpp \
     server/mcp/screenAnalyzer.cpp \
+    server/mcp/tesseractApi.cpp \
     ai/bios_focus_detector/bios_focus_detector.c \
     target/KeyboardLayouts.cpp \
+    target/SystemKeyboardLayout.cpp \
     target/KeyboardManager.cpp \
     target/MouseManager.cpp \
     target/mouseeventdto.cpp \
@@ -233,6 +237,7 @@ HEADERS  += \
     host/audiomanager.h \
     host/audiothread.h \
     host/cameramanager.h \
+    host/adaptive/AdaptiveStreamController.h \
     host/usbcontrol.h \
     host/UsbPortResetter.h \
     host/multimediabackend.h \
@@ -257,6 +262,7 @@ HEADERS  += \
     scripts/SendKeyMaps.h \
     scripts/Lexer.h \
     scripts/Parser.h \
+    scripts/SendCommandBuilder.h \
     scripts/semanticAnalyzer.h \
     scripts/scriptEditor.h \
     scripts/scriptRunner.h \
@@ -282,7 +288,9 @@ HEADERS  += \
     server/mcp/mcpConstants.h \
     server/mcp/mcpSseTransport.h \
     server/mcp/screenAnalyzer.h \
+    server/mcp/tesseractApi.h \
     target/KeyboardLayouts.h \
+    target/SystemKeyboardLayout.h \
     target/KeyboardManager.h \
     target/MouseManager.h \
     target/Keymapping.h \
@@ -580,15 +588,10 @@ unix {
         # Add VA-API libraries AFTER FFmpeg pkg-config libraries to ensure proper linking order
         LIBS += -lva -lva-drm -lva-x11
 
-        # Optional: Tesseract OCR for screen_to_markdown
-        TESSERACT_PKG = $$system(pkg-config --exists tesseract && echo yes)
-        equals(TESSERACT_PKG, yes) {
-            PKGCONFIG += tesseract lept
-            DEFINES += HAVE_TESSERACT
-            message("Tesseract OCR found - enabling screen_to_markdown feature")
-        } else {
-            message("Tesseract OCR not found - screen_to_markdown feature will be disabled")
-        }
+        # Tesseract OCR for screen_to_markdown is resolved at runtime with
+        # QLibrary (see server/mcp/tesseractApi.h), so no build-time package
+        # or header is needed and the binary does not pin a libtesseract ABI.
+        DEFINES += HAVE_TESSERACT
 
         # Optional: OpenCV for visual button detection in screen_to_markdown
         OPENCV4_PKG = $$system(pkg-config --exists opencv4 && echo yes)
@@ -607,8 +610,6 @@ unix {
             message("OpenCV not found - visual button detection disabled. Install with: sudo dnf install opencv-devel")
         }
     }
-
-    RESOURCES += driver/linux/drivers.qrc
 
     # Post-link: copy launcher script and strip the release binary
     QMAKE_POST_LINK = $$quote($$QMAKE_COPY $$quote($$PWD/build-script/openterfaceQT-local-launcher.sh) $$quote($$OUT_PWD/openterfaceQT-launcher.sh))

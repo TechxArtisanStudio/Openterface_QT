@@ -98,6 +98,8 @@ private:
     QJsonObject toolDeviceSelect(const QJsonObject& args);
     QJsonObject toolVideoBackendGet(const QJsonObject& args);
     QJsonObject toolVideoBackendSet(const QJsonObject& args);
+    QJsonObject toolVideoAdaptiveGet(const QJsonObject& args);
+    QJsonObject toolVideoAdaptiveSet(const QJsonObject& args);
 
     // --- Helpers ---
     static QJsonObject textResult(const QString& text);

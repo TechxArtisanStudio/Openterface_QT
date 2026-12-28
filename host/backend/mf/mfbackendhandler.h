@@ -30,6 +30,10 @@ public:
     QString getBackendName() const override { return "Media Foundation"; }
     bool isBackendAvailable() const override;
 
+    QSize captureResolution() const override;
+    int captureFramerate() const override;
+    QString captureFormatName() const override;
+
     void startCamera() override;
     void stopCamera() override;
     void cleanupCamera() override;

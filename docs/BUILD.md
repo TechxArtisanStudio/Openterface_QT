@@ -459,6 +459,8 @@ cmake .. \
 > - `-DENABLE_QT_DEPLOY=OFF` — prevent bundling Qt6 libraries (keeps package small)
 > - `-DGSTREAMER_PREFIX=/usr` — use system GStreamer
 
+> **Distribution packages:** add `-DOPENTERFACE_UPDATE_CHECK=OFF` to build without the check for new releases, both the one at startup and the **Update** entry in the Help menu, when updates are delivered by a package manager.
+
 **For ARM64 (Raspberry Pi, etc.):**
 ```bash
 cmake .. \
@@ -641,6 +643,19 @@ cmake .. \
     -DUSE_SHARED_FFMPEG=ON \
     -DFFMPEG_PREFIX=/usr/lib/aarch64-linux-gnu
 ```
+
+**Gentoo:**
+```bash
+cmake .. \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DOPENTERFACE_BUILD_STATIC=OFF \
+    -DUSE_SHARED_FFMPEG=ON \
+    -DFFMPEG_PREFIX=/usr \
+    -DUSE_GSTREAMER=ON \
+    -DCMAKE_SUPPRESS_REGENERATION=ON
+```
+
+> **Note:** do not pass `-DGSTREAMER_PREFIX` on Gentoo — the manual detection path only looks in `${prefix}/lib`, while Gentoo installs into `/usr/lib64`, so the build links without `libgstvideo`. Leaving it unset falls back to `pkg-config`. Also: `dev-qt/qtmultimedia` must be built with `USE=v4l`, or Qt enumerates zero video devices, and `CMAKE_SUPPRESS_REGENERATION=ON` avoids the CMake ≥ 4.3 / Qt ≥ 6.11 `regenerate-during-build` loop. See [Gentoo Build Guide](gentoo_installation.md) for the whole flow, including the ebuild.
 
 ---
 

@@ -5,10 +5,80 @@
 #include "../ui/globalsetting.h"
 #include "../global.h"
 #include <QDebug>
+#include <QFile>
 #include <QRegularExpression>
 #include "log/opflogging.h"
 
 OPF_LOGGING_CATEGORY(log_core_host_audio, "opf.core.host.audio")
+
+#ifdef Q_OS_LINUX
+// A QtMultimedia built without the PulseAudio backend (Gentoo's default USE
+// flags, for example) only enumerates raw ALSA devices. Their ids name the
+// card by its chip id ("sysdefault:CARD=MS2109") instead of the USB product,
+// so resolve the sysfs sound node to the ALSA card id and match on that.
+static QString alsaCardIdForSoundNode(const QString& devicePath)
+{
+    static const QRegularExpression cardRegex(R"(/sound/card(\d+)(?:/|$))");
+    const QRegularExpressionMatch cardMatch = cardRegex.match(devicePath);
+    if (!cardMatch.hasMatch()) {
+        return QString();
+    }
+
+    QStringList candidates;
+    // .../sound/cardN/pcmCND0c -> .../sound/cardN/id
+    const QRegularExpression dirRegex(R"(^(.*/sound/card\d+)(?:/.*)?$)");
+    const QRegularExpressionMatch dirMatch = dirRegex.match(devicePath);
+    if (dirMatch.hasMatch()) {
+        candidates << dirMatch.captured(1) + QStringLiteral("/id");
+    }
+    candidates << QStringLiteral("/sys/class/sound/card%1/id").arg(cardMatch.captured(1));
+
+    for (const QString& path : candidates) {
+        QFile cardIdFile(path);
+        if (cardIdFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString cardId = QString::fromUtf8(cardIdFile.readAll()).trimmed();
+            if (!cardId.isEmpty()) {
+                return cardId;
+            }
+        }
+    }
+    return QString();
+}
+
+// True if an ALSA device name such as "sysdefault:CARD=MS2109" or
+// "front:CARD=MS2109,DEV=0" belongs to the given ALSA card id.
+static bool alsaDeviceIdMatchesCard(const QString& audioDeviceId, const QString& cardId)
+{
+    if (cardId.isEmpty()) {
+        return false;
+    }
+    static const QRegularExpression cardIdRegex(R"((?:^|:)CARD=([^,]+))");
+    const QRegularExpressionMatch cardIdMatch = cardIdRegex.match(audioDeviceId);
+    return cardIdMatch.hasMatch()
+        && cardIdMatch.captured(1).compare(cardId, Qt::CaseInsensitive) == 0;
+}
+
+// True if the device id is already a raw ALSA name rather than a
+// PulseAudio/PipeWire one ("alsa_input.usb-...").
+static bool isAlsaCardDeviceId(const QString& audioDeviceId)
+{
+    static const QRegularExpression cardIdRegex(R"((?:^|:)CARD=)");
+    return cardIdRegex.match(audioDeviceId).hasMatch();
+}
+#endif
+
+// DeviceInfo::audioDeviceId names the product on Windows, but on Linux it is
+// the sysfs path of the sound node, which never does. There the device manager
+// has already matched the node to the unit, and the QAudioDevice that is
+// finally selected still has to be described as "Openterface".
+static bool isOpenterfaceAudioDeviceId(const QString& audioDeviceId)
+{
+#ifdef Q_OS_LINUX
+    return !audioDeviceId.isEmpty();
+#else
+    return audioDeviceId.contains("Openterface", Qt::CaseInsensitive);
+#endif
+}
 
 AudioManager::AudioManager()
     : QObject(nullptr), m_audioThread(nullptr) {
@@ -57,6 +127,13 @@ QAudioDevice AudioManager::findSystemAudioOuptutDevice(QString deviceName) {
 
 void AudioManager::initializeAudio() {
     qCDebug(log_core_host_audio) << "Initializing audio...";
+
+    // Capture may already be running, for example when the device switch
+    // started it first. A second thread would play the same audio twice.
+    if (m_audioThread) {
+        qCDebug(log_core_host_audio) << "Audio capture is already running";
+        return;
+    }
     
     QAudioDevice inputDevice;
     
@@ -70,9 +147,9 @@ void AudioManager::initializeAudio() {
     
     // Fall back to finding by device name (legacy behavior) - only for Openterface devices
     if (inputDevice.isNull()) {
-        inputDevice = findUvcCameraAudioDevice("OpenterfaceA");
+        inputDevice = findUvcCameraAudioDevice("Openterface");
         if (!inputDevice.isNull()) {
-            qCDebug(log_core_host_audio) << "Using audio device found by name: OpenterfaceA";
+            qCDebug(log_core_host_audio) << "Using audio device found by name: Openterface";
         }
     }
     
@@ -84,7 +161,7 @@ void AudioManager::initializeAudio() {
     }
     
     // Verify it's an Openterface device
-    if (!inputDevice.description().contains("Openterface", Qt::CaseInsensitive)) {
+    if (!isOpenterfaceAudioDevice(inputDevice, m_currentAudioPortChain)) {
         qCWarning(log_core_host_audio) << "Found device is not an Openterface device - staying muted";
         return;
     }
@@ -286,7 +363,7 @@ bool AudioManager::switchToAudioDeviceByPortChain(const QString& portChain)
     }
     
     // Additional verification: ensure the device is an Openterface device
-    if (!targetDevice.description().contains("Openterface", Qt::CaseInsensitive)) {
+    if (!isOpenterfaceAudioDevice(targetDevice, portChain)) {
         qCWarning(log_core_host_audio) << "Device at port chain" << portChain 
                                       << "is not an Openterface audio device. Description:" 
                                       << targetDevice.description();
@@ -357,6 +434,33 @@ QStringList AudioManager::getAvailableAudioDeviceDescriptions() const
     return descriptions;
 }
 
+bool AudioManager::isOpenterfaceAudioDevice(const QAudioDevice& device, const QString& portChain) const
+{
+    if (device.isNull()) {
+        return false;
+    }
+    if (device.description().contains("Openterface", Qt::CaseInsensitive)) {
+        return true;
+    }
+#ifdef Q_OS_LINUX
+    // PulseAudio/PipeWire expose the product name; raw ALSA devices only
+    // expose the card, so accept the ALSA card id of the port chain's sound
+    // node as well.
+    if (portChain.isEmpty()) {
+        return false;
+    }
+    const QList<DeviceInfo> devices = DeviceManager::getInstance().getDevicesByPortChain(portChain);
+    if (devices.isEmpty() || !devices.first().hasAudioDevice()) {
+        return false;
+    }
+    const QString cardId = alsaCardIdForSoundNode(devices.first().audioDeviceId);
+    return alsaDeviceIdMatchesCard(QString::fromUtf8(device.id()), cardId);
+#else
+    Q_UNUSED(portChain);
+    return false;
+#endif
+}
+
 QAudioDevice AudioManager::findAudioDeviceByPortChain(const QString& portChain) const
 {
     if (portChain.isEmpty()) {
@@ -379,7 +483,7 @@ QAudioDevice AudioManager::findAudioDeviceByPortChain(const QString& portChain) 
     }
     
     // Verify this is an Openterface device
-    if (!deviceInfo.audioDeviceId.contains("Openterface", Qt::CaseInsensitive)) {
+    if (!isOpenterfaceAudioDeviceId(deviceInfo.audioDeviceId)) {
         qCDebug(log_core_host_audio) << "Device at port chain" << portChain << "is not an Openterface audio device";
         return QAudioDevice();
     }
@@ -397,11 +501,11 @@ QAudioDevice AudioManager::findAudioDeviceByPortChain(const QString& portChain) 
         
         if (matchAudioDeviceId(audioDeviceId, targetAudioId)) {
             // Double-check that the matched device is an Openterface device
-            if (audioDevice.description().contains("Openterface", Qt::CaseInsensitive)) {
+            if (isOpenterfaceAudioDevice(audioDevice, portChain)) {
                 qCDebug(log_core_host_audio) << "Found matching Openterface audio device:" << audioDevice.description();
                 return audioDevice;
             } else {
-                qCWarning(log_core_host_audio) << "Device ID matched but description doesn't contain 'Openterface':" << audioDevice.description();
+                qCWarning(log_core_host_audio) << "Device ID matched but it is not an Openterface device:" << audioDevice.description();
             }
         }
     }
@@ -482,8 +586,8 @@ bool AudioManager::matchLinuxAudioDevice(const QString& audioDeviceId, const QSt
                                 << "Device path:" << devicePath;
     
     // Extract card number from device path
-    // Path format: /sys/devices/.../sound/card3/controlC3
-    QRegularExpression cardRegex(R"(/sound/card(\d+)/control)");
+    // Path format: /sys/devices/.../sound/card3/controlC3 or .../sound/card3/pcmC3D0c
+    QRegularExpression cardRegex(R"(/sound/card(\d+)/)");
     QRegularExpressionMatch cardMatch = cardRegex.match(devicePath);
     
     if (!cardMatch.hasMatch()) {
@@ -515,6 +619,13 @@ bool AudioManager::matchLinuxAudioDevice(const QString& audioDeviceId, const QSt
         return true;
     }
     
+    // Raw ALSA name of the card that owns the sysfs sound node
+    const QString alsaCardId = alsaCardIdForSoundNode(devicePath);
+    if (alsaDeviceIdMatchesCard(audioDeviceId, alsaCardId)) {
+        qCDebug(log_core_host_audio) << "Found Openterface device in ALSA card ID:" << alsaCardId;
+        return true;
+    }
+
     qCDebug(log_core_host_audio) << "No match found between ALSA ID and device path";
     return false;
 }
@@ -594,7 +705,7 @@ void AudioManager::initializeAudioWithDevice(const QAudioDevice& inputDevice)
     qCDebug(log_core_host_audio) << "Initializing audio with specific input device:" << inputDevice.description();
     
     // Verify this is an Openterface device
-    if (!inputDevice.description().contains("Openterface", Qt::CaseInsensitive)) {
+    if (!isOpenterfaceAudioDevice(inputDevice, m_currentAudioPortChain)) {
         qCWarning(log_core_host_audio) << "Refusing to initialize non-Openterface audio device:" << inputDevice.description();
         return;
     }
@@ -669,24 +780,33 @@ void AudioManager::initializeAudioWithDevice(const QAudioDevice& inputDevice)
         }
         
         // Try to find alternative ALSA device names for better compatibility
-        QList<QAudioDevice> allInputDevices = QMediaDevices::audioInputs();
-        qCDebug(log_core_host_audio) << "Searching for alternative device names...";
-        
         QAudioDevice alsaDevice;
         bool foundAlsaDevice = false;
-        
-        for (const QAudioDevice& device : allInputDevices) {
-            QString altDeviceId = QString::fromUtf8(device.id());
-            qCDebug(log_core_host_audio) << "Available device:" << device.description() << "ID:" << altDeviceId;
-            
-            // Look for hw:3,0 or card3 references, or different naming for same hardware
-            if (altDeviceId.contains("hw:3") || altDeviceId.contains("card3") || 
-                (altDeviceId.contains("3") && (altDeviceId.contains("hw") || altDeviceId.contains("USB Audio"))) ||
-                (device.description().contains("MS2109") || device.description().contains("USB Audio"))) {
-                qCDebug(log_core_host_audio) << "Found potential alternative ALSA device:" << device.description();
-                alsaDevice = device;
-                foundAlsaDevice = true;
-                // Don't break - let's see all potential devices
+
+        bool alreadyAlsaCardDevice = false;
+#ifdef Q_OS_LINUX
+        alreadyAlsaCardDevice = isAlsaCardDeviceId(deviceId);
+#endif
+        if (alreadyAlsaCardDevice) {
+            // Already a raw ALSA card device: the other "CARD=..." entries
+            // are aliases of the same PCM, not a better alternative.
+            qCDebug(log_core_host_audio) << "Input device is already an ALSA card device, keeping it";
+        } else {
+            QList<QAudioDevice> allInputDevices = QMediaDevices::audioInputs();
+            qCDebug(log_core_host_audio) << "Searching for alternative device names...";
+
+            for (const QAudioDevice& device : allInputDevices) {
+                QString altDeviceId = QString::fromUtf8(device.id());
+                qCDebug(log_core_host_audio) << "Available device:" << device.description() << "ID:" << altDeviceId;
+
+                // Look for a different name of the same hardware: ALSA lists the
+                // card by the name of its chip, MS2109
+                if (altDeviceId.contains("MS2109") || device.description().contains("MS2109")) {
+                    qCDebug(log_core_host_audio) << "Found potential alternative ALSA device:" << device.description();
+                    alsaDevice = device;
+                    foundAlsaDevice = true;
+                    // Don't break - let's see all potential devices
+                }
             }
         }
         
@@ -765,7 +885,7 @@ void AudioManager::connectToHotplugMonitor()
                 }
                 
                 // Verify this is an Openterface device by checking the audio device ID
-                if (!device.audioDeviceId.contains("Openterface", Qt::CaseInsensitive)) {
+                if (!isOpenterfaceAudioDeviceId(device.audioDeviceId)) {
                     qCDebug(log_core_host_audio) << "Device at port" << device.portChain << "is not an Openterface audio device, skipping audio deactivation";
                     return;
                 }
@@ -798,7 +918,7 @@ void AudioManager::connectToHotplugMonitor()
                 }
 
                 // Verify this is an Openterface device by checking the audio device ID
-                if (!device.audioDeviceId.contains("Openterface", Qt::CaseInsensitive)) {
+                if (!isOpenterfaceAudioDeviceId(device.audioDeviceId)) {
                     qCDebug(log_core_host_audio) << "Device at port" << device.portChain << "is not an Openterface audio device, skipping audio auto-start";
                     return;
                 }

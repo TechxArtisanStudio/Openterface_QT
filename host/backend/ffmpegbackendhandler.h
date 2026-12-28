@@ -127,6 +127,10 @@ public:
     bool startDirectCapture(const QString& devicePath, const QSize& resolution, int framerate);
     void stopDirectCapture();
     bool waitForCaptureStop(int timeoutMs = 2000);
+
+    QSize captureResolution() const override { return m_currentResolution; }
+    int captureFramerate() const override;
+    QString currentDevicePath() const { return m_currentDevice; }
 public slots:
     void processFrame();
     bool isDirectCaptureRunning() const;
@@ -274,6 +278,7 @@ private:
     QString m_currentDevicePortChain;  // Track port chain for hotplug detection
     QSize m_currentResolution;
     int m_currentFramerate;
+    double m_measuredFps = 0.0;   // last 5 s window, 0 until the first measurement
     bool m_captureRunning;
     int m_videoStreamIndex;
     

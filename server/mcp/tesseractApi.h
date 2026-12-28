@@ -39,7 +39,24 @@
  *
  * The declarations below mirror the subset of <tesseract/baseapi.h> that
  * screenAnalyzer.cpp uses, so call sites read the same as before.
+ *
+ * The shim defines the same C++ symbols as libtesseract itself
+ * (tesseract::TessBaseAPI::Init, ...). On ELF platforms symbols exported by
+ * the executable take precedence when resolving references inside shared
+ * libraries, so whenever libtesseract is loaded into the process - either by
+ * us or by another system library (e.g. libavfilter pulling it in) - its own
+ * C API wrappers (TessBaseAPIInit3, ...) would resolve their internal calls
+ * back to these shim methods, which call those wrappers again and recurse
+ * until the stack overflows. Hiding the shim symbols keeps them out of the
+ * dynamic symbol table: calls inside this executable still bind at link time,
+ * but libtesseract can no longer see (or be interposed by) them.
  */
+#if defined(__ELF__) && defined(__GNUC__)
+#define OPENTERFACE_TESSERACT_HIDDEN __attribute__((visibility("hidden")))
+#else
+#define OPENTERFACE_TESSERACT_HIDDEN
+#endif
+
 namespace tesseract {
 
 /// Mirrors TessPageSegMode from tesseract's public API (capi.h).
@@ -74,7 +91,7 @@ enum PageIteratorLevel {
  * Wraps a TessResultIterator. Only the accessors used by screenAnalyzer are
  * exposed; the C API keeps the same handle valid for page and result levels.
  */
-class ResultIterator {
+class OPENTERFACE_TESSERACT_HIDDEN ResultIterator {
 public:
     ~ResultIterator();
 
@@ -101,7 +118,7 @@ private:
  * Wraps TessBaseAPI. Every method degrades to a no-op when the library could
  * not be loaded, so callers only have to check isLoaded() once.
  */
-class TessBaseAPI {
+class OPENTERFACE_TESSERACT_HIDDEN TessBaseAPI {
 public:
     TessBaseAPI();
     ~TessBaseAPI();

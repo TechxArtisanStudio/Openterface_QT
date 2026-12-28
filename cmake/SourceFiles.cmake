@@ -61,6 +61,7 @@ set(HOST_SOURCES
     host/audiomanager.cpp host/audiomanager.h
     host/audiothread.cpp host/audiothread.h
     host/cameramanager.cpp host/cameramanager.h
+    host/adaptive/AdaptiveStreamController.cpp host/adaptive/AdaptiveStreamController.h
     host/usbcontrol.cpp host/usbcontrol.h
     host/UsbPortResetter.cpp host/UsbPortResetter.h
     host/multimediabackend.cpp host/multimediabackend.h
@@ -133,6 +134,7 @@ set(SCRIPT_SOURCES
     scripts/SendKeyMaps.h
     scripts/Lexer.cpp scripts/Lexer.h
     scripts/Parser.cpp scripts/Parser.h
+    scripts/SendCommandBuilder.cpp scripts/SendCommandBuilder.h
     scripts/semanticAnalyzer.cpp scripts/semanticAnalyzer.h
     scripts/scriptExecutor.cpp scripts/scriptExecutor.h
     scripts/scriptRunner.cpp scripts/scriptRunner.h
@@ -187,6 +189,7 @@ set(SERVER_SOURCES
 # Target sources
 set(TARGET_SOURCES
     target/KeyboardLayouts.cpp target/KeyboardLayouts.h
+    target/SystemKeyboardLayout.cpp target/SystemKeyboardLayout.h
     target/KeyboardManager.cpp target/KeyboardManager.h
     target/Keymapping.h
     target/HIDScancodeReference.h

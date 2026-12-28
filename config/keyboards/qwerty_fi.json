@@ -107,7 +107,12 @@
         "Key_Backslash": "0x64",
         "Key_Question": "0x2D",
         "Key_Dead_Grave": "0x2E",
-        "Key_Dead_Circumflex": "0x30"
+        "Key_Dead_Circumflex": "0x30",
+        "Key_Dead_Cedilla": "0x2E", "Key_Dead_Ogonek": "0x2E", "Key_Dead_Horn": "0x13",
+        "Key_Dead_Hook": "0x13", "Key_Dead_Doubleacute": "0x2F", "Key_Dead_Abovering": "0x2F",
+        "Key_Dead_Macron": "0x30", "Key_Dead_Greek": "0xE", "Key_Dead_Stroke": "0xF",
+        "Key_Dead_Currency": "0xF", "Key_Dead_Caron": "0x31", "Key_Dead_Breve": "0x31",
+        "Key_Dead_Belowdot": "0x37", "Key_Dead_Abovedot": "0x37", "Key_Dead_Belowcomma": "0x38"
     },
     "char_mapping": {
         "a": "Key_A", "A": "Key_A",

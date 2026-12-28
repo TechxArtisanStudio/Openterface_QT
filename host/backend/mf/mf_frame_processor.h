@@ -12,6 +12,10 @@ extern "C" {
 }
 #endif
 
+#ifdef HAVE_LIBJPEG_TURBO
+#include <turbojpeg.h>
+#endif
+
 class MfFrameProcessor {
 public:
     MfFrameProcessor();
@@ -26,8 +30,10 @@ private:
     int height_;
     QString inputFormat_;
     SwsContext* swsContext_;
-    uchar* rgbBuffer_;
-    int rgbBufferSize_;
+#ifdef HAVE_LIBJPEG_TURBO
+    tjhandle tjHandle_;
+#endif
+    int failureLogCount_;
 };
 
 #endif // MF_FRAME_PROCESSOR_H

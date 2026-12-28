@@ -414,3 +414,20 @@ void VideoHid::dispatchSwitchableUsbToggle(bool /*isToTarget*/) {
     }
 }
 
+
+bool VideoHid::readXdataByte(quint16 addr, quint8* out) {
+    const QPair<QByteArray, bool> result = usbXdataRead4Byte(addr);
+    if (!result.second || result.first.isEmpty()) {
+        return false;
+    }
+    if (out) {
+        *out = static_cast<quint8>(result.first.at(0));
+    }
+    return true;
+}
+
+bool VideoHid::writeXdataByte(quint16 addr, quint8 value) {
+    QByteArray data(4, 0);
+    data[0] = static_cast<char>(value);
+    return usbXdataWrite4Byte(addr, data);
+}

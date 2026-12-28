@@ -36,6 +36,23 @@ bool MfBackendHandler::isBackendAvailable() const
 #endif
 }
 
+QSize MfBackendHandler::captureResolution() const
+{
+    return captureManager_ ? captureManager_->negotiatedResolution() : QSize();
+}
+
+int MfBackendHandler::captureFramerate() const
+{
+    if (!captureManager_) return 0;
+    const double fps = captureManager_->negotiatedFramerate();
+    return fps > 0.0 ? static_cast<int>(fps + 0.5) : 0;
+}
+
+QString MfBackendHandler::captureFormatName() const
+{
+    return captureManager_ ? captureManager_->negotiatedFormat() : QString();
+}
+
 void MfBackendHandler::setVideoOutput(QGraphicsVideoItem* videoOutput)
 {
     disconnect(m_videoOutputConnection);
@@ -61,7 +78,7 @@ void MfBackendHandler::setVideoOutput(VideoPane* videoPane)
         qCDebug(log_multimedia_backend) << "VideoPane set for Media Foundation direct rendering";
         m_videoOutputConnection = connect(this, &MfBackendHandler::frameReadyImage,
                 videoPane_, &VideoPane::updateVideoFrameFromImage,
-                Qt::QueuedConnection);
+                Qt::AutoConnection);
     }
 }
 

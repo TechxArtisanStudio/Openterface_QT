@@ -58,6 +58,7 @@ extern "C" {
 #endif
 
 #include "log/opflogging.h"
+#include "host/adaptive/AdaptiveStreamController.h"
 
 OPF_LOGGING_CATEGORY(log_ffmpeg_backend, "opf.backend.ffmpeg")
 
@@ -180,6 +181,7 @@ FFmpegBackendHandler::FFmpegBackendHandler(QObject *parent)
     connect(m_performanceTimer, &QTimer::timeout, this, [this]() {
         if (m_frameCount > 0) {
             double actualFps = m_frameCount / 5.0;
+            m_measuredFps = actualFps;
             
             // Get target framerate for comparison
             int targetFps = m_currentFramerate > 0 ? m_currentFramerate : 0;
@@ -534,6 +536,7 @@ bool FFmpegBackendHandler::startDirectCapture(const QString& devicePath, const Q
     m_streamTimeBase = 0;
     m_timeSyncInitialized = false;
     m_detectedFrameIntervalMs = 0;
+    m_measuredFps = 0.0;
     m_ptsFrameCount = 0;
     m_lastForceDisplayTime = 0;
     m_frameCount = 0;
@@ -549,6 +552,12 @@ bool FFmpegBackendHandler::startDirectCapture(const QString& devicePath, const Q
     // Delegate to capture manager
     if (m_captureManager && m_captureManager->StartCapture(devicePath, resolution, framerate)) {
         m_captureRunning = true;
+
+        // Record what was actually opened: the capture manager falls back to the
+        // device maximum (or 30 fps) when the caller passes an empty/invalid mode,
+        // so asking it what it settled on keeps captureResolution() truthful.
+        m_currentResolution = m_captureManager->GetCurrentResolution();
+        m_currentFramerate = m_captureManager->GetCurrentFramerate();
         
         // Notify hotplug handler that capture is running
         if (m_hotplugHandler) {
@@ -568,9 +577,20 @@ bool FFmpegBackendHandler::startDirectCapture(const QString& devicePath, const Q
     return false;
 }
 
-void FFmpegBackendHandler::stopDirectCapture()
+int FFmpegBackendHandler::captureFramerate() const
 {
-    {
+    // m_currentFramerate is the rate we asked for, and the device may clamp it
+    // (1080p MJPEG tops out at 30 fps on the MS2109), so a report based on it
+    // claims 60 fps while frames arrive at 30. Prefer the measured rate once one
+    // 5 s window has elapsed.
+    if (m_measuredFps >= 1.0) {
+        return qRound(m_measuredFps);
+    }
+    return m_currentFramerate;
+}
+
+void FFmpegBackendHandler::stopDirectCapture()
+{    {
         QMutexLocker locker(&m_mutex);
 
         if (!m_captureRunning) {
@@ -744,6 +764,21 @@ void FFmpegBackendHandler::processFrame()
         qCWarning(log_ffmpeg_backend) << "processFrame: No packet available from capture manager";
         return;
     }
+
+    // Adaptive stream control: the MS2109 (534d:2109) MJPEG encoder emits
+    // structurally corrupt frames (illegal 0xFF xx markers in the entropy
+    // segment) when driven at 1080p30 with high-entropy content. Validate the
+    // raw packet before decoding so a corrupt frame is never shown and the
+    // controller gets per-frame health. Runs in O(n) with a memchr scan
+    // (~0.4 ms for a 1.9 MB frame) and only for MJPEG packets.
+    const bool adaptiveMjpeg = codecContext->codec_id == AV_CODEC_ID_MJPEG;
+    const int packetBytes = packet->size;
+    if (adaptiveMjpeg && packet->data && packet->size > 0 &&
+        !openterface::isMjpegFrameValid(packet->data, static_cast<size_t>(packet->size))) {
+        emit frameHealth(false, false, packetBytes);
+        av_packet_unref(packet);
+        return;
+    }
     
     // For real-time KVM capture every arriving packet represents the latest frame the
     // camera has produced.  av_read_frame in the capture thread naturally throttles at
@@ -825,6 +860,9 @@ void FFmpegBackendHandler::processFrame()
     av_packet_unref(packet);
     
     if (!image.isNull()) {
+        if (adaptiveMjpeg) {
+            emit frameHealth(true, true, packetBytes);
+        }
         m_frameCount++;
         m_lastFrameDisplayTime = currentSystemTime;
         m_lastForceDisplayTime = currentSystemTime;  // Update force display timer
@@ -888,6 +926,12 @@ void FFmpegBackendHandler::processFrame()
         // REMOVED: QCoreApplication::processEvents() - this was causing excessive CPU usage
         // Let Qt's event loop handle frame processing naturally
     } else {
+        if (adaptiveMjpeg) {
+            // Structurally valid MJPEG that produced no image: decode failure
+            // (or an occasional ShouldDropFrame throttle). The controller only
+            // steps down on repeated / windowed failures, so a lone drop is safe.
+            emit frameHealth(true, false, packetBytes);
+        }
         // Only warn for decode failures on packets with actual data
         if (packet->size > 0) {
             qCWarning(log_ffmpeg_backend) << "Failed to decode frame - pixmap is null";
@@ -1052,40 +1096,95 @@ void FFmpegBackendHandler::handleDeviceDisconnection()
 bool FFmpegBackendHandler::restartCaptureWithDevice(const QString& devicePath, const QSize& resolution, int framerate)
 {
     qCDebug(log_ffmpeg_backend) << "Attempting to restart capture with device:" << devicePath;
-    
+
+    const QString previousDevice = m_currentDevice;
+    const QSize previousResolution = m_currentResolution;
+    const int previousFramerate = m_currentFramerate;
+    const bool wasRunning = m_captureRunning;
+
     // Stop current capture first
     if (m_captureRunning) {
         qCDebug(log_ffmpeg_backend) << "Stopping current capture before restart";
         stopDirectCapture();
+        // On Windows/DirectShow the capture thread often does not exit within
+        // the 100 ms quick-path window, so StopCapture() falls back to a
+        // detached cleanup thread. Reopening the device before that cleanup
+        // has closed the old graph and joined the old capture thread crashes
+        // (observed APPCRASH 0xc0000005). Wait for it to finish first.
+        if (m_captureManager && !m_captureManager->WaitForCleanupComplete(4000)) {
+            qCWarning(log_ffmpeg_backend)
+                << "Capture cleanup did not complete before mode switch; aborting restart";
+            return false;
+        }
         QThread::msleep(200); // Give time for cleanup
     }
-    
-    // Check if new device is available
-    if (!checkCameraAvailable(devicePath)) {
+
+    // Check if the target device is available. On Windows, restarting the
+    // same DirectShow device we just stopped must skip the availability probe:
+    // it opens the camera with a 160x120@1 test mode, which UVC cameras such
+    // as the MS2109 reject with EIO, so every same-device mode switch would
+    // otherwise be refused after the capture has already been stopped.
+    const bool sameDevice = (devicePath == previousDevice);
+#ifdef Q_OS_WIN
+    const bool skipAvailabilityCheck = sameDevice;
+#else
+    const bool skipAvailabilityCheck = false;
+#endif
+    if (!skipAvailabilityCheck && !checkCameraAvailable(devicePath)) {
         qCWarning(log_ffmpeg_backend) << "New device not available for restart:" << devicePath;
+        // Resume the previous capture: leaving it stopped would surface later
+        // as a 10 s frame-timeout camera restart.
+        if (wasRunning && !previousDevice.isEmpty()) {
+            m_currentDevice = previousDevice;
+            m_currentResolution = previousResolution;
+            m_currentFramerate = previousFramerate;
+            if (startDirectCapture(previousDevice, previousResolution, previousFramerate)) {
+                qCInfo(log_ffmpeg_backend) << "Restored previous capture after failed restart";
+                emit deviceActivated(previousDevice);
+            }
+        }
         return false;
     }
-    
+
     // Update current device
     m_currentDevice = devicePath;
     m_currentResolution = resolution.isValid() ? resolution : QSize(1920, 1080);
     m_currentFramerate = framerate > 0 ? framerate : 30;
-    
+
     qCDebug(log_ffmpeg_backend) << "Restarting capture with device:" << m_currentDevice
-                                << "resolution:" << m_currentResolution 
+                                << "resolution:" << m_currentResolution
                                 << "framerate:" << m_currentFramerate;
-    
+
     // Start capture with new device
     bool success = startDirectCapture(m_currentDevice, m_currentResolution, m_currentFramerate);
-    
+#ifdef Q_OS_WIN
+    if (!success && sameDevice) {
+        // DirectShow may still be releasing the previous filter graph; retry
+        // briefly before declaring the mode switch failed.
+        QThread::msleep(300);
+        success = startDirectCapture(m_currentDevice, m_currentResolution, m_currentFramerate);
+    }
+#endif
+
     if (success) {
         qCDebug(log_ffmpeg_backend) << "Successfully restarted capture with new device";
         emit deviceActivated(m_currentDevice);
-    } else {
-        qCWarning(log_ffmpeg_backend) << "Failed to restart capture with new device";
+        return true;
     }
-    
-    return success;
+
+    qCWarning(log_ffmpeg_backend) << "Failed to restart capture with new device";
+    // Restore the previous operating point so a failed mode switch does not
+    // leave the stream dead.
+    if (wasRunning && !previousDevice.isEmpty()) {
+        m_currentDevice = previousDevice;
+        m_currentResolution = previousResolution;
+        m_currentFramerate = previousFramerate;
+        if (startDirectCapture(previousDevice, previousResolution, previousFramerate)) {
+            qCInfo(log_ffmpeg_backend) << "Restored previous capture after failed restart";
+            emit deviceActivated(previousDevice);
+        }
+    }
+    return false;
 }
 
 // Enhanced hotplug support methods
