@@ -83,6 +83,27 @@ QString mfDeviceInstanceKey(const QString& path)
     return key.toLower();
 }
 
+// Same identification rules CameraManager uses for Openterface devices on the
+// Qt/FFmpeg paths (friendly name markers), extended to the USB VID/PID embedded
+// in the symbolic link because MF often reports the generic UVC product string
+// ("USB2.0 HD UVC WebCam") instead of the Openterface name.
+bool mfDeviceLooksLikeOpenterface(const QString& name, const QString& link)
+{
+    static const QString kMarkers[] = {
+        QStringLiteral("openterface"),
+        QStringLiteral("macrosilicon"),
+        QStringLiteral("345f"),
+        QStringLiteral("534d"),
+    };
+    const QString text = name + QLatin1Char('\n') + link;
+    for (const QString& marker : kMarkers) {
+        if (text.contains(marker, Qt::CaseInsensitive)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 double mfRatioToDouble(UINT32 num, UINT32 den)
 {
     if (num == 0 || den == 0) return 0.0;
@@ -311,33 +332,46 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
     negotiatedResolution_ = QSize();
     negotiatedFormat_.clear();
     negotiatedFramerate_ = 0.0;
+    lastError_.clear();
+
+    // Release anything left over from a previous initialize() call so the
+    // COM/MF reference counts below start from a clean, balanced state.
+    cleanupMediaFoundation();
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
         qCCritical(log_multimedia_backend) << "Failed to initialize COM:" << Qt::hex << hr;
+        lastError_ = QStringLiteral("Failed to initialize COM");
         return false;
     }
+    // S_FALSE means COM was already initialized on this thread with the same
+    // apartment model and still has to be balanced by CoUninitialize().
+    // RPC_E_CHANGED_MODE means this call did not initialize COM and must not
+    // release it either.
+    comInitialized_ = SUCCEEDED(hr);
 
     hr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to start Media Foundation:" << Qt::hex << hr;
-        CoUninitialize();
+        lastError_ = QStringLiteral("Failed to start Media Foundation");
+        cleanupMediaFoundation();
         return false;
     }
+    mfStarted_ = true;
 
     // Activate the media source for the requested symbolic link.
     //
     // MFEnumDeviceSources ignores MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK
     // and returns every video capture device, so activating activates[0] opened
     // whatever Windows enumerates first (typically the built-in laptop webcam)
-    // instead of the Openterface capture device. Enumerate all devices and pick
+    // instead of the selected Openterface device. Enumerate all devices and pick
     // the one whose symbolic link matches the requested device instance.
     IMFAttributes* attributes = nullptr;
     hr = MFCreateAttributes(&attributes, 1);
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to create activation attributes:" << Qt::hex << hr;
-        MFShutdown();
-        CoUninitialize();
+        lastError_ = QStringLiteral("Failed to create Media Foundation attributes");
+        cleanupMediaFoundation();
         return false;
     }
 
@@ -347,27 +381,42 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
     );
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to set source type:" << Qt::hex << hr;
+        lastError_ = QStringLiteral("Failed to set Media Foundation source type");
         attributes->Release();
-        MFShutdown();
-        CoUninitialize();
+        cleanupMediaFoundation();
         return false;
     }
 
     UINT32 count = 0;
     IMFActivate** activates = nullptr;
     hr = MFEnumDeviceSources(attributes, &activates, &count);
-    if (FAILED(hr) || count == 0) {
+    if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to enumerate video devices:" << Qt::hex << hr;
+        lastError_ = QStringLiteral("Failed to enumerate Media Foundation video devices");
         attributes->Release();
-        MFShutdown();
-        CoUninitialize();
+        cleanupMediaFoundation();
+        return false;
+    }
+    if (count == 0 || !activates) {
+        qCCritical(log_multimedia_backend) << "No Media Foundation video devices found";
+        lastError_ = QStringLiteral("No Media Foundation video devices found");
+        if (activates) {
+            CoTaskMemFree(activates);
+        }
+        attributes->Release();
+        cleanupMediaFoundation();
         return false;
     }
 
     const QString requestedKey = mfDeviceInstanceKey(deviceSymbolicLink);
     int matchedIndex = -1;
+    int preferredIndex = -1;
     QString matchedName;
     QString selectedLink;
+    QString preferredName;
+    QString preferredLink;
+    QString firstDeviceName;
+    QString firstDeviceLink;
     for (UINT32 i = 0; i < count; ++i) {
         if (!activates[i]) {
             continue;
@@ -393,8 +442,22 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
             CoTaskMemFree(namePtr);
         }
 
-        qCInfo(log_multimedia_backend) << "Media Foundation video device" << i << ":"
-                                       << name << "->" << link;
+        // Per-device enumeration is debug-level; only the chosen device is
+        // logged at info level below (and the full list shows up in debug logs
+        // when a match fails and needs diagnosis).
+        qCDebug(log_multimedia_backend) << "Media Foundation video device" << i << ":"
+                                        << name << "->" << link;
+
+        if (i == 0) {
+            firstDeviceName = name;
+            firstDeviceLink = link;
+        }
+
+        if (preferredIndex < 0 && mfDeviceLooksLikeOpenterface(name, link)) {
+            preferredIndex = static_cast<int>(i);
+            preferredName = name;
+            preferredLink = link;
+        }
 
         if (matchedIndex < 0 && !requestedKey.isEmpty()
             && mfDeviceInstanceKey(link) == requestedKey) {
@@ -404,25 +467,48 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         }
     }
 
-    if (matchedIndex < 0) {
-        if (requestedKey.isEmpty() && count > 0) {
-            matchedIndex = 0;
-            selectedLink = deviceSymbolicLink;
+    if (matchedIndex < 0 && requestedKey.isEmpty()) {
+        // No device was requested (DeviceManager had no camera path). Prefer
+        // an identifiable Openterface capture device over MF's enumeration
+        // order, which on laptops starts with the built-in webcam. Only fall
+        // back to the sole device when there is nothing to choose between.
+        if (preferredIndex >= 0) {
+            matchedIndex = preferredIndex;
+            matchedName = preferredName;
+            selectedLink = preferredLink;
             qCWarning(log_multimedia_backend)
-                << "No device symbolic link requested, using first Media Foundation video device";
-        } else {
+                << "No device symbolic link requested, using preferred Openterface device"
+                << matchedName << "->" << selectedLink;
+        } else if (count == 1) {
+            matchedIndex = 0;
+            matchedName = firstDeviceName;
+            selectedLink = firstDeviceLink;
+            qCWarning(log_multimedia_backend)
+                << "No device symbolic link requested, using the only Media Foundation video device"
+                << matchedName << "->" << selectedLink;
+        }
+    }
+
+    if (matchedIndex < 0) {
+        if (!requestedKey.isEmpty()) {
             qCCritical(log_multimedia_backend)
                 << "Requested video device not found in Media Foundation enumeration:"
                 << deviceSymbolicLink;
-            for (UINT32 i = 0; i < count; i++) {
-                if (activates[i]) activates[i]->Release();
-            }
-            CoTaskMemFree(activates);
-            attributes->Release();
-            MFShutdown();
-            CoUninitialize();
-            return false;
+            lastError_ = QStringLiteral("Requested video device not found: %1").arg(deviceSymbolicLink);
+        } else {
+            qCCritical(log_multimedia_backend)
+                << "No Openterface video device identified among" << count
+                << "Media Foundation video devices";
+            lastError_ = QStringLiteral("No Openterface video device found among %1 Media Foundation device(s)")
+                             .arg(count);
         }
+        for (UINT32 i = 0; i < count; i++) {
+            if (activates[i]) activates[i]->Release();
+        }
+        CoTaskMemFree(activates);
+        attributes->Release();
+        cleanupMediaFoundation();
+        return false;
     }
 
     qCInfo(log_multimedia_backend) << "Opening Media Foundation video device" << matchedIndex
@@ -431,13 +517,13 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
     hr = activates[matchedIndex]->ActivateObject(IID_PPV_ARGS(&mediaSource_));
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to activate media source:" << Qt::hex << hr;
+        lastError_ = QStringLiteral("Failed to activate video device %1").arg(matchedName);
         for (UINT32 i = 0; i < count; i++) {
             if (activates[i]) activates[i]->Release();
         }
         CoTaskMemFree(activates);
         attributes->Release();
-        MFShutdown();
-        CoUninitialize();
+        cleanupMediaFoundation();
         return false;
     }
 
@@ -451,6 +537,7 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
     hr = MFCreateSourceReaderFromMediaSource(mediaSource_, nullptr, &sourceReader_);
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to create source reader:" << Qt::hex << hr;
+        lastError_ = QStringLiteral("Failed to create Media Foundation source reader");
         cleanupMediaFoundation();
         return false;
     }
@@ -640,6 +727,7 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         IMFMediaType* mediaType = nullptr;
         if (FAILED(MFCreateMediaType(&mediaType)) || !mediaType) {
             qCCritical(log_multimedia_backend) << "Failed to create media type";
+            lastError_ = QStringLiteral("Failed to create Media Foundation media type");
             cleanupMediaFoundation();
             return false;
         }
@@ -680,6 +768,7 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
 
         if (!typeSet) {
             qCCritical(log_multimedia_backend) << "Failed to set any media type";
+            lastError_ = QStringLiteral("No supported capture format accepted by the video device");
             cleanupMediaFoundation();
             return false;
         }
@@ -691,6 +780,7 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         IMFMediaType* current = nullptr;
         if (FAILED(sourceReader_->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current)) || !current) {
             qCCritical(log_multimedia_backend) << "Failed to read back negotiated media type";
+            lastError_ = QStringLiteral("Failed to read back negotiated capture format");
             cleanupMediaFoundation();
             return false;
         }
@@ -706,6 +796,7 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         if (!IsEqualGUID(major, MFMediaType_Video) || w == 0 || h == 0 || !mfSubtypeSupported(subtype)) {
             qCCritical(log_multimedia_backend) << "Negotiated media type is not supported:"
                                                << mfSubtypeName(subtype) << QSize(w, h);
+            lastError_ = QStringLiteral("Negotiated capture format is not supported");
             cleanupMediaFoundation();
             return false;
         }
@@ -729,6 +820,7 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
                                      negotiatedFormat_)) {
         qCCritical(log_multimedia_backend) << "Failed to initialize frame processor for"
                                            << negotiatedFormat_;
+        lastError_ = QStringLiteral("Failed to initialize frame converter for %1").arg(negotiatedFormat_);
         cleanupMediaFoundation();
         return false;
     }
@@ -746,8 +838,10 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
 
 bool MfCaptureManager::startCapture()
 {
+    lastError_.clear();
     if (!initialized_ || !captureThread_) {
         qCCritical(log_multimedia_backend) << "Capture not initialized";
+        lastError_ = QStringLiteral("Capture is not initialized");
         return false;
     }
 
@@ -853,8 +947,17 @@ void MfCaptureManager::cleanupMediaFoundation()
     delete frameProcessor_;
     frameProcessor_ = nullptr;
 
-    MFShutdown();
-    CoUninitialize();
+    // Only release what this manager successfully acquired. MFStartup and
+    // CoInitializeEx calls must be balanced individually: RPC_E_CHANGED_MODE
+    // (or a failed startup) means one of them was never acquired here.
+    if (mfStarted_) {
+        MFShutdown();
+        mfStarted_ = false;
+    }
+    if (comInitialized_) {
+        CoUninitialize();
+        comInitialized_ = false;
+    }
 
     initialized_ = false;
 #endif

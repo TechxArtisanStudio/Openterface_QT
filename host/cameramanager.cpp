@@ -1334,8 +1334,27 @@ void CameraManager::startCamera()
         // FFmpeg reports real readiness asynchronously via deviceActivated.
         // Avoid optimistic success state that can produce a black screen with "active=true".
         if (!isFFmpegBackend()) {
+#ifdef Q_OS_WIN
+            // Media Foundation reports start failures via backendError and
+            // startCamera() is void, so only announce "active" when the capture
+            // actually opened. Otherwise a missing/renamed device leaves the UI
+            // showing an active camera with no picture.
+            if (auto* mfHandler = qobject_cast<MfBackendHandler*>(m_backendHandler.get())) {
+                const bool started = mfHandler->isCaptureActive();
+                emit cameraActiveChanged(started);
+                if (started) {
+                    qCDebug(log_backend) << "Camera started successfully";
+                } else {
+                    qCWarning(log_backend) << "Media Foundation camera failed to start";
+                }
+            } else {
+                emit cameraActiveChanged(true);
+                qCDebug(log_backend) << "Camera started successfully";
+            }
+#else
             emit cameraActiveChanged(true);
             qCDebug(log_backend) << "Camera started successfully";
+#endif
         } else {
             qCDebug(log_backend) << "FFmpeg start requested, waiting for device activation signal";
         }
@@ -1487,6 +1506,15 @@ void CameraManager::onFFmpegCaptureError(const QString& error) {
 
 void CameraManager::onMediaFoundationError(const QString& error) {
     qCWarning(log_ui_camera) << "Media Foundation backend error:" << error;
+#ifdef Q_OS_WIN
+    // A start failure or a capture error leaves the handler inactive; clear the
+    // UI's active state so it does not keep showing a dead preview as running.
+    if (auto* mfHandler = qobject_cast<MfBackendHandler*>(m_backendHandler.get())) {
+        if (!mfHandler->isCaptureActive()) {
+            emit cameraActiveChanged(false);
+        }
+    }
+#endif
     emit cameraError(error);
 }
 
@@ -2788,8 +2816,9 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
             // Pass the camera device symbolic link to the MF handler.
             // The Windows device enumerator resolves this to the \\?\usb#... form
             // that MF's MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK expects.
-            // Without this, devicePath_ stays empty and startCamera() blindly
-            // auto-selects the first device from MFEnumDeviceSources (often wrong).
+            // Without this, devicePath_ stays empty and startCamera() has to fall
+            // back to picking an Openterface device out of MF's enumeration
+            // (by name/VID), which is less exact than the selected device's link.
             DeviceInfo mfSelectedDevice = DeviceManager::getInstance().getCurrentSelectedDevice();
             if (!mfSelectedDevice.cameraDevicePath.isEmpty()) {
                 mfHandler->setDevicePath(mfSelectedDevice.cameraDevicePath);
@@ -2802,6 +2831,14 @@ bool CameraManager::initializeCameraWithVideoOutput(VideoPane* videoPane, bool s
 
             if (startCapture) {
                 mfHandler->startCamera();
+                if (!mfHandler->isCaptureActive()) {
+                    // startCamera() already reported the detailed reason through
+                    // backendError -> onMediaFoundationError. Do not claim the
+                    // camera is active when the device never opened.
+                    qCWarning(log_ui_camera) << "Media Foundation camera failed to start";
+                    emit cameraActiveChanged(false);
+                    return false;
+                }
 
                 emit cameraActiveChanged(true);
                 return true;
