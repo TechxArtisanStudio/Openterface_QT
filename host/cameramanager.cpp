@@ -1890,13 +1890,6 @@ QList<QCameraDevice> CameraManager::getAvailableCameraDevices() const
     
     for (const QCameraDevice& device : devices) {
         QByteArray deviceId = device.id();
-        QString deviceDescription = device.description();
-        
-        // Skip "USB2.0 HD UVC WebCam" - it's a duplicate of the Openterface device
-        if (deviceDescription == "USB2.0 HD UVC WebCam") {
-            qCDebug(log_ui_camera) << "Filtering out USB2.0 HD UVC WebCam device (duplicate)";
-            continue;
-        }
         
         if (uniqueDevices.contains(deviceId)) {
             qCDebug(log_ui_camera) << "Duplicate camera device detected:"
