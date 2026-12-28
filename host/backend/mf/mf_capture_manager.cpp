@@ -68,6 +68,21 @@ int mfSubtypePriority(const GUID& subtype)
     return 0;
 }
 
+// Media Foundation symbolic links carry an interface GUID suffix that differs
+// between DirectShow-style paths ({65e8773d...}) and the MF device enumerator
+// ({e5323777...}), so compare only the device instance part (everything before
+// "#{"), case-insensitively.
+QString mfDeviceInstanceKey(const QString& path)
+{
+    QString key = path.trimmed();
+    key.replace(QLatin1Char('/'), QLatin1Char('\\'));
+    const int guidPos = key.indexOf(QStringLiteral("#{"));
+    if (guidPos >= 0) {
+        key.truncate(guidPos);
+    }
+    return key.toLower();
+}
+
 double mfRatioToDouble(UINT32 num, UINT32 den)
 {
     if (num == 0 || den == 0) return 0.0;
@@ -310,9 +325,15 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         return false;
     }
 
-    // Activate the media source from the symbolic link
+    // Activate the media source for the requested symbolic link.
+    //
+    // MFEnumDeviceSources ignores MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK
+    // and returns every video capture device, so activating activates[0] opened
+    // whatever Windows enumerates first (typically the built-in laptop webcam)
+    // instead of the Openterface capture device. Enumerate all devices and pick
+    // the one whose symbolic link matches the requested device instance.
     IMFAttributes* attributes = nullptr;
-    hr = MFCreateAttributes(&attributes, 2);
+    hr = MFCreateAttributes(&attributes, 1);
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to create activation attributes:" << Qt::hex << hr;
         MFShutdown();
@@ -332,34 +353,87 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         return false;
     }
 
-    hr = attributes->SetString(
-        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
-        reinterpret_cast<const WCHAR*>(deviceSymbolicLink.utf16())
-    );
-    if (FAILED(hr)) {
-        qCCritical(log_multimedia_backend) << "Failed to set symbolic link:" << Qt::hex << hr;
-        attributes->Release();
-        MFShutdown();
-        CoUninitialize();
-        return false;
-    }
-
     UINT32 count = 0;
     IMFActivate** activates = nullptr;
     hr = MFEnumDeviceSources(attributes, &activates, &count);
     if (FAILED(hr) || count == 0) {
-        qCCritical(log_multimedia_backend) << "Failed to find device or no devices:" << Qt::hex << hr;
+        qCCritical(log_multimedia_backend) << "Failed to enumerate video devices:" << Qt::hex << hr;
         attributes->Release();
         MFShutdown();
         CoUninitialize();
         return false;
     }
 
-    // Use the first matching device
-    hr = activates[0]->ActivateObject(IID_PPV_ARGS(&mediaSource_));
+    const QString requestedKey = mfDeviceInstanceKey(deviceSymbolicLink);
+    int matchedIndex = -1;
+    QString matchedName;
+    QString selectedLink;
+    for (UINT32 i = 0; i < count; ++i) {
+        if (!activates[i]) {
+            continue;
+        }
+
+        QString link;
+        wchar_t* linkPtr = nullptr;
+        UINT32 linkLength = 0;
+        if (SUCCEEDED(activates[i]->GetAllocatedString(
+                MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                &linkPtr, &linkLength)) && linkPtr) {
+            link = QString::fromWCharArray(linkPtr);
+            CoTaskMemFree(linkPtr);
+        }
+
+        QString name;
+        wchar_t* namePtr = nullptr;
+        UINT32 nameLength = 0;
+        if (SUCCEEDED(activates[i]->GetAllocatedString(
+                MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+                &namePtr, &nameLength)) && namePtr) {
+            name = QString::fromWCharArray(namePtr);
+            CoTaskMemFree(namePtr);
+        }
+
+        qCInfo(log_multimedia_backend) << "Media Foundation video device" << i << ":"
+                                       << name << "->" << link;
+
+        if (matchedIndex < 0 && !requestedKey.isEmpty()
+            && mfDeviceInstanceKey(link) == requestedKey) {
+            matchedIndex = static_cast<int>(i);
+            matchedName = name;
+            selectedLink = link;
+        }
+    }
+
+    if (matchedIndex < 0) {
+        if (requestedKey.isEmpty() && count > 0) {
+            matchedIndex = 0;
+            selectedLink = deviceSymbolicLink;
+            qCWarning(log_multimedia_backend)
+                << "No device symbolic link requested, using first Media Foundation video device";
+        } else {
+            qCCritical(log_multimedia_backend)
+                << "Requested video device not found in Media Foundation enumeration:"
+                << deviceSymbolicLink;
+            for (UINT32 i = 0; i < count; i++) {
+                if (activates[i]) activates[i]->Release();
+            }
+            CoTaskMemFree(activates);
+            attributes->Release();
+            MFShutdown();
+            CoUninitialize();
+            return false;
+        }
+    }
+
+    qCInfo(log_multimedia_backend) << "Opening Media Foundation video device" << matchedIndex
+                                   << ":" << matchedName << "->" << selectedLink;
+
+    hr = activates[matchedIndex]->ActivateObject(IID_PPV_ARGS(&mediaSource_));
     if (FAILED(hr)) {
         qCCritical(log_multimedia_backend) << "Failed to activate media source:" << Qt::hex << hr;
-        for (UINT32 i = 0; i < count; i++) activates[i]->Release();
+        for (UINT32 i = 0; i < count; i++) {
+            if (activates[i]) activates[i]->Release();
+        }
         CoTaskMemFree(activates);
         attributes->Release();
         MFShutdown();
@@ -367,7 +441,9 @@ bool MfCaptureManager::initialize(const QString& deviceSymbolicLink, const QSize
         return false;
     }
 
-    for (UINT32 i = 0; i < count; i++) activates[i]->Release();
+    for (UINT32 i = 0; i < count; i++) {
+        if (activates[i]) activates[i]->Release();
+    }
     CoTaskMemFree(activates);
     attributes->Release();
 
