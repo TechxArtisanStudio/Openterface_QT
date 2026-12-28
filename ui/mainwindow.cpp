@@ -1104,15 +1104,29 @@ void MainWindow::toggleMute() {
     bool currentlyMuted = GlobalSetting::instance().getAudioMuted();
     
     if (currentlyMuted) {
-        // Unmute - restore to default volume (1.0)
-        audioManager.setVolume(1.0);
+        // Unmute - restore to saved volume
+        int savedVolume = GlobalSetting::instance().getAudioVolume();
+        qreal audioVolume = static_cast<qreal>(savedVolume) / 100.0;
+        audioManager.setVolume(audioVolume);
         GlobalSetting::instance().setAudioMuted(false);
-        if (m_cornerWidgetManager) m_cornerWidgetManager->updateMuteState(false);
+        if (m_cornerWidgetManager) {
+            m_cornerWidgetManager->updateMuteState(false);
+            m_cornerWidgetManager->setVolume(savedVolume);
+        }
+        qCDebug(log_ui_mainwindow) << "Unmuted - restored volume to" << savedVolume << "%";
     } else {
+        // Before muting, save the current volume from corner widget
+        int currentVolume = m_cornerWidgetManager ? m_cornerWidgetManager->getVolume() : 80;
+        GlobalSetting::instance().setAudioVolume(currentVolume);
+        
         // Mute - set volume to 0
         audioManager.setVolume(0.0);
         GlobalSetting::instance().setAudioMuted(true);
-        if (m_cornerWidgetManager) m_cornerWidgetManager->updateMuteState(true);
+        if (m_cornerWidgetManager) {
+            m_cornerWidgetManager->updateMuteState(true);
+            m_cornerWidgetManager->setVolume(0);
+        }
+        qCDebug(log_ui_mainwindow) << "Muted - saved current volume:" << currentVolume << "%";
     }
 }
 

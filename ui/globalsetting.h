@@ -166,9 +166,11 @@ public:
     void setRecordingOutputPath(const QString& path);
     QString getRecordingOutputPath() const;
     
-    // Audio mute setting
+    // Audio settings
     void setAudioMuted(bool muted);
     bool getAudioMuted() const;
+    void setAudioVolume(int volume);  // New: volume percentage (0-100)
+    int getAudioVolume() const;       // New: get volume percentage
     
     // Video rendering quality settings
     void setVideoAntialiasing(bool enabled);

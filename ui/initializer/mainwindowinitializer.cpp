@@ -294,6 +294,16 @@ void MainWindowInitializer::connectCornerWidgetSignals()
 
     connect(m_cornerWidgetManager, &CornerWidgetManager::recordingToggled, m_mainWindow, &MainWindow::toggleRecording);
     connect(m_cornerWidgetManager, &CornerWidgetManager::muteToggled, m_mainWindow, &MainWindow::toggleMute);
+    connect(m_cornerWidgetManager, &CornerWidgetManager::volumeChanged, m_mainWindow, [this](int volume) {
+        // Convert volume percentage (0-100) to qreal (0.0-1.0) for AudioManager
+        qreal audioVolume = static_cast<qreal>(volume) / 100.0;
+        if (m_mainWindow->m_audioManager) {
+            m_mainWindow->m_audioManager->setVolume(audioVolume);
+        }
+        // Save volume setting
+        GlobalSetting::instance().setAudioVolume(volume);
+        qCDebug(log_ui_mainwindowinitializer) << "Volume changed to:" << volume << "% (" << audioVolume << ")";
+    });
     connect(m_cornerWidgetManager, &CornerWidgetManager::aiChatToggled, m_mainWindow, [this]() {
         // Toggle the AI Chat window - sync both the menu action and magic wand button
         bool willShow = !m_mainWindow->isChatWindowVisible();
@@ -673,11 +683,19 @@ void MainWindowInitializer::deferredInitializeCamera()
         bool isMuted = GlobalSetting::instance().getAudioMuted();
         if (isMuted) {
             audioManager->setVolume(0.0);
+        } else {
+            // Restore volume from settings
+            int savedVolume = GlobalSetting::instance().getAudioVolume();
+            qreal audioVolume = static_cast<qreal>(savedVolume) / 100.0;
+            audioManager->setVolume(audioVolume);
         }
 
-        // Update the mute button to reflect the saved state
+        // Update the corner widget to reflect the saved state
         if (cornerWidgetManager) {
             cornerWidgetManager->restoreMuteState(isMuted);
+            // Restore volume slider position
+            int savedVolume = GlobalSetting::instance().getAudioVolume();
+            cornerWidgetManager->setVolume(savedVolume);
         }
     });
 

@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QAbstractItemView>
 #include <QTimer>
+#include <QCheckBox>
 
 CornerWidgetManager::CornerWidgetManager(QWidget *parent)
     : QObject(parent),
@@ -19,6 +20,7 @@ CornerWidgetManager::CornerWidgetManager(QWidget *parent)
       aiChatButton(nullptr),
       cornerWidget(new QWidget(parent)),
       verticalCornerWidget(new QWidget(parent)),
+      volumeControlPanel(nullptr),
       keyboardLayoutComboBox(nullptr),
       screenScaleButton(nullptr),
       zoomInButton(nullptr),
@@ -28,11 +30,16 @@ CornerWidgetManager::CornerWidgetManager(QWidget *parent)
       captureButton(nullptr),
       fullScreenButton(nullptr),
       pasteButton(nullptr),
+      volumeSlider(nullptr),
+      volumeLabel(nullptr),
+      muteCheckbox(nullptr),
       toggleSwitch(new ToggleSwitch(cornerWidget)),
       horizontalLayout(new QHBoxLayout()),
       verticalLayout(new QVBoxLayout()),
       isRecording(false),
       isMuted(false),
+      currentVolume(80),  // Default volume: 80%
+      volumeBeforeMute(80),  // Default: save initial volume
       menuBar(nullptr),
       layoutThreshold(800),
       m_updatingFromStatus(false),
@@ -72,6 +79,9 @@ CornerWidgetManager::CornerWidgetManager(QWidget *parent)
         target->setMouseTracking(true);
         target->installEventFilter(this);
     }
+
+    // Create volume control panel (hidden by default)
+    createVolumeControlPanel();
 }
 
 CornerWidgetManager::~CornerWidgetManager()
@@ -143,7 +153,7 @@ void CornerWidgetManager::createWidgets()
         {&pasteButton, "pasteButton", ":/images/paste.svg", "Paste text to target", "Ctrl+Shift+V"},
         {&screensaverButton, "screensaverButton", ":/images/screensaver.svg", "Mouse dance", "Ctrl+Shift+F10"},
         {&recordingButton, "recordingButton", ":/images/startRecord.svg", "Start/Stop Recording", "Ctrl+Shift+F11"},
-        {&muteButton, "muteButton", ":/images/audio.svg", "Mute/Unmute Audio", "Ctrl+Shift+F9"},
+        {&muteButton, "muteButton", ":/images/audio.svg", "Mute/Unmute Audio (click for volume control)", "Ctrl+Shift+F9"},
         {&aiChatButton, "aiChatButton", ":/images/magic_wand.svg", "AI Chat", "Ctrl+Shift+C"}
     };
 
@@ -172,6 +182,122 @@ void CornerWidgetManager::createWidgets()
     horizontalLayout->addWidget(muteButton);
     horizontalLayout->addWidget(aiChatButton);
     horizontalLayout->addWidget(toggleSwitch);
+}
+
+void CornerWidgetManager::createVolumeControlPanel()
+{
+    // Create a floating panel for volume control
+    volumeControlPanel = new QWidget(nullptr);
+    volumeControlPanel->setWindowFlags(Qt::Popup | Qt::FramelessWindowHint);
+    volumeControlPanel->setObjectName("volumeControlPanel");
+    
+    QVBoxLayout *panelLayout = new QVBoxLayout(volumeControlPanel);
+    panelLayout->setSpacing(8);
+    panelLayout->setContentsMargins(12, 12, 12, 12);
+    
+    // Volume label
+    volumeLabel = new QLabel(tr("Volume: 80%"), volumeControlPanel);
+    volumeLabel->setAlignment(Qt::AlignCenter);
+    volumeLabel->setStyleSheet(
+        "QLabel {"
+        "  font-size: 12px;"
+        "  font-weight: bold;"
+        "  color: palette(text);"
+        "}"
+    );
+    
+    // Volume slider (horizontal, 0-100)
+    volumeSlider = new QSlider(Qt::Horizontal, volumeControlPanel);
+    volumeSlider->setRange(0, 100);
+    volumeSlider->setValue(currentVolume);
+    volumeSlider->setFixedWidth(180);
+    volumeSlider->setTickPosition(QSlider::TicksBelow);
+    volumeSlider->setTickInterval(10);
+    volumeSlider->setStyleSheet(
+        "QSlider::groove:horizontal {"
+        "  border: 1px solid palette(mid);"
+        "  height: 6px;"
+        "  background: palette(base);"
+        "  border-radius: 3px;"
+        "}"
+        "QSlider::handle:horizontal {"
+        "  background: palette(highlight);"
+        "  width: 14px;"
+        "  margin: -4px 0;"
+        "  border-radius: 7px;"
+        "}"
+        "QSlider::sub-page:horizontal {"
+        "  background: palette(highlight);"
+        "  border-radius: 3px;"
+        "}"
+    );
+    
+    // Mute checkbox
+    muteCheckbox = new QCheckBox(tr("Mute"), volumeControlPanel);
+    muteCheckbox->setChecked(isMuted);
+    muteCheckbox->setStyleSheet(
+        "QCheckBox {"
+        "  font-size: 11px;"
+        "  color: palette(text);"
+        "}"
+    );
+    
+    panelLayout->addWidget(volumeLabel);
+    panelLayout->addWidget(volumeSlider);
+    panelLayout->addWidget(muteCheckbox);
+    panelLayout->addStretch();
+    
+    volumeControlPanel->setLayout(panelLayout);
+    volumeControlPanel->adjustSize();
+    
+    // Style the panel
+    volumeControlPanel->setStyleSheet(
+        "QWidget#volumeControlPanel {"
+        "  background-color: palette(window);"
+        "  border: 1px solid palette(mid);"
+        "  border-radius: 6px;"
+        "}"
+    );
+    
+    // Connect signals
+    connect(volumeSlider, &QSlider::valueChanged, this, [this](int value) {
+        // Only update if not muted
+        if (!isMuted) {
+            currentVolume = value;
+            if (volumeLabel) {
+                volumeLabel->setText(tr("Volume: %1%").arg(value));
+            }
+            emit volumeChanged(value);
+        }
+    });
+    
+    connect(muteCheckbox, &QCheckBox::toggled, this, [this](bool checked) {
+        if (checked) {
+            // Muted: save current volume before muting
+            volumeBeforeMute = currentVolume;
+            emit volumeChanged(0);
+            qDebug() << "Muted via checkbox - saved volumeBeforeMute:" << volumeBeforeMute;
+        } else {
+            // Unmuted: restore to the saved volumeBeforeMute
+            currentVolume = volumeBeforeMute;
+            if (volumeLabel) {
+                volumeLabel->setText(tr("Volume: %1%").arg(currentVolume));
+            }
+            if (volumeSlider) {
+                volumeSlider->blockSignals(true);  // Prevent triggering valueChanged
+                volumeSlider->setValue(currentVolume);
+                volumeSlider->blockSignals(false);
+            }
+            emit volumeChanged(currentVolume);
+            qDebug() << "Unmuted via checkbox - restored volume to:" << currentVolume;
+        }
+        
+        isMuted = checked;
+        
+        // Update the mute button icon
+        updateAllIcons();
+        emit muteToggled();
+    });
 }
 
 void CornerWidgetManager::updateThemeColors()
@@ -312,13 +438,48 @@ void CornerWidgetManager::setupConnections()
         emit recordingToggled();
     });
     
-    // Connect mute button click to toggle mute state and emit signal
+    // Connect mute button click to show volume control panel
     connect(muteButton, &QPushButton::clicked, this, [this]() {
-        emit muteToggled();
+        showVolumeControlPanel();
     });
 
     // Re-color SVG icons when system theme/palette changes
     qApp->installEventFilter(this);
+}
+
+void CornerWidgetManager::showVolumeControlPanel()
+{
+    if (!volumeControlPanel || !muteButton) {
+        return;
+    }
+    
+    // Update panel state before showing
+    if (volumeSlider) {
+        volumeSlider->setValue(currentVolume);
+    }
+    if (volumeLabel) {
+        volumeLabel->setText(tr("Volume: %1%").arg(currentVolume));
+    }
+    if (muteCheckbox) {
+        // Block signals to prevent triggering muteToggled again
+        muteCheckbox->blockSignals(true);
+        muteCheckbox->setChecked(isMuted);
+        muteCheckbox->blockSignals(false);
+    }
+    
+    // Position the panel below the mute button
+    QPoint buttonPos = muteButton->mapToGlobal(QPoint(0, muteButton->height()));
+    volumeControlPanel->move(buttonPos.x() - 90, buttonPos.y() + 5);
+    volumeControlPanel->show();
+    volumeControlPanel->raise();
+    volumeControlPanel->activateWindow();
+}
+
+void CornerWidgetManager::hideVolumeControlPanel()
+{
+    if (volumeControlPanel) {
+        volumeControlPanel->hide();
+    }
 }
 
 bool CornerWidgetManager::eventFilter(QObject *obj, QEvent *event)
@@ -420,6 +581,7 @@ void CornerWidgetManager::restoreMuteState(bool muted)
 {
     isMuted = muted;
     if (muteButton) {
+        // When muted, show mute icon; when not muted, show audio icon
         setButtonIcon(muteButton, isMuted ? ":/images/mute.svg" : ":/images/audio.svg");
         muteButton->setToolTip(isMuted ? tr("Unmute Audio") + " (Ctrl+Shift+F9)" : tr("Mute Audio") + " (Ctrl+Shift+F9)");
     }
@@ -756,6 +918,32 @@ void CornerWidgetManager::updateMuteState(bool muted)
         setButtonIcon(muteButton, isMuted ? ":/images/mute.svg" : ":/images/audio.svg");
         muteButton->setToolTip(isMuted ? tr("Unmute Audio") + " (Ctrl+Shift+F9)" : tr("Mute Audio") + " (Ctrl+Shift+F9)");
     }
+}
+
+void CornerWidgetManager::setVolume(int volume)
+{
+    int boundedVolume = qBound(0, volume, 100);
+    
+    // Only update volumeBeforeMute if we're not currently muted
+    if (!isMuted && boundedVolume > 0) {
+        volumeBeforeMute = boundedVolume;
+    }
+    
+    currentVolume = boundedVolume;
+    if (volumeSlider) {
+        volumeSlider->blockSignals(true);  // Prevent triggering valueChanged
+        volumeSlider->setValue(currentVolume);
+        volumeSlider->blockSignals(false);
+    }
+    if (volumeLabel) {
+        volumeLabel->setText(tr("Volume: %1%").arg(currentVolume));
+    }
+    emit volumeChanged(currentVolume);
+}
+
+int CornerWidgetManager::getVolume() const
+{
+    return currentVolume;
 }
 
 void CornerWidgetManager::retranslateUi()

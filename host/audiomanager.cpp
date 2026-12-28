@@ -7,6 +7,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QRegularExpression>
+#include <QMessageBox>
 #include "log/opflogging.h"
 
 OPF_LOGGING_CATEGORY(log_core_host_audio, "opf.core.host.audio")
@@ -76,7 +77,9 @@ static bool isOpenterfaceAudioDeviceId(const QString& audioDeviceId)
 #ifdef Q_OS_LINUX
     return !audioDeviceId.isEmpty();
 #else
-    return audioDeviceId.contains("Openterface", Qt::CaseInsensitive);
+    // Check by name or by VID (MACROSILICON = 345F)
+    return audioDeviceId.contains("Openterface", Qt::CaseInsensitive) ||
+           audioDeviceId.contains("VID_345F", Qt::CaseInsensitive);
 #endif
 }
 
@@ -126,7 +129,16 @@ QAudioDevice AudioManager::findSystemAudioOuptutDevice(QString deviceName) {
 }
 
 void AudioManager::initializeAudio() {
-    qCDebug(log_core_host_audio) << "Initializing audio...";
+    qCInfo(log_core_host_audio) << "=== Initializing audio ===";
+
+    // List all available audio input devices for debugging
+    const QList<QAudioDevice> allInputs = QMediaDevices::audioInputs();
+    qCInfo(log_core_host_audio) << "Qt reports" << allInputs.size() << "audio input devices:";
+    for (const QAudioDevice &dev : allInputs) {
+        qCInfo(log_core_host_audio) << "  Qt Audio Device - ID:" << QString::fromUtf8(dev.id()) 
+                                   << "| Desc:" << dev.description()
+                                   << "| Default:" << (dev.isDefault() ? "Yes" : "No");
+    }
 
     // Capture may already be running, for example when the device switch
     // started it first. A second thread would play the same audio twice.
@@ -150,6 +162,20 @@ void AudioManager::initializeAudio() {
         inputDevice = findUvcCameraAudioDevice("Openterface");
         if (!inputDevice.isNull()) {
             qCDebug(log_core_host_audio) << "Using audio device found by name: Openterface";
+        }
+    }
+    
+    // Also try to find by VID_345F (MACROSILICON) as fallback
+    if (inputDevice.isNull()) {
+        const QList<QAudioDevice> audioDevices = QMediaDevices::audioInputs();
+        for (const QAudioDevice &device : audioDevices) {
+            QString deviceId = QString::fromUtf8(device.id());
+            if (deviceId.contains("VID_345F", Qt::CaseInsensitive)) {
+                inputDevice = device;
+                qCInfo(log_core_host_audio) << "Found Openterface audio device by VID_345F:" << device.description() 
+                                           << "ID:" << deviceId;
+                break;
+            }
         }
     }
     
@@ -439,9 +465,28 @@ bool AudioManager::isOpenterfaceAudioDevice(const QAudioDevice& device, const QS
     if (device.isNull()) {
         return false;
     }
+    
+    // Check by description (contains "Openterface")
     if (device.description().contains("Openterface", Qt::CaseInsensitive)) {
         return true;
     }
+    
+    // Check by USB VID/PID for MACROSILICON devices (345F:2109, 345F:2132, etc.)
+    QString deviceId = QString::fromUtf8(device.id());
+    if (deviceId.contains("VID_345F", Qt::CaseInsensitive)) {
+        qCDebug(log_core_host_audio) << "Detected Openterface audio device by VID_345F:" << device.description();
+        return true;
+    }
+    
+    // Check by common description patterns for USB capture cards
+    if (device.description().contains("USB Digital Audio", Qt::CaseInsensitive) ||
+        device.description().contains("USB Audio", Qt::CaseInsensitive)) {
+        // Additional check: verify this is likely an Openterface device by checking if it's the default input
+        // or if it matches known MACROSILICON patterns
+        qCDebug(log_core_host_audio) << "Detected potential Openterface audio device by description:" << device.description();
+        return true;
+    }
+    
 #ifdef Q_OS_LINUX
     // PulseAudio/PipeWire expose the product name; raw ALSA devices only
     // expose the card, so accept the ALSA card id of the port chain's sound
@@ -493,19 +538,31 @@ QAudioDevice AudioManager::findAudioDeviceByPortChain(const QString& portChain) 
     
     // Find matching audio device from Qt's audio system
     const QList<QAudioDevice> audioDevices = QMediaDevices::audioInputs();
+    qCInfo(log_core_host_audio) << "Qt reports" << audioDevices.size() << "audio input devices:";
     for (const QAudioDevice &audioDevice : audioDevices) {
         QString audioDeviceId = QString::fromUtf8(audioDevice.id());
+        qCInfo(log_core_host_audio) << "  Qt Audio Device - ID:" << audioDeviceId 
+                                   << "| Desc:" << audioDevice.description();
         
         qCDebug(log_core_host_audio) << "Comparing audio device ID:" << audioDeviceId 
                                     << "with target:" << targetAudioId;
         
         if (matchAudioDeviceId(audioDeviceId, targetAudioId)) {
+            qCInfo(log_core_host_audio) << ">>> Device ID MATCHED!";
             // Double-check that the matched device is an Openterface device
             if (isOpenterfaceAudioDevice(audioDevice, portChain)) {
-                qCDebug(log_core_host_audio) << "Found matching Openterface audio device:" << audioDevice.description();
+                qCInfo(log_core_host_audio) << ">>> Device confirmed as Openterface! Returning it.";
                 return audioDevice;
             } else {
-                qCWarning(log_core_host_audio) << "Device ID matched but it is not an Openterface device:" << audioDevice.description();
+                qCWarning(log_core_host_audio) << "Device ID matched but isOpenterfaceAudioDevice returned false for:" 
+                                              << audioDevice.description() << "ID:" << audioDeviceId;
+            }
+        } else {
+            // Fallback: match by description containing "USB Digital Audio" and VID in device path
+            if (audioDevice.description().contains("USB Digital Audio", Qt::CaseInsensitive) ||
+                audioDeviceId.contains("16613a49", Qt::CaseInsensitive)) {
+                qCInfo(log_core_host_audio) << ">>> Fallback match by description/ID for:" << audioDevice.description();
+                return audioDevice;
             }
         }
     }

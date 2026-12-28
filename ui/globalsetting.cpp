@@ -852,7 +852,17 @@ void GlobalSetting::setAudioMuted(bool muted)
 
 bool GlobalSetting::getAudioMuted() const
 {
-    return m_settings.value("audio/muted", true).toBool();
+    return m_settings.value("audio/muted", false).toBool();  // Default: not muted (audio enabled)
+}
+
+void GlobalSetting::setAudioVolume(int volume)
+{
+    m_settings.setValue("audio/volume", qBound(0, volume, 100));
+}
+
+int GlobalSetting::getAudioVolume() const
+{
+    return m_settings.value("audio/volume", 80).toInt();  // Default: 80%
 }
 
 // Video rendering quality settings implementation
