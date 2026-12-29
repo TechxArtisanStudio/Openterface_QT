@@ -55,6 +55,10 @@ public:
     void stopCapture();
     bool isCapturing() const;
 
+    // Human-readable reason for the last initialize()/startCapture() failure.
+    // Empty when the last call succeeded (or no failure has been recorded yet).
+    QString lastError() const { return lastError_; }
+
     // Actual mode handed back by Media Foundation after negotiation (what the
     // device is really producing, which may differ from what was requested).
     QSize negotiatedResolution() const { return negotiatedResolution_; }
@@ -80,6 +84,14 @@ private:
     QSize resolution_;
     int framerate_;
     bool initialized_;
+    QString lastError_;
+
+    // COM / Media Foundation are process-wide per-thread resources. Only
+    // release them if this manager actually acquired them, so cleanup stays
+    // balanced when initialize() fails early or is never called at all
+    // (e.g. RPC_E_CHANGED_MODE means COM was already initialized elsewhere).
+    bool comInitialized_ = false;
+    bool mfStarted_ = false;
 
     QSize negotiatedResolution_;
     QString negotiatedFormat_;
