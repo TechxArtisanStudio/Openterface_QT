@@ -119,3 +119,10 @@ ParsedPacket ProtocolAdapter::parsePacket(const QByteArray &data)
     result.rawPacket = slice;
     return result;
 }
+
+uint8_t ProtocolAdapter::getInfoCapabilities(const QByteArray &rawPacket)
+{
+    // 5-byte header + data[0..3]; capability bitmap is data[4] at index 9.
+    // Legacy firmware / stock CH9329 return 0x00 (or omit the byte entirely).
+    return rawPacket.size() >= 10 ? static_cast<uint8_t>(rawPacket[9]) : 0;
+}

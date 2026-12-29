@@ -189,8 +189,11 @@ ResponseResult SerialProtocol::processGetInfoResponse(const ParsedPacket& packet
     if (packet.rawPacket.size() >= 8) {
         result.targetUsbConnected = (static_cast<uint8_t>(packet.rawPacket[6]) == 0x01);
         uint8_t indicators = static_cast<uint8_t>(packet.rawPacket[7]);
+        // data[4] (capability bitmap); 0 for legacy firmware / stock CH9329.
+        result.capabilities = ProtocolAdapter::getInfoCapabilities(packet.rawPacket);
         qCDebug(log_core_serial) << "GET_INFO parsed: targetUsbConnected=" << result.targetUsbConnected
                                  << "indicators=0x" << QString::number(indicators, 16)
+                                 << "capabilities=0x" << QString::number(result.capabilities, 16)
                                  << "raw=" << packet.rawPacket.toHex(' ');
         
         result.numLockState = (indicators & 0x01) != 0;
@@ -199,8 +202,10 @@ ResponseResult SerialProtocol::processGetInfoResponse(const ParsedPacket& packet
         
         if (m_handler) {
             m_handler->onGetInfoResponse(result.targetUsbConnected, indicators);
+            m_handler->onGetInfoCapabilities(result.capabilities);
         }
         emit getInfoReceived(result.targetUsbConnected, indicators);
+        emit getInfoCapabilitiesReceived(result.capabilities);
     }
     
     return result;

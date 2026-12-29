@@ -104,6 +104,7 @@ struct ResponseResult {
     bool numLockState = false;
     bool capsLockState = false;
     bool scrollLockState = false;
+    uint8_t capabilities = 0;   // GET_INFO (0x81) data[4] capability bitmap
     int baudrate = 0;
     uint8_t mode = 0;
     bool usbToTarget = false;  // For USB switch status
@@ -117,6 +118,8 @@ public:
     virtual ~IProtocolResponseHandler() = default;
     
     virtual void onGetInfoResponse(bool targetConnected, uint8_t indicators) = 0;
+    /** GET_INFO / 0x81 data[4] capability bitmap (bit0 = mouse Button4/5 + AC Pan). */
+    virtual void onGetInfoCapabilities(uint8_t capabilities) { Q_UNUSED(capabilities); }
     virtual void onKeyboardResponse(uint8_t status) = 0;
     virtual void onMouseAbsResponse(uint8_t status) = 0;
     virtual void onMouseRelResponse(uint8_t status) = 0;
@@ -246,6 +249,7 @@ public:
 signals:
     // Response signals for signal-based processing
     void getInfoReceived(bool targetConnected, uint8_t indicators);
+    void getInfoCapabilitiesReceived(uint8_t capabilities);
     void keyboardResponseReceived(uint8_t status);
     void mouseAbsResponseReceived(uint8_t status);
     void mouseRelResponseReceived(uint8_t status);

@@ -253,6 +253,7 @@ signals:
     void syncResponseReady();  // Emitted when m_syncCommandResponse is filled for sync commands
     void usbStatusChanged(bool isToTarget);  // New signal: true = target, false = host
     void targetUSBStatus(bool isTargetUSBConnected);
+    void getInfoCapabilitiesReceived(uint8_t capabilities); // GET_INFO / 0x81 data[4]
     void keyStatesChanged(bool numLock, bool capsLock, bool scrollLock); // Key state updates (thread-safe)
     void serialPortReset(bool isStarted); // Serial port reset started/ended
     void statusUpdate(const QString &status); // General status update for UI

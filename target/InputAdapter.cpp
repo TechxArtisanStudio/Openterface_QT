@@ -37,6 +37,22 @@ QByteArray InputAdapter::buildMouseAbsBody(uint8_t buttons, uint16_t x, uint16_t
     return bodyOf(out, n);
 }
 
+QByteArray InputAdapter::buildMouseRelExtBody(uint8_t buttons, int8_t dx, int8_t dy,
+                                              int8_t wheel, int8_t hpan)
+{
+    uint8_t out[OP_INPUT_PKT_MOUSE_REL_SIZE];
+    int n = op_input_build_mouse_rel_ext(out, buttons, dx, dy, wheel, hpan);
+    return bodyOf(out, n);
+}
+
+QByteArray InputAdapter::buildMouseAbsExtBody(uint8_t buttons, uint16_t x, uint16_t y,
+                                              int8_t wheel, int8_t hpan)
+{
+    uint8_t out[OP_INPUT_PKT_MOUSE_ABS_SIZE];
+    int n = op_input_build_mouse_abs_ext(out, buttons, x, y, wheel, hpan);
+    return bodyOf(out, n);
+}
+
 QByteArray InputAdapter::buildMediaBody(uint8_t reportId, const uint8_t bitmap[3])
 {
     uint8_t out[OP_INPUT_PKT_MEDIA_SIZE];

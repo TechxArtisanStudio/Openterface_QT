@@ -32,6 +32,9 @@ public:
 
     /** Parse a raw packet with legacy tolerance for checksum mismatches. */
     static ParsedPacket parsePacket(const QByteArray &data);
+
+    /** GET_INFO / 0x81 data[4] capability bitmap; 0 for short/legacy frames. */
+    static uint8_t getInfoCapabilities(const QByteArray &rawPacket);
 };
 
 #endif // PROTOCOL_ADAPTER_H

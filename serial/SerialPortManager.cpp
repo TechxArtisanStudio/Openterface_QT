@@ -236,6 +236,8 @@ SerialPortManager::SerialPortManager(QObject *parent) : QObject(parent), serialP
             emit targetUSBStatus(targetConnected);
             updateSpecialKeyState(indicators);
     });
+    connect(m_protocol.get(), &SerialProtocol::getInfoCapabilitiesReceived,
+            this, &SerialPortManager::getInfoCapabilitiesReceived);
 
     // TARGET RESTART FIX: Connect targetUSBStatus to our recovery handler.
     // When the target computer restarts, the CH32V208's target-side USB HID interface

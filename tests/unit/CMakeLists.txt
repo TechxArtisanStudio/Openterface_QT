@@ -92,6 +92,18 @@ if(TARGET openterface_core)
     set_target_properties(tst_input_adapter PROPERTIES AUTOMOC ON)
     add_test(NAME input_adapter COMMAND tst_input_adapter)
 
+    add_executable(tst_mouse_extension
+        tst_mouse_extension.cpp
+        ${OPF_REPO_ROOT}/target/InputAdapter.cpp
+        ${OPF_REPO_ROOT}/target/MouseManager.cpp
+        ${OPF_REPO_ROOT}/serial/ProtocolAdapter.cpp
+        ${OPF_REPO_ROOT}/log/logcategoryregistry.cpp
+    )
+    target_include_directories(tst_mouse_extension PRIVATE ${OPF_REPO_ROOT})
+    target_link_libraries(tst_mouse_extension PRIVATE Qt6::Core Qt6::Test openterface_core)
+    set_target_properties(tst_mouse_extension PROPERTIES AUTOMOC ON)
+    add_test(NAME mouse_extension COMMAND tst_mouse_extension)
+
     add_executable(tst_protocol_adapter
         ../core_integration/tst_protocol_adapter.cpp
         ${OPF_REPO_ROOT}/serial/ProtocolAdapter.cpp

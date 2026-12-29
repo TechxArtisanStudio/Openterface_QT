@@ -1,6 +1,7 @@
 #include "inputhandler.h"
 #include "videopane.h"
 #include "host/HostManager.h"
+#include "target/MouseManager.h"
 #include "../global.h"
 #include "../SysKeyBlocker/SystemKeyBlocker.h"
 #include <QGuiApplication>
@@ -65,7 +66,7 @@ MouseEventDTO* InputHandler::calculateMouseEventDto(QMouseEvent *event)
     }
     
     MouseEventDTO* dto = GlobalVar::instance().isAbsoluteMouseMode() ? calculateAbsolutePosition(event) : calculateRelativePosition(event);
-    dto->setMouseButton(m_isDragging ? lastMouseButton : 0);
+    dto->setButtonMask(getMouseButton(event));
     return dto;
 }
 
@@ -181,15 +182,9 @@ MouseEventDTO* InputHandler::calculateAbsolutePosition(QMouseEvent *event) {
 }
 
 int InputHandler::getMouseButton(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton) {
-        return 1;
-    } else if (event->button() == Qt::RightButton) {
-        return 2;
-    } else if (event->button() == Qt::MiddleButton) {
-        return 4;
-    } else {
-        return 0;
-    }
+    // Full CH9329 button state bitmap (Left/Right/Middle/Back/Forward).
+    // Using event->buttons() preserves simultaneously held buttons.
+    return static_cast<int>(MouseManager::mapQtButtonMask(event->buttons()));
 }
 
 QSize InputHandler::getScreenResolution() {
@@ -412,11 +407,11 @@ void InputHandler::processPendingMouseMove()
         // This ensures the drag operation uses updated x,y positions
         m_hasLastAbsolutePosition = false;
         eventDto.reset(calculateMouseEventDto(event.data()));
-        eventDto->setMouseButton(lastMouseButton);
+        eventDto->setButtonMask(getMouseButton(event.data()));
     } else {
         // Normal move without dragging
         eventDto.reset(calculateMouseEventDto(event.data()));
-        eventDto->setMouseButton(0);
+        eventDto->setButtonMask(getMouseButton(event.data()));
     }
 
     //Only handle the event if it's under absolute mouse control or relative mode is enabled
@@ -492,7 +487,8 @@ void InputHandler::handleMousePressEvent(QMouseEvent* event)
     // qCWarning(log_ui_input) << "  After calc - lastX/lastY:" << QPoint(lastX, lastY);
     // qCWarning(log_ui_input) << "  Absolute mode:" << eventDto->isAbsoluteMode();
     
-    eventDto->setMouseButton(lastMouseButton = getMouseButton(event));
+    lastMouseButton = getMouseButton(event);
+    eventDto->setButtonMask(lastMouseButton);
     setDragging(true);
 
     if(!eventDto->isAbsoluteMode()) m_videoPane->setRelativeModeEnabled(true);
@@ -541,6 +537,8 @@ void InputHandler::handleMouseReleaseEvent(QMouseEvent* event)
     qCWarning(log_ui_input) << "  After calc - lastX/lastY:" << QPoint(lastX, lastY);
     qCWarning(log_ui_input) << "  Absolute mode:" << eventDto->isAbsoluteMode();
     
+    eventDto->setButtonMask(getMouseButton(event));
+    lastMouseButton = eventDto->getButtonMask();
     setDragging(false);
     HostManager::getInstance().handleMouseRelease(eventDto.get());
     
@@ -618,6 +616,8 @@ void InputHandler::handleWheelEvent(QWheelEvent *event)
     }
 
     eventDto->setWheelDelta(event->angleDelta().y());
+    eventDto->setHorizontalWheelDelta(event->angleDelta().x());
+    eventDto->setButtonMask(static_cast<int>(MouseManager::mapQtButtonMask(event->buttons())));
 
     HostManager::getInstance().handleMouseScroll(eventDto.get());
 }

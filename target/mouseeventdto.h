@@ -38,6 +38,11 @@ public:
     void setMouseButton(int button) { mouseButton = button; }
     int getWheelDelta() const { return wheelDelta; }
     void setWheelDelta(int delta) { wheelDelta = delta; }
+    /** Full CH9329 button state bitmap (falls back to legacy single button). */
+    int getButtonMask() const { return buttonMask != 0 ? buttonMask : mouseButton; }
+    void setButtonMask(int mask) { buttonMask = mask; mouseButton = mask; }
+    int getHorizontalWheelDelta() const { return horizontalWheelDelta; }
+    void setHorizontalWheelDelta(int delta) { horizontalWheelDelta = delta; }
 
 private:
     int absX;
@@ -48,6 +53,8 @@ private:
 
     int mouseButton;
     int wheelDelta;
+    int buttonMask = 0;
+    int horizontalWheelDelta = 0;
 };
 
 #endif // MOUSEEVENTDTO_H

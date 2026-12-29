@@ -22,6 +22,7 @@
 
 #include "HostManager.h"
 #include "../serial/SerialPortManager.h"
+#include <openterface/protocol_ch9329.h>
 #include <QProcess>
 #include <QCoreApplication>
 #include <QtConcurrent/QtConcurrent>
@@ -35,6 +36,18 @@ HostManager::HostManager(QObject *parent) : QObject(parent),
                                             mouseManager(),
                                             keyboardManager()
 {
+    auto &serial = SerialPortManager::getInstance();
+    connect(&mouseManager, &MouseManager::commandReady,
+            &serial, &SerialPortManager::sendCommandAsync);
+    connect(&serial, &SerialPortManager::getInfoCapabilitiesReceived,
+            this, [this](uint8_t capabilities) {
+        mouseManager.setMouseExtension((capabilities & OP_CH9329_CAP_MOUSE_EXT) != 0);
+    });
+    connect(&serial, &SerialPortManager::serialPortDisconnected,
+            this, [this](const QString &) {
+        mouseManager.setMouseExtension(false);
+        mouseManager.reset();
+    });
 }
 
 void HostManager::setEventCallback(StatusEventCallback* callback)
@@ -58,37 +71,44 @@ void HostManager::handleKeyRelease(QKeyEvent *event)
 
 void HostManager::handleMousePress(MouseEventDTO *event)
 {
+    const int buttons = event->getButtonMask();
     if(event->isAbsoluteMode()) {
-        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), event->getMouseButton(), 0);
+        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), buttons, 0);
     } else {
-        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), event->getMouseButton(), 0);
+        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), buttons, 0);
     }
 }
 
 void HostManager::handleMouseRelease(MouseEventDTO *event)
 {
+    // Full remaining button state, so releasing Back/Forward doesn't clear Left/Right/Middle.
+    const int buttons = event->getButtonMask();
     if(event->isAbsoluteMode()) {
-        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), 0, 0);
+        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), buttons, 0);
     } else {
-        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), 0, 0);
+        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), buttons, 0);
     }
 }
 
 void HostManager::handleMouseScroll(MouseEventDTO *event)
 {
+    const int buttons = event->getButtonMask();
+    const int vertical = event->getWheelDelta();
+    const int horizontal = event->getHorizontalWheelDelta();
     if(event->isAbsoluteMode()) {
-        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), 0, event->getWheelDelta());
+        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), buttons, vertical, horizontal);
     } else {
-        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), 0, event->getWheelDelta());
+        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), buttons, vertical, horizontal);
     }
 }
 
 void HostManager::handleMouseMove(MouseEventDTO *event)
 {
+    const int buttons = event->getButtonMask();
     if(event->isAbsoluteMode()) {
-        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), event->getMouseButton(), 0);
+        mouseManager.handleAbsoluteMouseAction(event->getX(), event->getY(), buttons, 0);
     } else {
-        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), event->getMouseButton(), 0);
+        mouseManager.handleRelativeMouseAction(event->getX(), event->getY(), buttons, 0);
     }
 }
 
