@@ -321,9 +321,17 @@ private:
 #endif
 
     // Chip detection and implementation
-    mutable QMutex m_chipMutex;  // Protects m_chipType and m_chipImpl from concurrent access
+    // m_chipMutex protects m_chipType and the m_chipImpl shared_ptr itself.
+    // Callers take a shared_ptr snapshot under the mutex so a hotplug-driven
+    // detectChipType() swap can never destroy a VideoChip while another thread
+    // is inside read4Byte()/write4Byte() (use-after-free -> SEGV).
+    mutable QMutex m_chipMutex;
     VideoChipType m_chipType = VideoChipType::UNKNOWN;
-    std::unique_ptr<VideoChip> m_chipImpl{nullptr};
+    std::shared_ptr<VideoChip> m_chipImpl{nullptr};
+
+    // Atomically snapshot the current chip implementation for the caller's
+    // lifetime; safe to use without holding m_chipMutex during USB I/O.
+    std::shared_ptr<VideoChip> chipSnapshot() const;
 
     // Firmware operation manager for loadFirmwareToEeprom()
     FirmwareOperationManager* m_firmwareOpManager{nullptr};

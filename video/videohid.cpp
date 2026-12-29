@@ -150,6 +150,11 @@ void VideoHid::PollingThread::run() {
     qCDebug(log_hid_poll) << "PollingThread stopping";
 }
 
+std::shared_ptr<VideoChip> VideoHid::chipSnapshot() const {
+    QMutexLocker locker(&m_chipMutex);
+    return m_chipImpl;
+}
+
 Ms2130sChip* VideoHid::getMs2130sChip() const {
     QMutexLocker locker(&m_chipMutex);
     return dynamic_cast<Ms2130sChip*>(m_chipImpl.get());
@@ -178,9 +183,9 @@ void VideoHid::detectChipType() {
     VideoChipType detectedType = ChipDetector::detect(devicePath, portChain);
 
     // If detection fails, preserve the last known good chip type.
-    if (m_chipType == VideoChipType::UNKNOWN && previousChipType != VideoChipType::UNKNOWN) {
-        qCDebug(log_hid_detect) << "ChipDetector returned UNKNOWN �?keeping previous chip type";
-        m_chipType = previousChipType;
+    if (detectedType == VideoChipType::UNKNOWN && previousChipType != VideoChipType::UNKNOWN) {
+        qCDebug(log_hid_detect) << "ChipDetector returned UNKNOWN - keeping previous chip type";
+        detectedType = previousChipType;
     }
 
     // Build the new chip outside the lock; construction may do its own work.
@@ -194,8 +199,9 @@ void VideoHid::detectChipType() {
         };
     }
 
-    // Atomic swap under the chip mutex: polling thread either sees old chip
-    // (and finishes its current read) or the new one - never a dangling ptr.
+    // Atomic swap under the chip mutex: callers holding a chipSnapshot() keep
+    // the old chip alive until their in-flight read/write finishes; new callers
+    // pick up the new chip. Never a dangling pointer.
     {
         QMutexLocker locker(&m_chipMutex);
         m_chipImpl = std::move(newChip);
@@ -207,8 +213,10 @@ void VideoHid::detectChipType() {
     resetCoreRegisterAdapter();
 #endif
 
-    if (!m_chipImpl)
-        qCDebug(log_hid_detect) << "Unknown chipset �?no chip implementation created for:" << devicePath;
+    const auto chip = chipSnapshot();
+    const VideoChipType currentType = getChipType();
+    if (!chip)
+        qCDebug(log_hid_detect) << "Unknown chipset - no chip implementation created for:" << devicePath;
 
     if (previousChipType != detectedType) {
         auto chipName = [](VideoChipType t) -> const char* {
@@ -220,7 +228,7 @@ void VideoHid::detectChipType() {
             }
         };
         qCDebug(log_hid_detect) << "Chip type changed from" << chipName(previousChipType)
-                              << "to" << chipName(m_chipType);
+                              << "to" << chipName(currentType);
     }
 }
 
@@ -308,7 +316,8 @@ void VideoHid::start() {
     }
 
     // Log the detected chip type
-    qCDebug(log_hid_poll) << "Starting polling thread with chip type:" << (m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+    const auto chip = chipSnapshot();
+    qCDebug(log_hid_poll) << "Starting polling thread with chip type:" << (chip ? chip->name() : QString("Unknown"));
     // Start the polling thread to get the HDMI connection status every m_pollIntervalMs
     m_pollingThread = new PollingThread(this, m_pollIntervalMs);
     m_pollingThread->start();
@@ -335,8 +344,11 @@ void VideoHid::stop() {
     // Close the HID device when stopping
     endTransaction();
     // Reset chip implementation and type to force re-detection on next start
-    m_chipImpl.reset();
-    m_chipType = VideoChipType::UNKNOWN;
+    {
+        QMutexLocker locker(&m_chipMutex);
+        m_chipImpl.reset();
+        m_chipType = VideoChipType::UNKNOWN;
+    }
     qCDebug(log_hid_device)  << "VideoHid stopped successfully and chip state cleared.";
 }
 
@@ -478,7 +490,8 @@ void VideoHid::handleScheduledConnect()
     QThread::msleep(500);
     // Ensure chip detection and start happen on this object's thread
     detectChipType();
-    qCInfo(log_hid_detect) << "Verified chip type on new device: " << (m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+    const auto chip = chipSnapshot();
+    qCInfo(log_hid_detect) << "Verified chip type on new device: " << (chip ? chip->name() : QString("Unknown"));
     start();
     emit hidDeviceConnected(currentHIDDevicePath());
 }
@@ -546,7 +559,7 @@ ChipRegisterAdapter *VideoHid::coreRegisterAdapter()
     }
 
     auto adapter = std::make_unique<ChipRegisterAdapter>();
-    if (!adapter->open(path, coreKindFor(m_chipType))
+    if (!adapter->open(path, coreKindFor(getChipType()))
         || adapter->detect() == OP_VIDEO_CHIP_UNKNOWN) {
         qCWarning(log_hid_detect) << "Core chip I/O unavailable for" << path
                                   << "- falling back to the legacy register path";
@@ -575,10 +588,14 @@ QPair<QByteArray, bool> VideoHid::usbXdataRead4Byte(quint16 u16_address) {
     // reader (e.g. the polling thread) can inject its own command between our
     // send and get and we would read its response.
     QMutexLocker locker(&m_registerIoMutex);
+    // Snapshot the chip implementation so a concurrent hotplug switch/re-detection
+    // cannot destroy it while read4Byte() is in flight.
+    const auto chip = chipSnapshot();
+
     // Different approaches for different chip types
     qCDebug(log_hid_poll).nospace().noquote() << QString("usbXdataRead4Byte called for address: 0x%1 chip type: %2")
         .arg(QString::number(u16_address, 16).rightJustified(4, '0').toUpper())
-        .arg(m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+        .arg(chip ? chip->name() : QString("Unknown"));
 
 #ifdef USE_OPENTERFACE_CORE
     if (ChipRegisterAdapter *core = coreRegisterAdapter()) {
@@ -601,8 +618,8 @@ QPair<QByteArray, bool> VideoHid::usbXdataRead4Byte(quint16 u16_address) {
 #endif
 
     QPair<QByteArray, bool> result;
-    if (m_chipImpl) {
-        result = m_chipImpl->read4Byte(u16_address);
+    if (chip) {
+        result = chip->read4Byte(u16_address);
     } else {
         return qMakePair(QByteArray(1, 0), false);
     }
@@ -643,10 +660,11 @@ bool VideoHid::usbXdataWrite4Byte(quint16 u16_address, QByteArray data) {
         }
     }
 #endif
-    if (!m_chipImpl) return false;
+    const auto chip = chipSnapshot();
+    if (!chip) return false;
     qCDebug(log_hid_device) << "Writing to address:" << QString("0x%1").arg(u16_address, 4, 16, QChar('0'))
-        << "chip:" << m_chipImpl->name() << "data:" << data.toHex(' ').toUpper();
-    return m_chipImpl->write4Byte(u16_address, data);
+        << "chip:" << chip->name() << "data:" << data.toHex(' ').toUpper();
+    return chip->write4Byte(u16_address, data);
 }
 
 bool VideoHid::getFeatureReport(uint8_t* buffer, size_t bufferLength) {
@@ -740,15 +758,16 @@ bool VideoHid::beginTransaction() {
         }
 
         // Detect chip type if it's unknown
-        if (m_chipType == VideoChipType::UNKNOWN) {
+        if (getChipType() == VideoChipType::UNKNOWN) {
             detectChipType();
-            qCDebug(log_hid_detect) << "Detected chip type:" << (m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+            const auto chip = chipSnapshot();
+            qCDebug(log_hid_detect) << "Detected chip type:" << (chip ? chip->name() : QString("Unknown"));
 
             // Add stabilization delay for both chip types to ensure device is ready
-            if (m_chipImpl && m_chipImpl->type() == VideoChipType::MS2130S) {
+            if (chip && chip->type() == VideoChipType::MS2130S) {
                 qCDebug(log_hid_device) << "Performing MS2130S-specific initialization";
                 QThread::msleep(100);
-            } else if (m_chipImpl && m_chipImpl->type() == VideoChipType::MS2109) {
+            } else if (chip && chip->type() == VideoChipType::MS2109) {
                 qCDebug(log_hid_device) << "Performing MS2109-specific initialization";
                 QThread::msleep(100);
             }
@@ -765,7 +784,8 @@ bool VideoHid::beginTransaction() {
 void VideoHid::endTransaction() {
     if (m_inTransaction) {
         // For MS2130S, perform any cleanup or specific finalization
-        if (m_chipImpl && m_chipImpl->type() == VideoChipType::MS2130S) {
+        const auto chip = chipSnapshot();
+        if (chip && chip->type() == VideoChipType::MS2130S) {
             qCDebug(log_hid_device) << "Performing MS2130S-specific cleanup before closing transaction";
             // Add a short delay to ensure any pending operations complete
             QThread::msleep(10);
@@ -1093,6 +1113,12 @@ bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
 
     qCDebug(log_hid_detect) << "Attempting to switch to HID device by port chain:" << portChain;
 
+    // Wait for any in-flight register I/O (e.g. MS2130S read4Byte on a pooled
+    // thread) to finish before closing/reopening the transport and swapping the
+    // chip implementation. Without this, an old chip's command can be sent to
+    // the newly opened MS2109 handle during a MS2130S -> MS2109 hotplug switch.
+    QMutexLocker ioLocker(&m_registerIoMutex);
+
     try {
         QString targetHIDPath = findMatchingHIDDevice(portChain);
         
@@ -1175,7 +1201,8 @@ bool VideoHid::switchToHIDDeviceByPortChain(const QString& portChain)
             
             // After successful switch, detect the chip type
             detectChipType();
-            qCDebug(log_hid_detect) << "Detected chip type:" << (m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+            const auto chip = chipSnapshot();
+            qCDebug(log_hid_detect) << "Detected chip type:" << (chip ? chip->name() : QString("Unknown"));
         }
         
         return switchSuccess;
@@ -1215,7 +1242,7 @@ FirmwareResult VideoHid::isLatestFirmware() {
 
     // If chip type is still unknown (e.g. device was in recovery mode when first detected),
     // try to detect it now before selecting firmware.
-    if (m_chipType == VideoChipType::UNKNOWN) {
+    if (getChipType() == VideoChipType::UNKNOWN) {
         qCDebug(log_hid_firmware) << "Chip type unknown before firmware check, attempting re-detection";
         if (currentHIDDevicePath().isEmpty() && m_deviceTransport) {
             QString transportPath = m_deviceTransport->getHIDDevicePath();
@@ -1225,12 +1252,13 @@ FirmwareResult VideoHid::isLatestFirmware() {
             }
         }
         detectChipType();
-        qCDebug(log_hid_firmware) << "Re-detection result:" << (m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+        const auto chip = chipSnapshot();
+        qCDebug(log_hid_firmware) << "Re-detection result:" << (chip ? chip->name() : QString("Unknown"));
     }
 
     qCDebug(log_hid_firmware) << "Checking for latest firmware...";
     m_currentfirmwareVersion = getFirmwareVersion();
-    fireware_result = m_netClient.check(m_currentfirmwareVersion, m_chipType,
+    fireware_result = m_netClient.check(m_currentfirmwareVersion, getChipType(),
                                         QString::fromLatin1(firmwareURL));
     qCDebug(log_hid_firmware) << "Firmware check result:" << (int)fireware_result
                           << "current:" << QString::fromStdString(m_currentfirmwareVersion)

@@ -210,11 +210,15 @@ bool VideoHid::writeEeprom(quint16 address, const QByteArray &data,
             if (devicePath.contains("0001", Qt::CaseInsensitive) &&
                 devicePath.contains("345F", Qt::CaseInsensitive)) {
                 qCDebug(log_hid_firmware) << "writeEeprom: Device appears to be in recovery mode (345F:0001), manually setting MS2130S";
-                // Polling is now stopped, so we can safely set chip type without mutex
-                if (!m_chipImpl || m_chipType != VideoChipType::MS2130S) {
-                    m_chipImpl = ChipDetector::createChip(VideoChipType::MS2130S, this);
-                    m_chipType = VideoChipType::MS2130S;
-                    qCDebug(log_hid_firmware) << "writeEeprom: Manually set m_chipType to MS2130S and created m_chipImpl";
+                // Polling is stopped, but hotplug/UI threads can still race on
+                // the chip pointer, so swap under the chip mutex.
+                {
+                    QMutexLocker locker(&m_chipMutex);
+                    if (!m_chipImpl || m_chipType != VideoChipType::MS2130S) {
+                        m_chipImpl = ChipDetector::createChip(VideoChipType::MS2130S, this);
+                        m_chipType = VideoChipType::MS2130S;
+                        qCDebug(log_hid_firmware) << "writeEeprom: Manually set m_chipType to MS2130S and created m_chipImpl";
+                    }
                 }
             } else if (m_chipType == VideoChipType::UNKNOWN) {
                 qCDebug(log_hid_firmware) << "writeEeprom: Chip type unknown, re-detecting";
@@ -226,7 +230,7 @@ bool VideoHid::writeEeprom(quint16 address, const QByteArray &data,
     }
 
     // Snapshot chip type once to avoid hotplug race changing behavior mid-flash.
-    const VideoChipType chipTypeAtStart = m_chipType;
+    const VideoChipType chipTypeAtStart = getChipType();
     qCDebug(log_hid_firmware) << "writeEeprom: chipTypeAtStart ="
         << (chipTypeAtStart == VideoChipType::MS2130S ? "MS2130S" :
             chipTypeAtStart == VideoChipType::MS2109S ? "MS2109S" :
@@ -241,8 +245,11 @@ bool VideoHid::writeEeprom(quint16 address, const QByteArray &data,
             default:                     return "UNKNOWN";
         }
     };
+    // Hold a shared_ptr snapshot for the whole flash operation so a hotplug
+    // chip swap cannot destroy the chip object mid-write.
+    const auto chip = chipSnapshot();
     qCDebug(log_hid_firmware) << "writeEeprom: chipTypeAtStart =" << chipTypeToString(chipTypeAtStart)
-                              << "m_chipImpl.get() =" << (void*)m_chipImpl.get()
+                              << "m_chipImpl.get() =" << (void*)chip.get()
                               << "address =" << QString("0x%1").arg(address, 4, 16, QChar('0'))
                               << "data size =" << data.size();
 
@@ -253,7 +260,7 @@ bool VideoHid::writeEeprom(quint16 address, const QByteArray &data,
 
         // Override the chip's onChunkWritten for the duration of this write so it calls
         // our callback instead of the removed firmwareWriteChunkComplete signal.
-        if (auto* ms2130s = dynamic_cast<Ms2130sChip*>(m_chipImpl.get())) {
+        if (auto* ms2130s = dynamic_cast<Ms2130sChip*>(chip.get())) {
             qCDebug(log_hid_firmware) << "writeEeprom: Successfully cast to Ms2130sChip, calling writeFirmware()";
             ms2130s->onChunkWritten = [this, chunkCallback](quint32 n) {
                 written_size = n;
@@ -262,12 +269,12 @@ bool VideoHid::writeEeprom(quint16 address, const QByteArray &data,
         } else {
             qCWarning(log_hid_firmware) << "writeEeprom: chipType is MS2130S but m_chipImpl is not Ms2130sChip!";
         }
-        if (auto* ms2130s = dynamic_cast<Ms2130sChip*>(m_chipImpl.get()))
+        if (auto* ms2130s = dynamic_cast<Ms2130sChip*>(chip.get()))
             success = ms2130s->writeFirmware(address, data);
         else
             success = false;
         // Restore no-op default after write
-        if (auto* ms2130s = dynamic_cast<Ms2130sChip*>(m_chipImpl.get())) {
+        if (auto* ms2130s = dynamic_cast<Ms2130sChip*>(chip.get())) {
             ms2130s->onChunkWritten = [this](quint32 n) { written_size = n; };
         }
     } else {

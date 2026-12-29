@@ -41,7 +41,8 @@ float VideoHid::getFps() {
 bool VideoHid::readGpio0(bool &isOnTarget) {
     // Read the actual GPIO0 register to detect physical switch position
     // bit0: 1 = switchable USB connects to target, 0 = connects to host
-    quint16 gpio0_addr = m_chipImpl ? m_chipImpl->addrGpio0() : ADDR_GPIO0;
+    const auto chip = chipSnapshot();
+    quint16 gpio0_addr = chip ? chip->addrGpio0() : ADDR_GPIO0;
     auto result = usbXdataRead4Byte(gpio0_addr);
     if (!result.second || result.first.isEmpty()) {
         qCWarning(log_hid_poll) << "getGpio0: read FAILED from address:"
@@ -62,7 +63,8 @@ bool VideoHid::getGpio0() {
 }
 
 float VideoHid::getPixelclk() {
-    qCDebug(log_hid_poll) << "getPixelclk: Using registers from chip impl" << (m_chipImpl ? m_chipImpl->name() : QString("Unknown"));
+    const auto chip = chipSnapshot();
+    qCDebug(log_hid_poll) << "getPixelclk: Using registers from chip impl" << (chip ? chip->name() : QString("Unknown"));
 
     VideoHidResolutionInfo info = getInputStatus();
     normalizeResolution(info);
@@ -75,7 +77,8 @@ bool VideoHid::getSpdifout() {
     int mask = 0xFE;  // Mask for potential future use
     uint16_t spdifout_addr = ADDR_SPDIFOUT;
 
-    if (m_chipImpl) spdifout_addr = m_chipImpl->addrSpdifout();
+    const auto chip = chipSnapshot();
+    if (chip) spdifout_addr = chip->addrSpdifout();
 
     if (GlobalVar::instance().getCaptureCardFirmwareVersion() < "24081309") {
         qCDebug(log_hid_firmware)  << "Firmware version is less than 24081309";
@@ -94,7 +97,7 @@ void VideoHid::switchToHost() {
     qCInfo(log_hid_device) << "Switch to host via HID (SPDIFOUT)...";
 
     // Check if HID device is ready
-    if (!m_chipImpl) {
+    if (!chipSnapshot()) {
         qCWarning(log_hid_device) << "switchToHost FAILED: m_chipImpl is null - HID device not initialized";
         qCWarning(log_hid_device) << "  HID device path:" << currentHIDDevicePath();
         qCWarning(log_hid_device) << "  HID port chain:" << currentHIDPortChain();
@@ -112,7 +115,7 @@ void VideoHid::switchToTarget() {
     qCInfo(log_hid_device) << "Switch to target via HID (SPDIFOUT)...";
 
     // Check if HID device is ready
-    if (!m_chipImpl) {
+    if (!chipSnapshot()) {
         qCWarning(log_hid_device) << "switchToTarget FAILED: m_chipImpl is null - HID device not initialized";
         qCWarning(log_hid_device) << "  HID device path:" << currentHIDDevicePath();
         qCWarning(log_hid_device) << "  HID port chain:" << currentHIDPortChain();
@@ -131,7 +134,8 @@ void VideoHid::switchToTarget() {
  */
 void VideoHid::setSpdifout(bool enable) {
     // Verify HID device is ready
-    if (!m_chipImpl) {
+    const auto chip = chipSnapshot();
+    if (!chip) {
         qCWarning(log_hid_device) << "setSpdifout FAILED: m_chipImpl is null - cannot access HID registers";
         return;
     }
@@ -140,7 +144,7 @@ void VideoHid::setSpdifout(bool enable) {
     int mask = 0xFE;
     quint16 spdifout_addr = ADDR_SPDIFOUT;
     // Prefer chip implementation when available
-    if (m_chipImpl) spdifout_addr = m_chipImpl->addrSpdifout();
+    spdifout_addr = chip->addrSpdifout();
 
     QString fwVersion = QString::fromStdString(GlobalVar::instance().getCaptureCardFirmwareVersion());
 
@@ -210,10 +214,11 @@ std::string VideoHid::getFirmwareVersion() {
     
     try {
         // Define register addresses based on chip implementation
-        quint16 ver0_addr = m_chipImpl ? m_chipImpl->addrFirmwareVersion0() : ADDR_FIRMWARE_VERSION_0;
-        quint16 ver1_addr = m_chipImpl ? m_chipImpl->addrFirmwareVersion1() : ADDR_FIRMWARE_VERSION_1;
-        quint16 ver2_addr = m_chipImpl ? m_chipImpl->addrFirmwareVersion2() : ADDR_FIRMWARE_VERSION_2;
-        quint16 ver3_addr = m_chipImpl ? m_chipImpl->addrFirmwareVersion3() : ADDR_FIRMWARE_VERSION_3;
+        const auto chip = chipSnapshot();
+        quint16 ver0_addr = chip ? chip->addrFirmwareVersion0() : ADDR_FIRMWARE_VERSION_0;
+        quint16 ver1_addr = chip ? chip->addrFirmwareVersion1() : ADDR_FIRMWARE_VERSION_1;
+        quint16 ver2_addr = chip ? chip->addrFirmwareVersion2() : ADDR_FIRMWARE_VERSION_2;
+        quint16 ver3_addr = chip ? chip->addrFirmwareVersion3() : ADDR_FIRMWARE_VERSION_3;
         
         // Read all version bytes
         version_0 = usbXdataRead4Byte(ver0_addr).first.toHex().toInt(&ok, 16);
@@ -249,17 +254,18 @@ bool VideoHid::isHdmiConnected() {
     uint16_t status_addr;
 
     // Use the appropriate register based on chip implementation
-    if (m_chipImpl && m_chipImpl->type() == VideoChipType::MS2130S) {
+    const auto chip = chipSnapshot();
+    if (chip && chip->type() == VideoChipType::MS2130S) {
         status_addr = MS2130S_ADDR_HDMI_CONNECTION_STATUS;
-        qCDebug(log_hid_poll) << "Using" << m_chipImpl->name() << "HDMI status register:" << QString::number(status_addr, 16);
-    } else if (m_chipImpl && m_chipImpl->type() == VideoChipType::MS2109S) {
+        qCDebug(log_hid_poll) << "Using" << chip->name() << "HDMI status register:" << QString::number(status_addr, 16);
+    } else if (chip && chip->type() == VideoChipType::MS2109S) {
         // MS2109S uses its own HDMI status register
         status_addr = MS2109S_ADDR_HDMI_CONNECTION_STATUS;
-        qCDebug(log_hid_poll) << "Using" << m_chipImpl->name() << "HDMI status register (MS2109S):" << QString::number(status_addr, 16);
+        qCDebug(log_hid_poll) << "Using" << chip->name() << "HDMI status register (MS2109S):" << QString::number(status_addr, 16);
     } else {
         // Default to MS2109 register
         status_addr = ADDR_HDMI_CONNECTION_STATUS;
-        qCDebug(log_hid_poll) << "Using" << (m_chipImpl ? m_chipImpl->name() : QString("MS2109")) << "HDMI status register:" << QString::number(status_addr, 16);
+        qCDebug(log_hid_poll) << "Using" << (chip ? chip->name() : QString("MS2109")) << "HDMI status register:" << QString::number(status_addr, 16);
     }
 
     QPair<QByteArray, bool> result = usbXdataRead4Byte(status_addr);
@@ -276,7 +282,7 @@ bool VideoHid::isHdmiConnected() {
 
 // Get register set for current chip
 VideoHidRegisterSet VideoHid::getRegisterSetForCurrentChip() const {
-    if (m_chipImpl) return m_chipImpl->getRegisterSet();
+    if (const auto chip = chipSnapshot()) return chip->getRegisterSet();
     // Fallback to MS2109 default registers
     VideoHidRegisterSet rs;
     rs.width_h = ADDR_INPUT_WIDTH_H;
@@ -360,12 +366,13 @@ VideoHidResolutionInfo VideoHid::getInputStatus() {
 // Normalize resolution based on chip-specific quirks
 void VideoHid::normalizeResolution(VideoHidResolutionInfo &info) {
     if (!info.hdmiConnected) return;
-    if (m_chipImpl ? m_chipImpl->type() == VideoChipType::MS2109 : false) {
+    const auto chip = chipSnapshot();
+    if (chip && chip->type() == VideoChipType::MS2109) {
         if (info.pixclk > 189.0f) {
             if (info.width != 4096) info.width *= 2;
             if (info.height != 2160) info.height *= 2;
         }
-    } else if (m_chipImpl ? m_chipImpl->type() == VideoChipType::MS2130S : false) {
+    } else if (chip && chip->type() == VideoChipType::MS2130S) {
         if (info.width == 3840 && info.height == 1080) {
             info.height = 2160;
         }
@@ -388,7 +395,8 @@ void VideoHid::handleSpdifToggle(bool currentSwitchOnTarget) {
         mask = 0xEF;
     }
 
-    quint16 spdif_addr = m_chipImpl ? m_chipImpl->addrSpdifout() : ADDR_SPDIFOUT;
+    const auto chip = chipSnapshot();
+    quint16 spdif_addr = chip ? chip->addrSpdifout() : ADDR_SPDIFOUT;
     quint8 spdifout = readRegisterSafe(spdif_addr, 0, "spdifout");
     qCInfo(log_hid_device) << "handleSpdifToggle: current register value=0x" << QString::number(spdifout, 16)
                            << "target=" << (currentSwitchOnTarget ? "target" : "host");
