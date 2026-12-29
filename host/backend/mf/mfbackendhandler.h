@@ -50,6 +50,12 @@ public:
     void setResolution(const QSize& resolution);
     void setFramerate(int framerate);
 
+    // True after startCamera() opened the device and started the capture
+    // thread; false before start, after a failed start, and after
+    // stopCamera()/cleanupCamera(). startCamera() is void (base interface),
+    // so CameraManager uses this to avoid reporting an active camera on failure.
+    bool isCaptureActive() const { return captureActive_; }
+
     // Media Foundation is the only backend that hands frames over as QImage
     // only, so the handler is the single place that owns the latest frame.
     // CameraManager asks for it when a screenshot / has_frame probe arrives.
@@ -78,6 +84,7 @@ private:
     QSize resolution_;
     int framerate_;
     bool isRecording_;
+    bool captureActive_ = false;
 
     // FPS tracking. onFrameReady runs on the capture thread, so the counter
     // must be atomic. The timer fires on the main thread to read and reset it.

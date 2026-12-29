@@ -9,6 +9,36 @@
 
 Q_DECLARE_LOGGING_CATEGORY(log_multimedia_backend)
 
+namespace {
+
+// Mirrors the identification rules used by CameraManager on the Qt/FFmpeg
+// paths (Openterface / MACROSILICON / 345F descriptions), plus the USB VIDs
+// embedded in the symbolic link because MF often reports the generic UVC
+// product string ("USB2.0 HD UVC WebCam") as the friendly name.
+bool mfInfoLooksLikeOpenterface(const MfDeviceInfo& info)
+{
+    const QString text = info.friendlyName + QLatin1Char('\n') + info.symbolicLink;
+    return text.contains(QStringLiteral("openterface"), Qt::CaseInsensitive)
+        || text.contains(QStringLiteral("macrosilicon"), Qt::CaseInsensitive)
+        || text.contains(QStringLiteral("345f"), Qt::CaseInsensitive)
+        || text.contains(QStringLiteral("534d"), Qt::CaseInsensitive);
+}
+
+// Choose the Openterface capture device when one can be identified. A single
+// device is used even when its name is generic; otherwise an ambiguous list
+// returns -1 instead of guessing (guessing is what opened the laptop webcam).
+int mfPickPreferredDevice(const QList<MfDeviceInfo>& devices)
+{
+    for (int i = 0; i < devices.size(); ++i) {
+        if (mfInfoLooksLikeOpenterface(devices[i])) {
+            return i;
+        }
+    }
+    return devices.size() == 1 ? 0 : -1;
+}
+
+} // namespace
+
 MfBackendHandler::MfBackendHandler(QObject* parent)
     : MultimediaBackendHandler(parent)
     , captureManager_(nullptr)
@@ -101,50 +131,86 @@ void MfBackendHandler::startCamera()
 {
     qCInfo(log_multimedia_backend) << "Media Foundation backend: starting camera";
 
+    captureActive_ = false;
+    // Never reuse a symbolic link from a previous start: after a replug a stale
+    // link would either match nothing or point at the wrong device.
+    deviceSymbolicLink_.clear();
+
     if (devicePath_.isEmpty()) {
-        // Auto-select first available device
-        auto devices = deviceEnumerator_->enumerateVideoDevices();
+        // Auto-select a device
+        const QList<MfDeviceInfo> devices = deviceEnumerator_->enumerateVideoDevices();
         if (devices.isEmpty()) {
-            emit backendError("No Media Foundation video capture devices found");
+            qCCritical(log_multimedia_backend) << "No Media Foundation video capture devices found";
+            emit backendError(QStringLiteral("No Media Foundation video capture devices found"));
             return;
         }
-        deviceSymbolicLink_ = devices[0].symbolicLink;
-        qCInfo(log_multimedia_backend) << "Auto-selected device:" << devices[0].friendlyName;
+        const int preferred = mfPickPreferredDevice(devices);
+        if (preferred < 0) {
+            qCCritical(log_multimedia_backend)
+                << "No Openterface camera identified among" << devices.size()
+                << "Media Foundation video capture devices";
+            emit backendError(QStringLiteral("No Openterface camera identified among %1 Media Foundation video devices")
+                                  .arg(devices.size()));
+            return;
+        }
+        deviceSymbolicLink_ = devices[preferred].symbolicLink;
+        qCInfo(log_multimedia_backend) << "Auto-selected device:" << devices[preferred].friendlyName;
     } else if (devicePath_.startsWith("video=")) {
         // Device path is a DirectShow-style name -- look up by friendly name
-        QString targetName = devicePath_.mid(6); // Remove "video=" prefix
-        auto devices = deviceEnumerator_->enumerateVideoDevices();
-        for (const auto& dev : devices) {
-            if (dev.friendlyName == targetName) {
-                deviceSymbolicLink_ = dev.symbolicLink;
-                qCInfo(log_multimedia_backend) << "Resolved device name to symbolic link:" << deviceSymbolicLink_;
+        const QString targetName = devicePath_.mid(6).trimmed();
+        const QList<MfDeviceInfo> devices = deviceEnumerator_->enumerateVideoDevices();
+        int matched = -1;
+        for (int i = 0; i < devices.size(); ++i) {
+            if (devices[i].friendlyName.trimmed().compare(targetName, Qt::CaseInsensitive) == 0) {
+                matched = i;
                 break;
             }
         }
-        if (deviceSymbolicLink_.isEmpty()) {
-            // Fall back to using the first device
-            if (!devices.isEmpty()) {
-                deviceSymbolicLink_ = devices[0].symbolicLink;
-                qCWarning(log_multimedia_backend) << "Could not match device name, using first available device";
-            } else {
-                emit backendError("No Media Foundation devices available");
-                return;
+        if (matched < 0) {
+            // Qt's camera description can differ slightly from the MF friendly
+            // name. Prefer an identifiable Openterface device over guessing the
+            // first entry in MF's enumeration order.
+            matched = mfPickPreferredDevice(devices);
+            if (matched >= 0) {
+                qCWarning(log_multimedia_backend)
+                    << "Could not match device name" << targetName
+                    << "- using" << devices[matched].friendlyName << "instead";
             }
         }
+        if (matched < 0) {
+            qCCritical(log_multimedia_backend)
+                << "Could not match Media Foundation video device:" << targetName;
+            emit backendError(QStringLiteral("Could not find Media Foundation video device \"%1\"").arg(targetName));
+            return;
+        }
+        deviceSymbolicLink_ = devices[matched].symbolicLink;
+        qCInfo(log_multimedia_backend) << "Resolved device name to symbolic link:" << deviceSymbolicLink_;
     } else {
         // Assume it's already a symbolic link
         deviceSymbolicLink_ = devicePath_;
     }
 
     if (!setupCaptureSession()) {
-        emit backendError("Failed to set up Media Foundation capture session");
+        const QString detail = captureManager_ ? captureManager_->lastError() : QString();
+        qCCritical(log_multimedia_backend) << "Failed to set up Media Foundation capture session:"
+                                           << (detail.isEmpty() ? QStringLiteral("unknown error") : detail);
+        emit backendError(detail.isEmpty()
+                              ? QStringLiteral("Failed to set up Media Foundation capture session")
+                              : QStringLiteral("Failed to set up Media Foundation capture session: %1").arg(detail));
         return;
     }
 
     if (!captureManager_->startCapture()) {
-        emit backendError("Failed to start Media Foundation capture");
+        const QString detail = captureManager_->lastError();
+        qCCritical(log_multimedia_backend) << "Failed to start Media Foundation capture:"
+                                           << (detail.isEmpty() ? QStringLiteral("unknown error") : detail);
+        emit backendError(detail.isEmpty()
+                              ? QStringLiteral("Failed to start Media Foundation capture")
+                              : QStringLiteral("Failed to start Media Foundation capture: %1").arg(detail));
         return;
     }
+
+    captureActive_ = true;
 
     // Start FPS timer — fires every 1s, emits fpsChanged with the frame count
     // from the previous interval. The capture thread increments frameCounter_
@@ -163,6 +229,8 @@ void MfBackendHandler::startCamera()
 void MfBackendHandler::stopCamera()
 {
     qCInfo(log_multimedia_backend) << "Media Foundation backend: stopping camera";
+
+    captureActive_ = false;
 
     if (fpsTimer_) {
         fpsTimer_->stop();
@@ -183,6 +251,8 @@ void MfBackendHandler::stopCamera()
 void MfBackendHandler::cleanupCamera()
 {
     qCInfo(log_multimedia_backend) << "Media Foundation backend: cleaning up camera";
+
+    captureActive_ = false;
 
     if (fpsTimer_) {
         fpsTimer_->stop();
@@ -293,6 +363,7 @@ void MfBackendHandler::onFpsTimerTick()
 void MfBackendHandler::onCaptureError(const QString& error)
 {
     qCWarning(log_multimedia_backend) << "Media Foundation capture error:" << error;
+    captureActive_ = false;
     emit backendError(error);
 }
 
