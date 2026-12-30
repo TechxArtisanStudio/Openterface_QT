@@ -8,6 +8,9 @@ on:
   workflow_dispatch:
 
 env:
+  # Note: MSYS2 removed mingw-w64-x86_64-libjpeg-turbo from the deprecated MINGW64 repo.
+  # libjpeg-turbo is built from source into FFMPEG_PREFIX by build-static-ffmpeg-windows.sh
+  # and consumed from there by cmake/FFmpeg.cmake, so no MSYS2 jpeg package is required.
   # MINGW_ROOT is set dynamically from the msys2 setup step to avoid hardcoded C:\\ paths
   QT_PREFIX: C:\\Qt6
   FFMPEG_PREFIX: C:\\ffmpeg-static
@@ -58,27 +61,6 @@ jobs:
             libtool
             git
             perl
-
-      - name: Install libjpeg-turbo separately
-        shell: msys2 {0}
-        run: |
-          # Update package database and install libjpeg-turbo separately
-          # This ensures the package database is fully updated before installing
-          pacman -Sy --noconfirm
-          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
-            echo "Failed to install libjpeg-turbo, trying alternative package names..."
-            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
-            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
-            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
-          }
-          # Verify installation
-          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
-            echo "✓ libjpeg-turbo installed successfully"
-          else
-            echo "✗ libjpeg-turbo installation verification failed"
-            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
-            exit 1
-          fi
 
       - name: Verify OpenSSL and zstd installation
         id: verify-deps
@@ -175,27 +157,6 @@ jobs:
             git
             perl
 
-      - name: Install libjpeg-turbo separately
-        shell: msys2 {0}
-        run: |
-          # Update package database and install libjpeg-turbo separately
-          # This ensures the package database is fully updated before installing
-          pacman -Sy --noconfirm
-          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
-            echo "Failed to install libjpeg-turbo, trying alternative package names..."
-            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
-            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
-            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
-          }
-          # Verify installation
-          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
-            echo "✓ libjpeg-turbo installed successfully"
-          else
-            echo "✗ libjpeg-turbo installation verification failed"
-            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
-            exit 1
-          fi
-
       - name: Build Qt statically from source
         if: needs.setup-env.outputs.qt-cache-hit != 'true'
         shell: msys2 {0}
@@ -273,27 +234,6 @@ jobs:
             git
             perl
 
-      - name: Install libjpeg-turbo separately
-        shell: msys2 {0}
-        run: |
-          # Update package database and install libjpeg-turbo separately
-          # This ensures the package database is fully updated before installing
-          pacman -Sy --noconfirm
-          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
-            echo "Failed to install libjpeg-turbo, trying alternative package names..."
-            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
-            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
-            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
-          }
-          # Verify installation
-          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
-            echo "✓ libjpeg-turbo installed successfully"
-          else
-            echo "✗ libjpeg-turbo installation verification failed"
-            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
-            exit 1
-          fi
-
       - name: Build FFmpeg statically
         if: needs.setup-env.outputs.ffmpeg-cache-hit != 'true'
         shell: msys2 {0}
@@ -364,27 +304,6 @@ jobs:
             libtool
             git
             perl
-
-      - name: Install libjpeg-turbo separately
-        shell: msys2 {0}
-        run: |
-          # Update package database and install libjpeg-turbo separately
-          # This ensures the package database is fully updated before installing
-          pacman -Sy --noconfirm
-          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
-            echo "Failed to install libjpeg-turbo, trying alternative package names..."
-            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
-            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
-            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
-          }
-          # Verify installation
-          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
-            echo "✓ libjpeg-turbo installed successfully"
-          else
-            echo "✗ libjpeg-turbo installation verification failed"
-            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
-            exit 1
-          fi
 
       - name: Fix hardcoded MSYS paths in CMake files
         shell: powershell
@@ -686,7 +605,7 @@ jobs:
           
           # Verify FFmpeg static libraries
           echo "Verifying FFmpeg static libraries in /c/ffmpeg-static/lib:"
-          for lib in libavcodec.a libavformat.a libavutil.a libswscale.a libturbojpeg.a; do
+          for lib in libavcodec.a libavformat.a libavutil.a libswscale.a libjpeg.a libturbojpeg.a; do
             if [ -f "/c/ffmpeg-static/lib/$lib" ]; then
               echo "  ✓ $lib"
             else
