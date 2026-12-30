@@ -50,7 +50,6 @@ jobs:
             mingw-w64-x86_64-libiconv
             mingw-w64-x86_64-libb2
             mingw-w64-x86_64-brotli
-            mingw-w64-x86_64-libjpeg-turbo
             mingw-w64-x86_64-pcre2
             mingw-w64-x86_64-lld
             mingw-w64-x86_64-zstd
@@ -59,6 +58,27 @@ jobs:
             libtool
             git
             perl
+
+      - name: Install libjpeg-turbo separately
+        shell: msys2 {0}
+        run: |
+          # Update package database and install libjpeg-turbo separately
+          # This ensures the package database is fully updated before installing
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
+            echo "Failed to install libjpeg-turbo, trying alternative package names..."
+            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
+            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
+            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
+          }
+          # Verify installation
+          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
+            echo "✓ libjpeg-turbo installed successfully"
+          else
+            echo "✗ libjpeg-turbo installation verification failed"
+            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
+            exit 1
+          fi
 
       - name: Verify OpenSSL and zstd installation
         id: verify-deps
@@ -146,7 +166,6 @@ jobs:
             mingw-w64-x86_64-libiconv
             mingw-w64-x86_64-libb2
             mingw-w64-x86_64-brotli
-            mingw-w64-x86_64-libjpeg-turbo
             mingw-w64-x86_64-pcre2
             mingw-w64-x86_64-lld
             mingw-w64-x86_64-zstd
@@ -155,6 +174,27 @@ jobs:
             libtool
             git
             perl
+
+      - name: Install libjpeg-turbo separately
+        shell: msys2 {0}
+        run: |
+          # Update package database and install libjpeg-turbo separately
+          # This ensures the package database is fully updated before installing
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
+            echo "Failed to install libjpeg-turbo, trying alternative package names..."
+            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
+            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
+            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
+          }
+          # Verify installation
+          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
+            echo "✓ libjpeg-turbo installed successfully"
+          else
+            echo "✗ libjpeg-turbo installation verification failed"
+            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
+            exit 1
+          fi
 
       - name: Build Qt statically from source
         if: needs.setup-env.outputs.qt-cache-hit != 'true'
@@ -224,7 +264,6 @@ jobs:
             mingw-w64-x86_64-libiconv
             mingw-w64-x86_64-libb2
             mingw-w64-x86_64-brotli
-            mingw-w64-x86_64-libjpeg-turbo
             mingw-w64-x86_64-pcre2
             mingw-w64-x86_64-lld
             mingw-w64-x86_64-zstd
@@ -233,6 +272,27 @@ jobs:
             libtool
             git
             perl
+
+      - name: Install libjpeg-turbo separately
+        shell: msys2 {0}
+        run: |
+          # Update package database and install libjpeg-turbo separately
+          # This ensures the package database is fully updated before installing
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
+            echo "Failed to install libjpeg-turbo, trying alternative package names..."
+            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
+            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
+            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
+          }
+          # Verify installation
+          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
+            echo "✓ libjpeg-turbo installed successfully"
+          else
+            echo "✗ libjpeg-turbo installation verification failed"
+            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
+            exit 1
+          fi
 
       - name: Build FFmpeg statically
         if: needs.setup-env.outputs.ffmpeg-cache-hit != 'true'
@@ -296,7 +356,6 @@ jobs:
             mingw-w64-x86_64-libiconv
             mingw-w64-x86_64-libb2
             mingw-w64-x86_64-brotli
-            mingw-w64-x86_64-libjpeg-turbo
             mingw-w64-x86_64-pcre2
             mingw-w64-x86_64-lld
             mingw-w64-x86_64-zstd
@@ -305,6 +364,27 @@ jobs:
             libtool
             git
             perl
+
+      - name: Install libjpeg-turbo separately
+        shell: msys2 {0}
+        run: |
+          # Update package database and install libjpeg-turbo separately
+          # This ensures the package database is fully updated before installing
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm mingw-w64-x86_64-libjpeg-turbo || {
+            echo "Failed to install libjpeg-turbo, trying alternative package names..."
+            pacman -S --noconfirm mingw-w64-x86_64-libjpeg || \
+            pacman -S --noconfirm mingw-w64-x86_64-jpeg-turbo || \
+            (echo "ERROR: Could not find libjpeg-turbo package" && exit 1)
+          }
+          # Verify installation
+          if [ -f "/mingw64/lib/libturbojpeg.a" ] || [ -f "/mingw64/lib/libjpeg.a" ]; then
+            echo "✓ libjpeg-turbo installed successfully"
+          else
+            echo "✗ libjpeg-turbo installation verification failed"
+            ls /mingw64/lib/lib*jpeg* 2>/dev/null || echo "No jpeg libraries found"
+            exit 1
+          fi
 
       - name: Fix hardcoded MSYS paths in CMake files
         shell: powershell
