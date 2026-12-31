@@ -98,8 +98,6 @@ jobs:
             mingw-w64-x86_64-zlib
             mingw-w64-x86_64-bzip2
             mingw-w64-x86_64-xz
-            # mingw-w64-x86_64-libjpeg-turbo was dropped from MSYS2's MINGW64 repo;
-            # libjpeg-turbo is built from source with FFmpeg (see /c/ffmpeg-shared/bin/libturbojpeg.dll)
             mingw-w64-x86_64-libiconv
             mingw-w64-x86_64-ffnvcodec-headers
             diffutils
