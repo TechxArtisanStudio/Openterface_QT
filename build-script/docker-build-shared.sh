@@ -106,6 +106,21 @@ fi
 BUILD_DIR="/workspace/build"
 SRC_DIR="/workspace/src"
 
+# Initialize git submodules (required for Openterface_Core)
+echo "Initializing git submodules..."
+cd /workspace/src
+if [ ! -f "/workspace/src/third_party/Openterface_Core/CMakeLists.txt" ]; then
+    echo "Openterface_Core submodule not found, initializing..."
+    git submodule update --init --recursive
+    if [ $? -ne 0 ]; then
+        echo "ERROR: Failed to initialize git submodules"
+        exit 1
+    fi
+    echo "✓ Git submodules initialized successfully"
+else
+    echo "✓ Openterface_Core submodule already present"
+fi
+
 # Verify Qt version
 echo "Using Qt version: $(qmake -query QT_VERSION)"
 echo "Qt installation prefix: $(qmake -query QT_INSTALL_PREFIX)"
