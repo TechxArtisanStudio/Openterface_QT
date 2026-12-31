@@ -26,6 +26,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "ai/bios_focus_detector/bios_focus_detector.h"
 #include "log/opflogging.h"
@@ -48,6 +49,167 @@
 #endif
 
 OPF_LOGGING_CATEGORY(log_screen_analyzer, "opf.screen.analyzer")
+
+// ============================================================================
+// Pure-Qt frame differencing (works with or without OpenCV)
+// ============================================================================
+//
+// Pixel-level screen differencing does not actually need OpenCV: grayscale
+// abs-diff, a threshold, a small morphological close and connected components
+// are enough. Keeping a self-contained implementation here means screen_diff,
+// differential terminal OCR and cursor-blink detection behave the same in
+// builds that were compiled without OpenCV (e.g. the arm64 Jenkins packages)
+// as in OpenCV-enabled builds.
+
+namespace {
+
+struct ChangedBlob {
+    QRect rect;
+    int pixelCount = 0;      // number of changed pixels inside rect
+    double centroidX = 0.0;
+    double centroidY = 0.0;
+};
+
+// Separable box morphology on a binary mask (1 = changed pixel, 0 = same).
+// dilate=true takes the max over the neighbourhood, dilate=false the min.
+void boxMorph(const std::vector<unsigned char>& src, std::vector<unsigned char>& dst,
+              int w, int h, int radius, bool dilate)
+{
+    const unsigned char hit = dilate ? 1 : 0;   // value that wins the filter
+    const unsigned char miss = dilate ? 0 : 1;
+    std::vector<unsigned char> tmp(static_cast<size_t>(w) * h, 0);
+
+    // Horizontal pass: src -> tmp
+    for (int y = 0; y < h; ++y) {
+        const unsigned char* s = src.data() + static_cast<size_t>(y) * w;
+        unsigned char* t = tmp.data() + static_cast<size_t>(y) * w;
+        for (int x = 0; x < w; ++x) {
+            const int x0 = qMax(0, x - radius);
+            const int x1 = qMin(w - 1, x + radius);
+            unsigned char v = miss;
+            for (int k = x0; k <= x1; ++k) {
+                if (s[k] == hit) { v = hit; break; }
+            }
+            t[x] = v;
+        }
+    }
+
+    // Vertical pass: tmp -> dst
+    dst.assign(static_cast<size_t>(w) * h, 0);
+    for (int y = 0; y < h; ++y) {
+        const int y0 = qMax(0, y - radius);
+        const int y1 = qMin(h - 1, y + radius);
+        unsigned char* d = dst.data() + static_cast<size_t>(y) * w;
+        for (int x = 0; x < w; ++x) {
+            unsigned char v = miss;
+            for (int yy = y0; yy <= y1; ++yy) {
+                if (tmp[static_cast<size_t>(yy) * w + x] == hit) { v = hit; break; }
+            }
+            d[x] = v;
+        }
+    }
+}
+
+// Find connected blobs of pixels whose grayscale value differs by more than
+// `threshold` between two same-sized frames, after a `closeSize`-square
+// morphological close (the Qt equivalent of the OpenCV pipeline).
+QList<ChangedBlob> findChangedBlobs(const QImage& frameA, const QImage& frameB,
+                                    int threshold, int closeSize)
+{
+    QList<ChangedBlob> blobs;
+    if (frameA.isNull() || frameB.isNull() || frameA.size() != frameB.size())
+        return blobs;
+
+    const int w = frameA.width();
+    const int h = frameA.height();
+    if (w <= 0 || h <= 0)
+        return blobs;
+
+    const QImage a = frameA.convertToFormat(QImage::Format_Grayscale8);
+    const QImage b = frameB.convertToFormat(QImage::Format_Grayscale8);
+
+    std::vector<unsigned char> mask(static_cast<size_t>(w) * h, 0);
+    bool anyChanged = false;
+    for (int y = 0; y < h; ++y) {
+        const uchar* pa = a.constScanLine(y);
+        const uchar* pb = b.constScanLine(y);
+        unsigned char* pm = mask.data() + static_cast<size_t>(y) * w;
+        for (int x = 0; x < w; ++x) {
+            int d = static_cast<int>(pa[x]) - static_cast<int>(pb[x]);
+            if (d < 0) d = -d;
+            if (d > threshold) { pm[x] = 1; anyChanged = true; }
+        }
+    }
+    if (!anyChanged)
+        return blobs;
+
+    // Morphological close = dilate then erode; merges nearby changed pixels
+    // (e.g. the characters of one terminal line) into a connected region.
+    if (closeSize > 1) {
+        const int radius = closeSize / 2;
+        std::vector<unsigned char> tmp;
+        boxMorph(mask, tmp, w, h, radius, true);
+        boxMorph(tmp, mask, w, h, radius, false);
+    }
+
+    // Connected components (8-connectivity), iterative flood fill.
+    std::vector<unsigned char> visited(mask.size(), 0);
+    std::vector<int> stack;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int startIdx = y * w + x;
+            if (!mask[startIdx] || visited[startIdx])
+                continue;
+
+            int minX = x, maxX = x, minY = y, maxY = y;
+            int count = 0;
+            double sumX = 0.0, sumY = 0.0;
+            stack.clear();
+            stack.push_back(startIdx);
+            visited[startIdx] = 1;
+
+            while (!stack.empty()) {
+                const int cur = stack.back();
+                stack.pop_back();
+                const int cy = cur / w;
+                const int cx = cur % w;
+                ++count;
+                sumX += cx;
+                sumY += cy;
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = cy + dy;
+                    if (ny < 0 || ny >= h) continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = cx + dx;
+                        if (nx < 0 || nx >= w) continue;
+                        const int nIdx = ny * w + nx;
+                        if (mask[nIdx] && !visited[nIdx]) {
+                            visited[nIdx] = 1;
+                            stack.push_back(nIdx);
+                        }
+                    }
+                }
+            }
+
+            ChangedBlob blob;
+            blob.rect = QRect(minX, minY, maxX - minX + 1, maxY - minY + 1);
+            blob.pixelCount = count;
+            blob.centroidX = sumX / count;
+            blob.centroidY = sumY / count;
+            blobs.append(blob);
+        }
+    }
+
+    return blobs;
+}
+
+} // namespace
 
 ScreenAnalyzer::ScreenAnalyzer()
     : m_tesseract(nullptr)
@@ -72,7 +234,8 @@ ScreenAnalyzer::ScreenAnalyzer()
 #ifdef HAVE_OPENCV
     qCInfo(log_screen_analyzer) << "OpenCV visual analysis enabled";
 #else
-    qCInfo(log_screen_analyzer) << "OpenCV not available - visual button detection disabled";
+    qCInfo(log_screen_analyzer) << "OpenCV not available - visual button detection disabled"
+                               << "(built-in Qt pixel diff is used for screen_diff)";
 #endif
 }
 
@@ -169,7 +332,12 @@ ScreenAnalysis ScreenAnalyzer::analyzeScreen(const QImage& frame, const QString&
         QImage ocrRegion = frame;  // Default: full frame
         bool usingRegion = false;
 
-        if (hasPrevious && changeRatio > 0.001f && changeRatio < 0.85f) {
+        // Differential OCR on a tight changed-region crop relies on the OpenCV
+        // preprocessing pipeline (threshold/sharpen/upscale); on builds without
+        // OpenCV a raw Tesseract pass over the crop loses characters near the
+        // crop edges, so keep OCRing the full frame there. The frame diff still
+        // runs (and updates the stored frame) so screen_diff works.
+        if (isOpenCVAvailable() && hasPrevious && changeRatio > 0.001f && changeRatio < 0.85f) {
             // Significant change but not the whole screen — crop to changed area
             // Add a small padding (20px) around the changed region to capture
             // context lines above/below the change
@@ -1335,7 +1503,11 @@ bool ScreenAnalyzer::detectChangedRegion(const QImage& currentFrame, QRect& chan
         // Filter out very large contours that span most of the screen
         // (full-screen refresh, cursor blink covering everything, etc.)
         if (r.width > currentFrame.width() * 0.9 && r.height > currentFrame.height() * 0.9) {
-            // Full-screen change — fall back to full-frame OCR
+            // Full-screen change — fall back to full-frame OCR. Report it as a
+            // 100% change so analyzeScreenDiff() takes the FullChange branch
+            // instead of treating ratio 0 as "no change".
+            changedRect = QRect(0, 0, currentFrame.width(), currentFrame.height());
+            changeRatio = 1.0f;
             return true;
         }
 
@@ -1359,8 +1531,58 @@ bool ScreenAnalyzer::detectChangedRegion(const QImage& currentFrame, QRect& chan
                                  << "contours:" << contours.size();
     return true;
 #else
-    Q_UNUSED(currentFrame)
-    return false;
+    // Pure-Qt fallback (no OpenCV). Same pipeline as above: grayscale
+    // abs-diff, threshold 20, 5x5 close, connected components.
+    const int w = currentFrame.width();
+    const int h = currentFrame.height();
+    if (w <= 0 || h <= 0) {
+        return false;
+    }
+
+    const QList<ChangedBlob> blobs = findChangedBlobs(m_previousFrame, currentFrame, 20, 5);
+
+    int minX = w, minY = h;
+    int maxX = 0, maxY = 0;
+    int totalChangedPixels = 0;
+    int usedBlobs = 0;
+
+    for (const ChangedBlob& blob : blobs) {
+        const QRect& r = blob.rect;
+
+        // Filter out tiny noise regions.
+        if (r.width() < 5 || r.height() < 5) continue;
+
+        // A single blob spanning (almost) the whole screen means a full-screen
+        // refresh — report a 100% change so analyzeScreenDiff() does a
+        // full-frame OCR baseline rather than a partial crop.
+        if (r.width() > w * 0.9 && r.height() > h * 0.9) {
+            changedRect = QRect(0, 0, w, h);
+            changeRatio = 1.0f;
+            return true;
+        }
+
+        minX = qMin(minX, r.x());
+        minY = qMin(minY, r.y());
+        maxX = qMax(maxX, r.x() + r.width());
+        maxY = qMax(maxY, r.y() + r.height());
+        totalChangedPixels += r.width() * r.height();
+        ++usedBlobs;
+    }
+
+    if (maxX <= minX || maxY <= minY) {
+        return true;  // Have previous, but changes were too small to matter
+    }
+
+    changedRect = QRect(minX, minY, maxX - minX, maxY - minY);
+    const int screenPixels = w * h;
+    changeRatio = (screenPixels > 0)
+        ? static_cast<float>(totalChangedPixels) / screenPixels
+        : 0.0f;
+
+    qCDebug(log_screen_analyzer) << "Changed region (Qt):" << changedRect
+                                 << "ratio:" << changeRatio
+                                 << "blobs:" << usedBlobs;
+    return true;
 #endif
 }
 
@@ -1789,10 +2011,43 @@ QList<ChangeRegion> ScreenAnalyzer::findSmallChanges(const QImage& frameA, const
                                  << "regions (contours:" << contours.size()
                                  << "max ratio:" << maxRatio << ")";
 #else
-    Q_UNUSED(frameA)
-    Q_UNUSED(frameB)
-    Q_UNUSED(maxRatio)
-    qCWarning(log_screen_analyzer) << "findSmallChanges: OpenCV not available";
+    // Pure-Qt fallback (no OpenCV): same pipeline as above — grayscale
+    // abs-diff, threshold 25, 3x3 close, connected components.
+    if (frameA.isNull() || frameB.isNull() || frameA.size() != frameB.size()) {
+        return results;
+    }
+    const int w = frameA.width();
+    const int h = frameA.height();
+    const int screenPixels = w * h;
+    if (screenPixels <= 0) {
+        return results;
+    }
+
+    const QList<ChangedBlob> blobs = findChangedBlobs(frameA, frameB, 25, 3);
+    const float maxAllowedPixels = screenPixels * maxRatio;
+
+    for (const ChangedBlob& blob : blobs) {
+        const QRect& r = blob.rect;
+
+        // Filter out tiny noise.
+        if (r.width() < 3 || r.height() < 3) continue;
+
+        // Filter out regions that are too large (not cursor-sized).
+        const int changedPixelCount = r.width() * r.height();
+        if (changedPixelCount > maxAllowedPixels) continue;
+
+        ChangeRegion region;
+        region.rect = r;
+        region.pixelCount = changedPixelCount;
+        region.ratio = static_cast<float>(changedPixelCount) / screenPixels;
+        region.centroid = QPointF(blob.centroidX, blob.centroidY);
+
+        results.append(region);
+    }
+
+    qCDebug(log_screen_analyzer) << "findSmallChanges (Qt): found" << results.size()
+                                 << "regions (blobs:" << blobs.size()
+                                 << "max ratio:" << maxRatio << ")";
 #endif
 
     return results;

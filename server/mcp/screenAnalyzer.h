@@ -293,9 +293,10 @@ private:
 
     /**
      * Detect the region that changed between the current frame and the previous frame.
-     * Uses OpenCV absdiff to find pixel differences, then computes the bounding box
-     * of all changed areas. Useful for differential OCR — only processing the part
-     * of the screen that actually changed (e.g. new terminal output).
+     * Computes a grayscale abs-diff (OpenCV when compiled in, otherwise a
+     * built-in Qt pixel diff) and returns the bounding box of all changed areas.
+     * Useful for differential OCR — only processing the part of the screen that
+     * actually changed (e.g. new terminal output).
      * @param currentFrame The current screen capture
      * @param changedRect Output: bounding box of all changed pixels (in currentFrame coords)
      * @param changeRatio Output: fraction of pixels that changed (0.0 to 1.0)
