@@ -23,7 +23,7 @@ on:
         type: choice
         options:
           - '22.04'
-          - '22.04'
+          - '24.04'
       force_rebuild:
         description: 'Force rebuild even if image exists'
         required: false
