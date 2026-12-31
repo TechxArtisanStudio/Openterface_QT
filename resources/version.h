@@ -9,7 +9,7 @@
 // binary reports the same version as the package it is shipped in. The literal
 // below is the fallback for plain `cmake ..` developer builds.
 #ifndef APP_VERSION
-#define APP_VERSION "0.5.35.363"
+#define APP_VERSION "0.5.36.365"
 #endif
 #define STABLE_APP_VERSION "0.3.19"
 
