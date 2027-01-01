@@ -1944,7 +1944,7 @@ QJsonObject McpToolHandler::toolVideoAdaptiveSet(const QJsonObject& args)
 
 namespace {
 
-QJsonObject vncStatusJson(const VncServer* vnc)
+QJsonObject vncStatusJson(VncServer* vnc)
 {
     QJsonObject o;
     if (!vnc) {

@@ -87,7 +87,12 @@ public:
     bool isClientConnected() const { return !m_clients.isEmpty(); }
     QStringList clientAddresses() const;
     QString connectedClientIp() const;
-    QSize resolution() const { return m_fb.size(); }
+    /**
+     * Current framebuffer size. If the server is running but no frame has been
+     * captured yet, this refreshes from CameraManager so callers (status
+     * tools, ServerInit) see the real target resolution even with no clients.
+     */
+    QSize resolution();
     quint64 framesCaptured() const { return m_framesCaptured; }
     quint64 framesSent() const;
     quint64 bytesSent() const;
@@ -113,6 +118,7 @@ private slots:
 
 private:
     void servePendingClients();
+    bool refreshFramebuffer();
     void releaseClientInput(VncClient* client);
     QString normalizedEncoding(const QString& enc) const;
 

@@ -204,6 +204,9 @@ void VncServer::onNewConnection()
         connect(client, &VncClient::finished, this, &VncServer::onClientClosed);
         m_clients.append(client);
         m_lastButtonMask.insert(client, 0);
+        // Make sure ServerInit reports the real target resolution even if no
+        // frame has been pumped yet (idle server / fresh start / mode change).
+        refreshFramebuffer();
         const QString ip = client->peerAddress();
         qCInfo(log_server_vnc) << "client connected:" << ip << "clients:" << m_clients.size();
         emit clientConnected(ip);
@@ -244,6 +247,29 @@ void VncServer::releaseClientInput(VncClient* client)
 // Frame pump
 // ===========================================================================
 
+bool VncServer::refreshFramebuffer()
+{
+    if (!m_cameraManager) {
+        return false;
+    }
+    const QImage frame = m_cameraManager->getLatestOriginalFrame();
+    if (frame.isNull()) {
+        return m_fb.hasFrame();
+    }
+    if (m_fb.updateFromImage(frame)) {
+        ++m_framesCaptured;
+    }
+    return m_fb.hasFrame();
+}
+
+QSize VncServer::resolution()
+{
+    if (m_running && !m_fb.hasFrame()) {
+        refreshFramebuffer();
+    }
+    return m_fb.size();
+}
+
 void VncServer::onTick()
 {
     if (!m_running) {
@@ -264,14 +290,7 @@ void VncServer::onTick()
         return;
     }
 
-    if (m_cameraManager) {
-        const QImage frame = m_cameraManager->getLatestOriginalFrame();
-        if (!frame.isNull()) {
-            if (m_fb.updateFromImage(frame)) {
-                ++m_framesCaptured;
-            }
-        }
-    }
+    refreshFramebuffer();
     if (!m_fb.hasFrame()) {
         return;
     }
