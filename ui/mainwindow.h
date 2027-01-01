@@ -69,6 +69,7 @@
 #include "server/mcp/mcpServer.h"
 #include "server/vnc/vncServer.h"
 #include "server/webrtc/webRtcServer.h"
+#include "server/rustdesk/rustDeskServer.h"
 
 #include <QAudioInput>
 #include <QAudioOutput>
@@ -394,6 +395,9 @@ private:
     // --- WebRTC Server ---
     WebRtcServer *m_webRtcServer = nullptr;
 
+    // --- RustDesk Server ---
+    RustDeskServer *m_rustDeskServer = nullptr;
+
     // --- AI Chat Window ---
     class ChatWindow *m_chatWindow = nullptr;
     bool m_chatWindowWasVisibleBeforeMaximize = false;
@@ -414,6 +418,7 @@ public:
     McpServer* getMcpServer() { return m_mcpServer; }
     VncServer* getVncServer() { return m_vncServer; }
     WebRtcServer* getWebRtcServer() { return m_webRtcServer; }
+    RustDeskServer* getRustDeskServer() { return m_rustDeskServer; }
 
     void initMcpServer();
     void initVncServer();
@@ -422,12 +427,16 @@ public:
     void initWebRtcServer();
     bool startWebRtcServer(quint16 portOverride = 0);
     void stopWebRtcServer();
+    void initRustDeskServer();
+    bool startRustDeskServer(quint16 portOverride = 0);
+    void stopRustDeskServer();
 
 public slots:
     void toggleMcpServer(bool enabled);
     void onMcpSettingsApplied();
     void onVncSettingsApplied();
     void onWebRtcSettingsApplied();
+    void onRustDeskSettingsApplied();
     void toggleChatWindow(bool visible);
     bool isChatWindowVisible() const;
 

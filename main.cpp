@@ -68,6 +68,7 @@
 #include "server/mcp/mcpServer.h"
 #include "server/vnc/vncServer.h"
 #include "server/webrtc/webRtcServer.h"
+#include "server/rustdesk/rustDeskServer.h"
 #include "device/DeviceManager.h"
 #include "serial/SerialPortManager.h"
 #include "host/cameramanager.h"
@@ -289,6 +290,8 @@ int main(int argc, char *argv[])
     int vncPort = 0;
     bool autoStartWebRtc = false;
     int webRtcPort = 0;
+    bool autoStartRustDesk = false;
+    int rustDeskPort = 0;
     bool mcpStdioMode = false;
     int mcpSsePort = 0;  // 0 = disabled
     QString overrideBackend;
@@ -331,6 +334,20 @@ int main(int argc, char *argv[])
                 return 1;
             }
             qWarning() << "WebRTC server on port" << webRtcPort;
+        } else if (strcmp(argv[i], "--rustdesk-start") == 0) {
+            autoStartRustDesk = true;
+            qWarning() << "Auto-start RustDesk Server flag detected";
+        } else if (strcmp(argv[i], "--rustdesk-port") == 0) {
+            if (i + 1 >= argc) {
+                qCritical() << "--rustdesk-port requires a port number argument";
+                return 1;
+            }
+            rustDeskPort = atoi(argv[++i]);
+            if (rustDeskPort <= 0 || rustDeskPort > 65535) {
+                qCritical() << "Invalid --rustdesk-port value:" << argv[i];
+                return 1;
+            }
+            qWarning() << "RustDesk server on port" << rustDeskPort;
         } else if (strcmp(argv[i], "--mcp-stdio") == 0) {
             mcpStdioMode = true;
             qWarning() << "MCP stdio transport mode detected";
@@ -614,6 +631,31 @@ int main(int argc, char *argv[])
             }
         }
 
+        // Built-in RustDesk server (server_* MCP tools; started on demand or --rustdesk-start)
+        RustDeskServer* rustDeskServer = new RustDeskServer(&app);
+        rustDeskServer->setCameraManager(cameraManager);
+        mcpServer->setRustDeskServer(rustDeskServer);
+        if (autoStartRustDesk) {
+            GlobalSetting& rs = GlobalSetting::instance();
+            RustDeskServerConfig rcfg;
+            rcfg.bindAddress = rs.getRustDeskBindAddress();
+            if (rcfg.bindAddress.trimmed().isEmpty()) rcfg.bindAddress = QStringLiteral("0.0.0.0");
+            rcfg.port = static_cast<quint16>(rustDeskPort > 0 ? rustDeskPort : rs.getRustDeskPort());
+            rcfg.password = rs.getRustDeskPassword();
+            rcfg.fps = rs.getRustDeskFps();
+            rcfg.gopSeconds = rs.getRustDeskGopSeconds();
+            rcfg.quality = rs.getRustDeskQuality();
+            rcfg.codec = rs.getRustDeskCodec();
+            rcfg.relayEnabled = rs.getRustDeskRelayEnabled();
+            rcfg.idServer = rs.getRustDeskIdServer();
+            rcfg.relayServer = rs.getRustDeskRelayServer();
+            rcfg.key = rs.getRustDeskKey();
+            rcfg.deviceId = rs.getRustDeskDeviceId();
+            if (!rustDeskServer->start(rcfg)) {
+                qWarning() << "Failed to auto-start RustDesk server on port" << rcfg.port;
+            }
+        }
+
         // Start stdio transport if requested
         if (mcpStdioMode) {
             qCDebug(log_app_main) << "Starting MCP stdio transport";
@@ -868,6 +910,17 @@ int main(int argc, char *argv[])
             qInfo() << "Auto-starting WebRTC Server...";
             if (!window->startWebRtcServer(static_cast<quint16>(capturedWebRtcPort))) {
                 qWarning() << "Failed to auto-start WebRTC server";
+            }
+        });
+    }
+
+    // Auto-start RustDesk server if --rustdesk-start is given or Preferences -> RustDesk -> auto-start is enabled
+    if (autoStartRustDesk || GlobalSetting::instance().getRustDeskEnabled()) {
+        const int capturedRustDeskPort = rustDeskPort;
+        QTimer::singleShot(1800, window, [window, capturedRustDeskPort]() {
+            qInfo() << "Auto-starting RustDesk Server...";
+            if (!window->startRustDeskServer(static_cast<quint16>(capturedRustDeskPort))) {
+                qWarning() << "Failed to auto-start RustDesk server";
             }
         });
     }

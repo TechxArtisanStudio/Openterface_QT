@@ -261,6 +261,8 @@ void MainWindow::initMcpServer()
     m_mcpServer->setVncServer(m_vncServer);
     initWebRtcServer();
     m_mcpServer->setWebRtcServer(m_webRtcServer);
+    initRustDeskServer();
+    m_mcpServer->setRustDeskServer(m_rustDeskServer);
 
     // Also set CameraManager on SharedToolExecutor so detect_cursor works via MCP
     SharedToolExecutor::instance().setCameraManager(m_cameraManager);
@@ -432,6 +434,106 @@ void MainWindow::onWebRtcSettingsApplied()
         startWebRtcServer();
     } else if (m_statusBarManager) {
         m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC server disabled"));
+    }
+}
+
+void MainWindow::initRustDeskServer()
+{
+    if (m_rustDeskServer) return;
+
+    m_rustDeskServer = new RustDeskServer(this);
+    m_rustDeskServer->setCameraManager(m_cameraManager);
+
+    connect(m_rustDeskServer, &RustDeskServer::logMessage, this, [this](const QString& msg) {
+        qCInfo(log_ui_mainwindow) << "[RustDesk]" << msg;
+    });
+    connect(m_rustDeskServer, &RustDeskServer::clientConnected, this, [this](const QString& info) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk client connected: %1").arg(info));
+        }
+    });
+    connect(m_rustDeskServer, &RustDeskServer::clientDisconnected, this, [this](const QString& info) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk client disconnected: %1").arg(info));
+        }
+    });
+    connect(m_rustDeskServer, &RustDeskServer::relayStateChanged, this, [this](bool registered, const QString& detail) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(
+                registered ? QStringLiteral("RustDesk relay online (ID %1)").arg(m_rustDeskServer->relayDeviceId())
+                           : QStringLiteral("RustDesk relay: %1").arg(detail));
+        }
+    });
+    connect(m_rustDeskServer, &RustDeskServer::errorOccurred, this, [this](const QString& msg) {
+        qCWarning(log_ui_mainwindow) << "[RustDesk]" << msg;
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(msg);
+        }
+    });
+
+    if (m_mcpServer) {
+        m_mcpServer->setRustDeskServer(m_rustDeskServer);
+    }
+
+    qCDebug(log_ui_mainwindow) << "RustDesk Server initialized";
+}
+
+bool MainWindow::startRustDeskServer(quint16 portOverride)
+{
+    initRustDeskServer();
+    if (!m_rustDeskServer) return false;
+
+    GlobalSetting& s = GlobalSetting::instance();
+    RustDeskServerConfig cfg;
+    cfg.bindAddress = s.getRustDeskBindAddress();
+    if (cfg.bindAddress.trimmed().isEmpty()) cfg.bindAddress = QStringLiteral("0.0.0.0");
+    cfg.port = static_cast<quint16>(portOverride > 0 ? portOverride : s.getRustDeskPort());
+    cfg.password = s.getRustDeskPassword();
+    cfg.fps = s.getRustDeskFps();
+    cfg.gopSeconds = s.getRustDeskGopSeconds();
+    cfg.quality = s.getRustDeskQuality();
+    cfg.codec = s.getRustDeskCodec();
+    cfg.relayEnabled = s.getRustDeskRelayEnabled();
+    cfg.idServer = s.getRustDeskIdServer();
+    cfg.relayServer = s.getRustDeskRelayServer();
+    cfg.key = s.getRustDeskKey();
+    cfg.deviceId = s.getRustDeskDeviceId();
+
+    const bool ok = m_rustDeskServer->start(cfg);
+    if (ok) {
+        qCInfo(log_ui_mainwindow) << "[RustDesk] listening on" << cfg.bindAddress << cfg.port
+                                  << "one-time password:" << m_rustDeskServer->temporaryPassword()
+                                  << "permanent:" << (m_rustDeskServer->hasPermanentPassword() ? "yes" : "no");
+    }
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(
+            ok ? QString("RustDesk server listening on port %1").arg(m_rustDeskServer->port())
+               : QStringLiteral("RustDesk server failed to start"));
+    }
+    return ok;
+}
+
+void MainWindow::stopRustDeskServer()
+{
+    if (!m_rustDeskServer) return;
+    m_rustDeskServer->stop();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk server stopped"));
+    }
+}
+
+void MainWindow::onRustDeskSettingsApplied()
+{
+    initRustDeskServer();
+    if (!m_rustDeskServer) return;
+
+    if (m_rustDeskServer->isRunning()) {
+        m_rustDeskServer->stop();
+    }
+    if (GlobalSetting::instance().getRustDeskEnabled()) {
+        startRustDeskServer();
+    } else if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk server disabled"));
     }
 }
 
@@ -1201,6 +1303,9 @@ void MainWindow::configureSettings() {
 
         WebRtcPage* webRtcPage = settingDialog->getWebRtcPage();
         connect(webRtcPage, &WebRtcPage::webRtcSettingsChanged, this, &MainWindow::onWebRtcSettingsApplied);
+
+        RustDeskPage* rustDeskPage = settingDialog->getRustDeskPage();
+        connect(rustDeskPage, &RustDeskPage::rustDeskSettingsChanged, this, &MainWindow::onRustDeskSettingsApplied);
 
         FirmwarePage* firmwarePage = settingDialog->getFirmwarePage();
         connect(firmwarePage, &FirmwarePage::firmwareUpdateCompleted,

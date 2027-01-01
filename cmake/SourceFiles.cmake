@@ -183,6 +183,20 @@ set(SERVER_SOURCES
     server/vnc/d3des.c server/vnc/d3des.h
     server/webrtc/webRtcServer.cpp server/webrtc/webRtcServer.h
     server/webrtc/webRtcSignalingServer.cpp server/webrtc/webRtcSignalingServer.h
+    server/rustdesk/rustDeskServer.cpp server/rustdesk/rustDeskServer.h
+    server/rustdesk/rdBitstream.cpp server/rustdesk/rdBitstream.h
+    server/rustdesk/rdCodecNegotiator.cpp server/rustdesk/rdCodecNegotiator.h
+    server/rustdesk/rdCrypto.cpp server/rustdesk/rdCrypto.h
+    server/rustdesk/rdHandshake.cpp server/rustdesk/rdHandshake.h
+    server/rustdesk/rdInputRouter.cpp server/rustdesk/rdInputRouter.h
+    server/rustdesk/rdMessages.cpp server/rustdesk/rdMessages.h
+    server/rustdesk/rdPasswordAuth.cpp server/rustdesk/rdPasswordAuth.h
+    server/rustdesk/rdProtobuf.cpp server/rustdesk/rdProtobuf.h
+    server/rustdesk/rdRelayIdentity.cpp server/rustdesk/rdRelayIdentity.h
+    server/rustdesk/rdRendezvous.cpp server/rustdesk/rdRendezvous.h
+    server/rustdesk/rdRendezvousClient.cpp server/rustdesk/rdRendezvousClient.h
+    server/rustdesk/rdTransport.cpp server/rustdesk/rdTransport.h
+    server/rustdesk/rdVideoEncoder.cpp server/rustdesk/rdVideoEncoder.h
 )
 
 # Target sources

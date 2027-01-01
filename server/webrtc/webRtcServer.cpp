@@ -43,6 +43,7 @@ Q_LOGGING_CATEGORY(lcWebRtc, "opf.server.webrtc")
 #ifdef HAVE_GSTREAMER
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
+#include <gst/sdp/gstsdpmessage.h>
 #include <gst/sdp/gstsdp.h>
 
 /*
