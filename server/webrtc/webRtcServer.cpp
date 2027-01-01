@@ -160,7 +160,12 @@ QString filterOfferSdpToCodec(const QString& sdp, const QString& encodingName, i
         }
     }
     if (keepPts.isEmpty()) return QString();
+    // Keep only the first payload type of the requested codec: the m= line is
+    // rewritten to advertise a single payload, so leaving rtpmap/fmtp entries
+    // for the other payload types in place produces an SDP that webrtcbin
+    // rejects when setting the remote description.
     const int chosenPt = keepPts.first();
+    keepPts = QList<int>{chosenPt};
 
     QStringList out;
     bool inVideo = false;
@@ -287,8 +292,13 @@ void promiseReplyCb(GstPromise* pr, gpointer user)
     bool ok = true;
     QString sdpText;
     const GstStructure* reply = gst_promise_get_reply(pr);
-    if (!reply || gst_structure_has_field(reply, "error")) {
+    // A successful webrtcbin action replies with an empty (or NULL) structure;
+    // failures carry an "error" field in the reply structure.
+    if (reply && gst_structure_has_field(reply, "error")) {
         ok = false;
+        gchar* st = gst_structure_to_string(reply);
+        qWarning() << "WebRTC promise error (kind" << kind << "):" << (st ? st : "?");
+        g_free(st);
     } else if (kind == 1) {
         const GValue* v = gst_structure_get_value(reply, "answer");
         if (v) {
@@ -345,10 +355,12 @@ void onIceCandidateCb(GstElement* /*webrtc*/, guint mlineindex, gchar* candidate
     }, Qt::QueuedConnection);
 }
 
-void onIceGatheringStateCb(GstElement* /*webrtc*/, gint state, gpointer userData)
+void onIceGatheringStateNotifyCb(GObject* object, GParamSpec* /*pspec*/, gpointer userData)
 {
     WebRtcServer* self = static_cast<WebRtcServer*>(userData);
     if (!self) return;
+    gint state = 0;
+    g_object_get(object, "ice-gathering-state", &state, nullptr);
     // GstWebRTCICEGatheringState: NEW=0, GATHERING=1, COMPLETE=2
     if (state == 2) {
         QMetaObject::invokeMethod(self, [self]() { self->publishAnswer(); }, Qt::QueuedConnection);
@@ -381,7 +393,7 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
         desc += QStringLiteral("! vp8enc deadline=1 cpu-used=4 target-bitrate=%1 keyframe-max-dist=%2 threads=2 error-resilient=1 ")
                     .arg(bps).arg(gop);
         desc += QStringLiteral("! rtpvp8pay pt=%1 picture-id-mode=15-bit ").arg(payloadType);
-        desc += QStringLiteral("! application/x-rtp,media=video,encoding-name=VP8,payload=%1,clock-rate=90000")
+        desc += QStringLiteral("! capsfilter name=rtpcaps caps=\"application/x-rtp,media=video,encoding-name=VP8,payload=%1,clock-rate=90000\"")
                     .arg(payloadType);
     } else if (encoder == QLatin1String("v4l2h264enc")) {
         desc += QStringLiteral("! video/x-raw,format=NV12,width=%1,height=%2,framerate=%3/1 ")
@@ -389,7 +401,7 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
         desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ").arg(bps);
         desc += QStringLiteral("! h264parse config-interval=-1 ");
         desc += QStringLiteral("! rtph264pay pt=%1 config-interval=-1 aggregate-mode=zero-latency ").arg(payloadType);
-        desc += QStringLiteral("! application/x-rtp,media=video,encoding-name=H264,payload=%1,clock-rate=90000")
+        desc += QStringLiteral("! capsfilter name=rtpcaps caps=\"application/x-rtp,media=video,encoding-name=H264,payload=%1,clock-rate=90000\"")
                     .arg(payloadType);
     } else {
         desc += QStringLiteral("! video/x-raw,format=I420,width=%1,height=%2,framerate=%3/1 ")
@@ -397,7 +409,7 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
         desc += QStringLiteral("! openh264enc bitrate=%1 gop-size=%2 complexity=0 ").arg(bps).arg(gop);
         desc += QStringLiteral("! h264parse config-interval=-1 ");
         desc += QStringLiteral("! rtph264pay pt=%1 config-interval=-1 aggregate-mode=zero-latency ").arg(payloadType);
-        desc += QStringLiteral("! application/x-rtp,media=video,encoding-name=H264,payload=%1,clock-rate=90000")
+        desc += QStringLiteral("! capsfilter name=rtpcaps caps=\"application/x-rtp,media=video,encoding-name=H264,payload=%1,clock-rate=90000\"")
                     .arg(payloadType);
     }
     return desc;
@@ -770,18 +782,10 @@ void WebRtcServer::stopGstPipeline()
         gst_object_unref(g.appsrc);
         g.appsrc = nullptr;
     }
+    g.webrtc = nullptr;
+    g.chain = nullptr;
     if (g.pipeline) {
         gst_element_set_state(g.pipeline, GST_STATE_NULL);
-    }
-    if (g.webrtc) {
-        gst_object_unref(g.webrtc);
-        g.webrtc = nullptr;
-    }
-    if (g.chain) {
-        gst_object_unref(g.chain);
-        g.chain = nullptr;
-    }
-    if (g.pipeline) {
         gst_object_unref(g.pipeline);
         g.pipeline = nullptr;
     }
@@ -847,7 +851,7 @@ bool WebRtcServer::buildGstPipeline(const QString& codec, int payloadType, int v
         gst_bin_add_many(GST_BIN(pipeline), chain, webrtc, nullptr);
 
         GstPad* srcPad = gst_element_get_static_pad(chain, "src");
-        const QByteArray padName = QStringLiteral("send_rtp_sink_%1").arg(videoMline).toUtf8();
+        const QByteArray padName = QStringLiteral("sink_%1").arg(videoMline).toUtf8();
 #if GST_CHECK_VERSION(1, 20, 0)
         GstPad* sinkPad = gst_element_request_pad_simple(webrtc, padName.constData());
 #else
@@ -865,14 +869,13 @@ bool WebRtcServer::buildGstPipeline(const QString& codec, int payloadType, int v
             }
             gst_element_set_state(pipeline, GST_STATE_NULL);
             gst_object_unref(pipeline);
-            gst_object_unref(chain);
             emit logMessage(QStringLiteral("WebRTC: failed to link payloader to webrtcbin (encoder %1)").arg(enc));
             continue;
         }
 
         GstAppSrc* appsrc = GST_APP_SRC(gst_bin_get_by_name(GST_BIN(chain), "videosrc"));
         g_signal_connect(webrtc, "on-ice-candidate", G_CALLBACK(onIceCandidateCb), this);
-        g_signal_connect(webrtc, "on-ice-gathering-state", G_CALLBACK(onIceGatheringStateCb), this);
+        g_signal_connect(webrtc, "notify::ice-gathering-state", G_CALLBACK(onIceGatheringStateNotifyCb), this);
         g_signal_connect(webrtc, "on-data-channel", G_CALLBACK(onIncomingDataChannelCb), this);
         g_signal_connect(webrtc, "notify::ice-connection-state", G_CALLBACK(onIceConnectionStateNotifyCb), this);
 
@@ -884,7 +887,6 @@ bool WebRtcServer::buildGstPipeline(const QString& codec, int payloadType, int v
             gst_object_unref(sinkPad);
             gst_element_set_state(pipeline, GST_STATE_NULL);
             gst_object_unref(pipeline);
-            gst_object_unref(chain);
             emit logMessage(QStringLiteral("WebRTC: encoder %1 failed to start, trying fallback").arg(enc));
             continue;
         }
