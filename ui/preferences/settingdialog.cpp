@@ -198,8 +198,8 @@ void SettingDialog::createPages() {
     addScrollablePage(controlChipFirmwarePage);
     addScrollablePage(edidConfigPage);
     addScrollablePage(virtualKeyboardPage);
-    addScrollablePage(mcpPage);
-    addScrollablePage(vncPage);
+    addScrollablePage(vncPage);   // index 8 - keep in sync with changePage()
+    addScrollablePage(mcpPage);   // index 9
     addScrollablePage(toolsSettingsPage);
     addScrollablePage(chatSettingsPage);
 }
