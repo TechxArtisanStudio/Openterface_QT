@@ -1,13 +1,19 @@
-Prebuilt GStreamer ICE plugin (libgstnice.so)
-============================================
+Prebuilt GStreamer WebRTC plugins (libgstnice.so, libgstsctp.so)
+================================================================
 
-Source package : gstreamer1.0-nice 0.1.18-2 (Ubuntu 22.04 jammy)
+Source packages: gstreamer1.0-nice 0.1.18-2 and gstreamer1.0-plugins-bad 1.20.3-0ubuntu1.1
+                 (Ubuntu 22.04 jammy)
 Upstream       : https://gstreamer.freedesktop.org/modules/gst-plugins-bad.html
-License        : LGPL-2.1-or-later (see gstreamer1.0-nice.copyright)
+License        : LGPL-2.1-or-later (see gstreamer1.0-nice.copyright for libgstnice;
+                 the sctp plugin is LGPL-2.1-or-later as well)
 
-These binaries are extracted unmodified from the Ubuntu 22.04 packages
-(pool/universe/libn/libnice/gstreamer1.0-nice_0.1.18-2_{amd64,arm64}.deb)
-and are bundled as a fallback when the build environment has no network
-access and does not ship the plugin itself. Without this plugin webrtcbin
-cannot create ICE elements (nicesrc/nicesink) and WebRTC setup fails with
-"failed to link payloader to webrtcbin".
+These binaries are extracted unmodified from the Ubuntu 22.04 packages and are
+bundled as a fallback when the build environment has no network access and does
+not ship the plugins itself:
+  - libgstnice.so : nicesrc/nicesink, required by webrtcbin to create ICE
+    transports. Without it WebRTC setup fails with
+    "failed to link payloader to webrtcbin".
+  - libgstsctp.so : sctpenc/sctpdec, required by GStreamer 1.20 webrtcbin for
+    WebRTC data channels. Without it ICE/video connect but the browser data
+    channel (keyboard/mouse input) stays in "connecting" forever and
+    on-data-channel is never emitted.

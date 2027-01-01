@@ -425,6 +425,7 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     "GSTPLUGIN_NICE|GStreamer ICE (libnice)|libgstnice.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR}|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_WEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_DTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_SCTP|GStreamer SCTP (data channel)|libgstsctp.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR}|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_SRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_RTP|GStreamer RTP payloaders|libgstrtp.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_RTPMANAGER|GStreamer RTP session manager|libgstrtpmanager.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"

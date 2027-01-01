@@ -326,6 +326,8 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     "GSTPLUGIN_NICE|GStreamer ICE (libnice)|libgstnice.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR} /usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_WEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_DTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    # GStreamer 1.20 webrtcbin uses sctpenc/sctpdec for WebRTC data channels.
+    "GSTPLUGIN_SCTP|GStreamer SCTP (data channel)|libgstsctp.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR} /usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_SRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_RTP|GStreamer RTP payloaders|libgstrtp.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_RTPMANAGER|GStreamer RTP session manager|libgstrtpmanager.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
