@@ -23,6 +23,7 @@
 #ifdef __linux__ // Check if compiling on Linux
 #include <fstream> // For file operations
 #include <string> // For std::string
+#include <QFile> // Reading /proc/mounts and /proc/cmdline
 #endif
 #include <QDesktopServices> // Add this for opening URLs
 #include <QUrl> // Add this for handling URLs
@@ -74,11 +75,24 @@ const QString EnvironmentSetupDialog::brlttyCommands =
     "sudo systemctl mask brltty.service && sudo systemctl stop brltty.service\n"
     "# Or remove it: sudo apt-get remove -y brltty && sudo apt-get autoremove -y\n"
     "# Re-plug the device after running the above commands.\n\n";
+// Raspberry Pi images booted directly by the firmware (no initramfs,
+// root=PARTUUID=...) report the root mount source as /dev/root, which does
+// not exist in /dev.  mkinitramfs cannot resolve it with MODULES=dep and
+// aborts with "failed to determine device for /", leaving initramfs-tools
+// half-configured and every following apt operation returning an error.
+const QString EnvironmentSetupDialog::initramfsToolsCommands =
+    "# initramfs-tools is half-configured: on a firmware-booted Raspberry Pi\n"
+    "# (no initramfs, root=PARTUUID=...) mkinitramfs cannot resolve the root\n"
+    "# device with the default MODULES=dep. Switch to MODULES=most and finish\n"
+    "# the pending package configuration:\n"
+    "echo 'MODULES=most' | sudo tee /etc/initramfs-tools/conf.d/90-modules-most.conf\n"
+    "sudo dpkg --configure -a\n\n";
 
 bool EnvironmentSetupDialog::isSerialPermission = false;
 bool EnvironmentSetupDialog::isHidPermission = false;
 bool EnvironmentSetupDialog::isVideoPermission = false;
 bool EnvironmentSetupDialog::isBrlttyRunning = false;
+bool EnvironmentSetupDialog::isInitramfsToolsHalfConfigured = false;
 bool EnvironmentSetupDialog::isDevicePlugged = false;
 #endif
 
@@ -103,6 +117,9 @@ EnvironmentSetupDialog::EnvironmentSetupDialog(QWidget *parent) :
     ui->helpLabel->setTextFormat(Qt::RichText);
     
     checkEnvironmentSetup(); // Ensure the status variables are updated
+#ifdef __linux__
+    isInitramfsToolsHalfConfigured = checkInitramfsToolsHalfConfigured();
+#endif
     QSettings settings("Openterface", "EnvironmentSetup");
     bool autoCheck = settings.value("autoCheck", true).toBool();
     ui->autoCheckBox->setChecked(autoCheck);
@@ -147,6 +164,10 @@ EnvironmentSetupDialog::EnvironmentSetupDialog(QWidget *parent) :
     statusSummary += tr("◆ BRLTTY (brltty-udev.service): ") + QString(isBrlttyRunning
         ? crossHtml + tr(" active - interferes with device access. Run the commands below to fix.")
         : tickHtml + tr(" not active - OK")) + "<br>";
+    if (isInitramfsToolsHalfConfigured) {
+        statusSummary += tr("◆ Package manager (initramfs-tools): ") + crossHtml
+            + tr(" half-configured - apt installs fail. Run the commands below to fix.") + "<br>";
+    }
     statusSummary += tr("◆ Latest Firmware: ") + QString(latestFirmware == FirmwareResult::Latest ? tickHtml : crossHtml) + QString(latestFirmware == FirmwareResult::Latest ?  QString(""): latestFirewareDescription);
     ui->descriptionLabel->setText(statusSummary);
 
@@ -213,6 +234,9 @@ QString EnvironmentSetupDialog::buildCommands(){
     }
     if (isBrlttyRunning) {
         commands += brlttyCommands;
+    }
+    if (isInitramfsToolsHalfConfigured) {
+        commands += initramfsToolsCommands;
     }
 
     return commands;
@@ -389,6 +413,51 @@ bool EnvironmentSetupDialog::checkBrlttyRunning() {
         isBrlttyRunning = false;
     }
     return isBrlttyRunning;
+}
+
+// Detects the Raspberry Pi "mkinitramfs: failed to determine device for /"
+// situation: initramfs-tools was left half-configured by a failed
+// update-initramfs, and the machine boots directly from the firmware
+// (root=PARTUUID=..., /proc/mounts reports the root source as /dev/root).
+bool EnvironmentSetupDialog::checkInitramfsToolsHalfConfigured() {
+    QProcess dpkgQuery;
+    dpkgQuery.start("dpkg-query", QStringList() << "-W" << "-f=${Status}" << "initramfs-tools");
+    if (!dpkgQuery.waitForFinished(3000)) {
+        dpkgQuery.kill();
+        dpkgQuery.waitForFinished(500);
+        return false;
+    }
+    const QString status = QString::fromLocal8Bit(dpkgQuery.readAllStandardOutput()).trimmed();
+    if (dpkgQuery.exitCode() != 0 || status != "install ok half-configured") {
+        return false;
+    }
+
+    // Confirm the firmware-direct boot signature before suggesting the MODULES=most fix.
+    QString rootSource;
+    QFile mounts("/proc/mounts");
+    if (!mounts.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return false;
+    }
+    while (!mounts.atEnd()) {
+        const QList<QByteArray> fields = mounts.readLine().simplified().split(' ');
+        if (fields.size() >= 2 && fields.at(1) == "/") {
+            rootSource = QString::fromLocal8Bit(fields.at(0));
+            break;
+        }
+    }
+    if (rootSource != "/dev/root") {
+        return false;
+    }
+
+    QFile cmdline("/proc/cmdline");
+    if (!cmdline.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return false;
+    }
+    if (!QString::fromLocal8Bit(cmdline.readAll()).contains("root=PARTUUID=")) {
+        return false;
+    }
+
+    return QDir("/etc/initramfs-tools").exists();
 }
 
 bool EnvironmentSetupDialog::detectDevices(const std::vector<std::pair<uint16_t, uint16_t>>& devices) {
