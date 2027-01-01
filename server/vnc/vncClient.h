@@ -96,6 +96,8 @@ private:
     void handleSetPixelFormat(const char* data);
     void handleSetEncodings(const char* data, int count);
     void selectEncoding();
+    qint32 fallbackEncoding() const;
+    bool jpegPixelFormatOk() const;
     bool encodeRectPayload(QByteArray& payload, const VncPixelBuffer& pb,
                            const QRect& rect, qint32 encoding);
     void packFrame(const QImage& rgb32);
@@ -122,8 +124,10 @@ private:
     bool m_supportsHextile = false;
     bool m_supportsZlib = false;
     bool m_supportsZrle = false;
+    bool m_supportsTight = false;
     bool m_supportsDesktopSize = false;
     qint32 m_selectedEncoding = Vnc::EncRaw;
+    int m_clientJpegQuality = 0; // from Tight JPEG quality pseudo-encoding (0 = unset)
 
     // Size announced to the client (via ServerInit or DesktopSize)
     QSize m_sentSize;

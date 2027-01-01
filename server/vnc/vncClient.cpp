@@ -144,6 +144,7 @@ QString VncClient::encodingName() const
     case Vnc::EncHextile: return QStringLiteral("hextile");
     case Vnc::EncZlib:    return QStringLiteral("zlib");
     case Vnc::EncZRLE:    return QStringLiteral("zrle");
+    case Vnc::EncTight:   return QStringLiteral("tight");
     default:              return QStringLiteral("raw");
     }
 }
@@ -472,6 +473,7 @@ void VncClient::handleSetPixelFormat(const char* data)
         qCInfo(log_server_vnc_client) << "client" << peerAddress() << "pixel format set:"
                                       << f.bitsPerPixel << "bpp" << (f.bigEndian ? "BE" : "LE")
                                       << "shifts" << f.redShift << f.greenShift << f.blueShift;
+        selectEncoding();
     }
 }
 
@@ -481,7 +483,9 @@ void VncClient::handleSetEncodings(const char* data, int count)
     m_supportsHextile = false;
     m_supportsZlib = false;
     m_supportsZrle = false;
+    m_supportsTight = false;
     m_supportsDesktopSize = false;
+    m_clientJpegQuality = 0;
 
     for (int i = 0; i < count; ++i) {
         const qint32 enc = readI32(data + i * 4);
@@ -490,47 +494,80 @@ void VncClient::handleSetEncodings(const char* data, int count)
         case Vnc::EncHextile: m_supportsHextile = true; break;
         case Vnc::EncZlib:    m_supportsZlib = true; break;
         case Vnc::EncZRLE:    m_supportsZrle = true; break;
+        case Vnc::EncTight:   m_supportsTight = true; break;
         case -223:            m_supportsDesktopSize = true; break; // DesktopSize pseudo-encoding
-        default: break; // Tight, CopyRect, RRE and other pseudo-encodings are ignored
+        default: {
+            // Tight JPEG quality pseudo-encodings: -32..-23 => levels 0..9
+            if (enc <= -23 && enc >= -32) {
+                static const int kJpegQuality[10] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 95};
+                const int level = qBound(0, -enc - 32, 9);
+                m_clientJpegQuality = kJpegQuality[level];
+            }
+            break; // Tight compression level, CopyRect, RRE etc. are ignored
+        }
         }
     }
     selectEncoding();
     qCDebug(log_server_vnc_client) << "client" << peerAddress() << "encodings: raw" << m_supportsRaw
                                    << "hextile" << m_supportsHextile
                                    << "zlib" << m_supportsZlib << "zrle" << m_supportsZrle
+                                   << "tight" << m_supportsTight
                                    << "-> selected" << encodingName();
+}
+
+qint32 VncClient::fallbackEncoding() const
+{
+#ifdef OPF_VNC_HAVE_ZLIB
+    if (m_supportsZrle) {
+        return Vnc::EncZRLE;
+    }
+    if (m_supportsZlib) {
+        return Vnc::EncZlib;
+    }
+#endif
+    if (m_supportsHextile) {
+        return Vnc::EncHextile;
+    }
+    return Vnc::EncRaw;
+}
+
+bool VncClient::jpegPixelFormatOk() const
+{
+    return m_pixelFormat.trueColour && m_pixelFormat.bitsPerPixel == 32
+        && m_pixelFormat.depth >= 24;
 }
 
 void VncClient::selectEncoding()
 {
     const QString pref = m_server ? m_server->encodingPreference().toLower() : QStringLiteral("auto");
-#ifdef OPF_VNC_HAVE_ZLIB
-    const bool canZlib = m_supportsZlib;
-    const bool canZrle = m_supportsZrle;
-#else
-    const bool canZlib = false;
-    const bool canZrle = false;
-#endif
+
+    // Tight/JPEG is usable only when the client announced Tight, the Pi
+    // hardware JPEG encoder is open, and the client uses a 32bpp truecolour
+    // pixel format (JPEG rectangles are independent of the pixel format).
+    const bool canTightJpeg = m_supportsTight && m_server
+        && m_server->hardwareJpegActive() && jpegPixelFormatOk();
 
     qint32 enc = Vnc::EncRaw;
     if (pref == QLatin1String("raw")) {
         enc = Vnc::EncRaw;
     } else if (pref == QLatin1String("hextile") && m_supportsHextile) {
         enc = Vnc::EncHextile;
-    } else if (pref == QLatin1String("zlib") && canZlib) {
+    } else if (pref == QLatin1String("zlib") && m_supportsZlib) {
+#ifdef OPF_VNC_HAVE_ZLIB
         enc = Vnc::EncZlib;
-    } else if (pref == QLatin1String("zrle") && canZrle) {
+#else
+        enc = fallbackEncoding();
+#endif
+    } else if (pref == QLatin1String("zrle") && m_supportsZrle) {
+#ifdef OPF_VNC_HAVE_ZLIB
         enc = Vnc::EncZRLE;
+#else
+        enc = fallbackEncoding();
+#endif
+    } else if (canTightJpeg && (pref == QLatin1String("tight") || pref == QLatin1String("auto"))) {
+        enc = Vnc::EncTight;
     } else {
-        if (canZrle) {
-            enc = Vnc::EncZRLE;
-        } else if (canZlib) {
-            enc = Vnc::EncZlib;
-        } else if (m_supportsHextile) {
-            enc = Vnc::EncHextile;
-        } else {
-            enc = Vnc::EncRaw;
-        }
+        enc = fallbackEncoding();
     }
     m_selectedEncoding = enc;
 }
@@ -640,11 +677,82 @@ bool VncClient::sendFramebufferUpdate(const VncFramebuffer& fb, bool forceFull)
         pb.cpxOffset = m_pixelFormat.cpxOffset();
     }
 
+    struct RectOut {
+        QRect rect;
+        qint32 encoding = Vnc::EncRaw;
+        QByteArray payload;
+    };
+    QVector<RectOut> outputs;
+    outputs.reserve(rects.size() + 1);
+
+    bool sentTightJpeg = false;
+    if (m_selectedEncoding == Vnc::EncTight && m_server && m_server->hardwareJpegActive()
+        && jpegPixelFormatOk() && !sendDesktopSize) {
+        // Hardware JPEG encode covers the whole framebuffer; use it for full
+        // updates and for incremental updates that changed a large part of it.
+        qint64 dirtyArea = 0;
+        for (const QRect& r : rects) {
+            dirtyArea += static_cast<qint64>(r.width()) * r.height();
+        }
+        const qint64 fullArea = static_cast<qint64>(fbSize.width()) * fbSize.height();
+        const bool worthFullFrame = sendFull || (fullArea > 0 && dirtyArea * 3 >= fullArea);
+        if (worthFullFrame) {
+            const int quality = m_clientJpegQuality > 0 ? m_clientJpegQuality
+                                                        : m_server->jpegQuality();
+            QByteArray jpeg;
+            if (m_server->encodeJpegFrame(fb.frame(), quality, jpeg) && !jpeg.isEmpty()) {
+                QByteArray payload;
+                payload.reserve(jpeg.size() + 5);
+                payload.append(static_cast<char>(0x90)); // Tight: JPEG subencoding (0x09), no resets
+                // Compact length: 7 bits per byte, little-endian groups, max 3 bytes.
+                quint32 len = static_cast<quint32>(jpeg.size());
+                uchar tmp[3];
+                int n = 0;
+                do {
+                    uchar b = static_cast<uchar>(len & 0x7F);
+                    len >>= 7;
+                    if (len > 0 && n < 2) {
+                        b |= 0x80;
+                    }
+                    tmp[n++] = b;
+                } while (len > 0 && n < 3);
+                payload.append(reinterpret_cast<const char*>(tmp), n);
+                payload.append(jpeg);
+
+                RectOut ro;
+                ro.rect = fullRect;
+                ro.encoding = Vnc::EncTight;
+                ro.payload = payload;
+                outputs.append(ro);
+                sentTightJpeg = true;
+            } else {
+                qCWarning(log_server_vnc_client) << "hardware JPEG encode failed for"
+                                                 << fbSize << "- falling back to software encoding";
+            }
+        }
+    }
+
+    if (!sentTightJpeg) {
+        const qint32 baseEnc = (m_selectedEncoding == Vnc::EncTight) ? fallbackEncoding()
+                                                                     : m_selectedEncoding;
+        for (const QRect& r : rects) {
+            RectOut ro;
+            ro.rect = r;
+            ro.encoding = baseEnc;
+            if (!encodeRectPayload(ro.payload, pb, r, baseEnc)) {
+                ro.payload.clear();
+                ro.encoding = Vnc::EncRaw;
+                VncEncoding::appendRaw(ro.payload, pb, r);
+            }
+            outputs.append(ro);
+        }
+    }
+
     QByteArray out;
-    out.reserve(32 + rects.size() * 64);
+    out.reserve(32 + outputs.size() * 64);
     out.append(static_cast<char>(Vnc::SrvFramebufferUpdate));
     out.append(static_cast<char>(0));
-    appendU16(out, static_cast<quint16>(rects.size() + (sendDesktopSize ? 1 : 0)));
+    appendU16(out, static_cast<quint16>(outputs.size() + (sendDesktopSize ? 1 : 0)));
 
     if (sendDesktopSize) {
         // DesktopSize pseudo-encoding (-223): resize without payload.
@@ -655,20 +763,13 @@ bool VncClient::sendFramebufferUpdate(const VncFramebuffer& fb, bool forceFull)
         appendI32(out, -223);
     }
 
-    for (const QRect& r : rects) {
-        QByteArray payload;
-        qint32 enc = m_selectedEncoding;
-        if (!encodeRectPayload(payload, pb, r, enc)) {
-            payload.clear();
-            enc = Vnc::EncRaw;
-            VncEncoding::appendRaw(payload, pb, r);
-        }
-        appendU16(out, static_cast<quint16>(r.x()));
-        appendU16(out, static_cast<quint16>(r.y()));
-        appendU16(out, static_cast<quint16>(r.width()));
-        appendU16(out, static_cast<quint16>(r.height()));
-        appendI32(out, enc);
-        out.append(payload);
+    for (const RectOut& ro : outputs) {
+        appendU16(out, static_cast<quint16>(ro.rect.x()));
+        appendU16(out, static_cast<quint16>(ro.rect.y()));
+        appendU16(out, static_cast<quint16>(ro.rect.width()));
+        appendU16(out, static_cast<quint16>(ro.rect.height()));
+        appendI32(out, ro.encoding);
+        out.append(ro.payload);
     }
 
     writeBytes(out);

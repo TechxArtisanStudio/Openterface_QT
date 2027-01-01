@@ -21,6 +21,7 @@
 */
 
 #include "ffmpeg_frame_processor.h"
+#include "pi_v4l2_mjpeg_decoder.h"
 #include <QLoggingCategory>
 #include <QDebug>
 #include <QThread>
@@ -262,6 +263,22 @@ QImage FFmpegFrameProcessor::ProcessPacketToImage(AVPacket* packet, AVCodecConte
         return ProcessWithFFmpegDecoding(packet, codec_context, is_recording, targetSize);
     }
     
+#ifdef HAVE_LIBJPEG_TURBO
+    // PRIORITY 2a: Raspberry Pi hardware MJPEG decoder (V4L2 M2M, /dev/video10)
+    if (codec_context->codec_id == AV_CODEC_ID_MJPEG) {
+        QImage hwResult = DecodeMJPEGWithV4l2(packet);
+        if (!hwResult.isNull()) {
+            frame_count_++;
+            if (frame_count_ > startup_frames_to_skip_) {
+                QMutexLocker locker(&mutex_);
+                latest_frame_ = hwResult;
+                latest_original_frame_ = hwResult;
+            }
+            return hwResult;
+        }
+    }
+#endif
+
 #ifdef HAVE_LIBJPEG_TURBO
     // PRIORITY 2: TurboJPEG acceleration (for MJPEG only, when no hardware acceleration)
     if (codec_context->codec_id == AV_CODEC_ID_MJPEG) {
@@ -645,6 +662,123 @@ QImage FFmpegFrameProcessor::DecodeMJPEGWithTurboJPEG(AVPacket* packet, const QS
     return image;
 }
 #endif
+
+void FFmpegFrameProcessor::SetMjpegDecoderMode(const QString& mode)
+{
+    const QString m = mode.trimmed().toLower();
+    const QString norm = (m == QLatin1String("v4l2m2m") || m == QLatin1String("hardware"))
+        ? QStringLiteral("v4l2m2m")
+        : (m == QLatin1String("software") ? QStringLiteral("software") : QStringLiteral("auto"));
+    if (norm == m_mjpegMode) {
+        return;
+    }
+    m_mjpegMode = norm;
+    if (m_hwDec) {
+        m_hwDec->close();
+    }
+    m_hwDec.reset();
+    m_hwDecDisabled = (norm == QLatin1String("software"));
+    m_hwDecProbeDone = false;
+    m_hwDecProbeStarted = false;
+    m_hwDecProbeFrames = 0;
+    m_hwDecLastFrame = QImage();
+    qCInfo(log_ffmpeg_backend) << "MJPEG decoder mode set to:" << norm;
+}
+
+QString FFmpegFrameProcessor::mjpegDecoderStatus() const
+{
+    if (m_mjpegMode == QLatin1String("software")) {
+        return QStringLiteral("software (TurboJPEG)");
+    }
+    if (m_hwDec && m_hwDec->isOpen()) {
+        return QStringLiteral("hardware (v4l2m2m %1)").arg(m_hwDec->devicePath());
+    }
+    if (m_hwDecDisabled) {
+        return QStringLiteral("software (TurboJPEG; hardware unavailable or too slow)");
+    }
+    return QStringLiteral("auto (not initialised)");
+}
+
+QImage FFmpegFrameProcessor::DecodeMJPEGWithV4l2(AVPacket* packet)
+{
+#ifdef Q_OS_LINUX
+    if (!packet || !packet->data || packet->size <= 0) {
+        return QImage();
+    }
+    if (m_mjpegMode == QLatin1String("software") || m_hwDecDisabled) {
+        return QImage();
+    }
+    if (!m_hwDec) {
+        m_hwDec = std::make_unique<PiV4l2MjpegDecoder>();
+        QString device = QString::fromLocal8Bit(qgetenv("OPF_MJPEG_DEC_DEV"));
+        if (device.isEmpty()) {
+            device = QStringLiteral("/dev/video10");
+        }
+        if (!m_hwDec->open(device)) {
+            qCInfo(log_ffmpeg_backend) << "Pi MJPEG hardware decoder not available on" << device
+                                       << "- using TurboJPEG";
+            m_hwDec.reset();
+            m_hwDecDisabled = true;
+            return QImage();
+        }
+        qCInfo(log_ffmpeg_backend) << "Pi MJPEG hardware decoder opened:" << device
+                                   << "(mode" << m_mjpegMode << ")";
+    }
+
+    QImage frame;
+    quint64 newFrames = 0;
+    const PiV4l2MjpegDecoder::Result res = m_hwDec->submit(packet->data, packet->size,
+                                                           frame, &newFrames);
+    if (res == PiV4l2MjpegDecoder::Result::Error) {
+        qCWarning(log_ffmpeg_backend) << "Pi MJPEG hardware decoder error - falling back to TurboJPEG";
+        m_hwDec->close();
+        m_hwDec.reset();
+        m_hwDecDisabled = true;
+        m_hwDecLastFrame = QImage();
+        return QImage();
+    }
+    if (newFrames > 0 && !frame.isNull()) {
+        m_hwDecLastFrame = frame;
+    }
+    if (m_hwDecLastFrame.isNull()) {
+        return QImage(); // first frame still in flight: software path covers it
+    }
+
+    if (m_mjpegMode == QLatin1String("auto") && !m_hwDecProbeDone) {
+        // Measure how fast the hardware actually produces frames for this
+        // stream. Some streams (e.g. 1080p 4:2:2 MJPEG with restart markers)
+        // decode at only ~10 fps in the VPU; switch to TurboJPEG in that case.
+        if (!m_hwDecProbeStarted) {
+            m_hwDecProbeStarted = true;
+            m_hwDecProbeTimer.start();
+            m_hwDecProbeFrames = 0;
+        }
+        m_hwDecProbeFrames += static_cast<int>(newFrames);
+        const qint64 elapsed = m_hwDecProbeTimer.elapsed();
+        if (elapsed >= 1500) {
+            const double fps = m_hwDecProbeFrames * 1000.0 / static_cast<double>(elapsed);
+            if (fps < 20.0) {
+                qCInfo(log_ffmpeg_backend)
+                    << "Pi MJPEG hardware decoder too slow for this stream ("
+                    << QString::number(fps, 'f', 1) << "fps over" << elapsed
+                    << "ms) - switching to TurboJPEG";
+                m_hwDec->close();
+                m_hwDec.reset();
+                m_hwDecDisabled = true;
+                m_hwDecLastFrame = QImage();
+                return QImage();
+            }
+            qCInfo(log_ffmpeg_backend) << "Pi MJPEG hardware decoder active ("
+                                       << QString::number(fps, 'f', 1) << "fps)";
+            m_hwDecProbeDone = true;
+        }
+    }
+    return m_hwDecLastFrame;
+#else
+    Q_UNUSED(packet);
+    return QImage();
+#endif
+}
 
 void FFmpegFrameProcessor::UpdateScalingContext(int width, int height, AVPixelFormat format, const QSize& targetSize)
 {

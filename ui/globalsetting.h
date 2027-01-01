@@ -242,6 +242,14 @@ public:
     int getVncFps() const;
     void setVncEncoding(const QString& encoding);
     QString getVncEncoding() const;
+    void setVncHardwareJpeg(bool enabled);
+    bool getVncHardwareJpeg() const;
+    void setVncJpegQuality(int quality);
+    int getVncJpegQuality() const;
+
+    // Pi hardware MJPEG decoder (V4L2 M2M /dev/video10): "auto", "v4l2m2m" or "software"
+    void setMjpegDecoder(const QString& mode);
+    QString getMjpegDecoder() const;
 
     // ---- AI Chat ----
     void setChatApiBaseURL(const QString &url);

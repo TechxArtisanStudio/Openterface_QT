@@ -35,6 +35,7 @@
 
 #include "vncConstants.h"
 #include "vncFramebuffer.h"
+#include "piJpegEncoder.h"
 
 class QTcpServer;
 class QTcpSocket;
@@ -82,6 +83,23 @@ public:
     int fps() const { return m_fps; }
     QString encoding() const { return m_encoding; }
     QString encodingPreference() const { return m_encoding; }
+
+    /**
+     * Raspberry Pi hardware JPEG encoder used for Tight encoding (JPEG
+     * sub-rectangles). When enabled and /dev/video31 (bcm2835-codec-encode_image)
+     * is present, VNC clients that support Tight receive full-frame JPEG updates
+     * encoded in hardware; all other clients/updates use the software encoders.
+     * Disabled or unavailable => transparent fallback to ZRLE/Zlib/Hextile/Raw.
+     */
+    void setHardwareJpeg(bool enabled, int quality = 75,
+                         const QString& device = QStringLiteral("/dev/video31"));
+    bool hardwareJpegEnabled() const { return m_hwJpegEnabled; }
+    bool hardwareJpegActive() const { return m_jpegEncoder.isOpen(); }
+    int jpegQuality() const { return m_jpegQuality; }
+    QString encoderName() const;
+    bool encodeJpegFrame(const QImage& rgb32, int quality, QByteArray& out);
+    quint64 jpegFrames() const { return m_jpegEncoder.frames(); }
+    qint64 jpegAvgMs() const;
 
     int clientCount() const { return m_clients.size(); }
     bool isClientConnected() const { return !m_clients.isEmpty(); }
@@ -133,6 +151,11 @@ private:
     QString m_password;
     int m_fps = Vnc::kDefaultFps;
     QString m_encoding = QStringLiteral("auto");
+
+    bool m_hwJpegEnabled = true;
+    int m_jpegQuality = 75;
+    QString m_jpegDevice = QStringLiteral("/dev/video31");
+    PiJpegEncoder m_jpegEncoder;
 
     QVector<VncClient*> m_clients;
     quint64 m_nextClientId = 1;

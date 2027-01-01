@@ -59,6 +59,7 @@ set(HOST_SOURCES
     host/backend/ffmpeg/ffmpeg_hardware_accelerator.cpp host/backend/ffmpeg/ffmpeg_hardware_accelerator.h
     host/backend/ffmpeg/ffmpeg_device_manager.cpp host/backend/ffmpeg/ffmpeg_device_manager.h
     host/backend/ffmpeg/ffmpeg_frame_processor.cpp host/backend/ffmpeg/ffmpeg_frame_processor.h
+    host/backend/ffmpeg/pi_v4l2_mjpeg_decoder.cpp host/backend/ffmpeg/pi_v4l2_mjpeg_decoder.h
     host/backend/ffmpeg/ffmpeg_recorder.cpp host/backend/ffmpeg/ffmpeg_recorder.h
     host/backend/ffmpeg/ffmpeg_device_validator.cpp host/backend/ffmpeg/ffmpeg_device_validator.h
     host/backend/ffmpeg/ffmpeg_hotplug_handler.cpp host/backend/ffmpeg/ffmpeg_hotplug_handler.h
@@ -171,6 +172,7 @@ set(SERVER_SOURCES
     server/mcp/screenAnalyzer.cpp server/mcp/screenAnalyzer.h
     server/mcp/tesseractApi.cpp server/mcp/tesseractApi.h
     server/vnc/vncServer.cpp server/vnc/vncServer.h
+    server/vnc/piJpegEncoder.cpp server/vnc/piJpegEncoder.h
     server/vnc/vncClient.cpp server/vnc/vncClient.h
     server/vnc/vncFramebuffer.cpp server/vnc/vncFramebuffer.h
     server/vnc/vncEncoding.cpp server/vnc/vncEncoding.h

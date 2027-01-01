@@ -69,6 +69,8 @@ private:
     QLineEdit *m_passwordEdit;
     QSpinBox  *m_fpsSpin;
     QComboBox *m_encodingCombo;
+    QCheckBox *m_hwJpegCheckBox;
+    QSpinBox  *m_jpegQualitySpin;
 
     // Snapshot
     bool    m_snap_enableChecked;
@@ -78,6 +80,8 @@ private:
     QString m_snap_password;
     int     m_snap_fps;
     int     m_snap_encodingIndex;
+    bool    m_snap_hwJpeg;
+    int     m_snap_jpegQuality;
 };
 
 #endif // VNCPAGE_H

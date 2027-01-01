@@ -309,6 +309,7 @@ bool MainWindow::startVncServer(quint16 portOverride)
         bind = QHostAddress::Any;
     }
 
+    m_vncServer->setHardwareJpeg(s.getVncHardwareJpeg(), s.getVncJpegQuality());
     const bool ok = m_vncServer->start(static_cast<quint16>(port), bind,
                                        s.getVncPassword(), s.getVncFps(), s.getVncEncoding());
     if (m_statusBarManager) {

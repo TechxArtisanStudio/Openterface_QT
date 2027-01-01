@@ -118,6 +118,9 @@ public:
     // Name of the capture format/subtype actually negotiated with the device
     // (e.g. "MJPG", "NV12"); empty when the backend does not report one.
     virtual QString captureFormatName() const { return QString(); }
+    // Runtime status of the MJPEG decoder path (e.g. "hardware (v4l2m2m /dev/video10)"
+    // or "software (TurboJPEG)"). Empty when the backend has no such concept.
+    virtual QString mjpegDecoderStatus() const { return QString(); }
 
     // Error handling and recovery
     virtual void handleCameraError(int errorCode, const QString& errorString);

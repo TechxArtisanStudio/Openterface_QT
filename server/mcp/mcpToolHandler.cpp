@@ -28,6 +28,7 @@
 #include "host/HostManager.h"
 #include "ui/globalsetting.h"
 #include "host/cameramanager.h"
+#include "host/backend/ffmpegbackendhandler.h"
 #include "target/MouseManager.h"
 #include "target/KeyboardManager.h"
 #include "scripts/KeyboardMouse.h"
@@ -591,7 +592,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
-        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Either argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Also accepts mjpeg_decoder for the FFmpeg backend: \"auto\" (default: probe the Raspberry Pi V4L2 M2M hardware MJPEG decoder and fall back to TurboJPEG if it is slower than ~20 fps), \"v4l2m2m\" (force hardware MJPEG decode via /dev/video10) or \"software\" (force TurboJPEG/CPU). Any argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
@@ -607,6 +608,9 @@ QJsonArray McpToolHandler::listTools() const
         props["capture_mode"] = QJsonObject{{"type", "string"},
             {"description", "Capture mode: \"auto\" (backend opens the largest mode the device offers) or \"signal\" (open the mode the target sends, as reported over HID). Optional; omit to leave the persisted setting untouched."},
             {"enum", QJsonArray{"auto", "signal"}}};
+        props["mjpeg_decoder"] = QJsonObject{{"type", "string"},
+            {"description", "FFmpeg MJPEG decoder mode: \"auto\" (probe Pi V4L2 M2M hardware decoder, fall back to TurboJPEG when too slow), \"v4l2m2m\" (force hardware /dev/video10 decoder) or \"software\" (force TurboJPEG/CPU). Optional; omit to leave the persisted setting untouched."},
+            {"enum", QJsonArray{"auto", "v4l2m2m", "software"}}};
         schema["properties"] = props;
         // Neither argument is mandatory on its own: backend changes the backend,
         // capture_mode changes the mode, and sending both does both.
@@ -646,7 +650,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_SERVER_STATUS;
-        tool["description"] = "Report the status of the built-in VNC (RFB) server: running, listening port, bind address, connected clients (clientConnected / connectedClientIp / clients), password, fps, encoding preference, resolution and transfer statistics (framesSent, bytesSent, uptimeSeconds). Use server=\"vnc\" (or \"all\", the default).";
+        tool["description"] = "Report the status of the built-in VNC (RFB) server: running, listening port, bind address, connected clients (clientConnected / connectedClientIp / clients), password, fps, encoding preference and active encoder (zrle/zlib/hextile/raw/tight; encoder is \"rpi-v4l2m2m:/dev/video31\" when the Raspberry Pi hardware JPEG encoder is in use), hardwareJpegEnabled / hardwareJpegActive, jpegQuality, jpegFrames / jpegAvgMs, resolution and transfer statistics (framesSent, bytesSent, uptimeSeconds). Use server=\"vnc\" (or \"all\", the default).";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
@@ -660,7 +664,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_SERVER_START;
-        tool["description"] = "Start (or restart) the built-in VNC server so the target video can be viewed and controlled with any VNC client (TigerVNC, RealVNC, etc.). The server streams the KVM capture (CameraManager) and forwards VNC pointer/keyboard input to the target through the normal HID path. If the server is already running it is restarted with the given arguments. Arguments override the saved Preferences -> VNC values for this session only; omitted arguments use the saved values.";
+        tool["description"] = "Start (or restart) the built-in VNC server so the target video can be viewed and controlled with any VNC client (TigerVNC, RealVNC, etc.). The server streams the KVM capture (CameraManager) and forwards VNC pointer/keyboard input to the target through the normal HID path. If the server is already running it is restarted with the given arguments. Arguments override the saved Preferences -> VNC values for this session only; omitted arguments use the saved values. For hardware-accelerated VNC output use encoding \"tight\" or \"auto\" with a Tight-capable client (TigerVNC, noVNC): frames are encoded by the Raspberry Pi V4L2 M2M hardware JPEG encoder (/dev/video31), controlled by hardwareJpeg (default true) and jpegQuality (1-95, default 75). Other clients still receive ZRLE/Zlib/Hextile/Raw.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
@@ -673,7 +677,11 @@ QJsonArray McpToolHandler::listTools() const
         props["fps"] = QJsonObject{{"type", "integer"},
             {"description", "Frame push rate in frames per second (1-60, default 20)"}};
         props["encoding"] = QJsonObject{{"type", "string"},
-            {"description", "Preferred encoding: auto, zrle, zlib, hextile or raw (default auto)"}};
+            {"description", "Preferred encoding: auto, tight (Tight/JPEG via hardware encoder when available), zrle, zlib, hextile or raw (default auto)"}};
+        props["hardwareJpeg"] = QJsonObject{{"type", "boolean"},
+            {"description", "Use the Raspberry Pi hardware JPEG encoder (/dev/video31) for Tight/JPEG updates (default: saved setting, true)"}};
+        props["jpegQuality"] = QJsonObject{{"type", "integer"},
+            {"description", "JPEG quality 1-95 for hardware-encoded Tight updates (default: saved setting, 75)"}};
         props["stop_others"] = QJsonObject{{"type", "boolean"},
             {"description", "Accepted for compatibility with the Android app; ignored (VNC is the only server)"}};
         schema["properties"] = props;
@@ -1733,8 +1741,18 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
                       "signal_width/signal_height is what the target sends.";
     } else if (active == QLatin1String("ffmpeg")) {
         out["ffmpeg_hw_accel"] = GlobalSetting::instance().getHardwareAcceleration();
+        out["ffmpeg_mjpeg_decoder"] = GlobalSetting::instance().getMjpegDecoder();
+        if (const MultimediaBackendHandler* handler = m_cameraManager->getBackendHandler()) {
+            const QString decStatus = handler->mjpegDecoderStatus();
+            if (!decStatus.isEmpty()) {
+                out["ffmpeg_mjpeg_decoder_status"] = decStatus;
+            }
+        }
         out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "
                       "'video/hardwareAcceleration' in the settings file. "
+                      "MJPEG decoder mode is 'video/mjpegDecoder' (auto/v4l2m2m/software): "
+                      "auto probes the Raspberry Pi V4L2 M2M decoder and falls back to TurboJPEG "
+                      "when it is slower. "
                       "capture_width/capture_height is the mode opened on the device; "
                       "with capture_mode=auto that is the largest mode it offers, "
                       "not the target signal mode.";
@@ -1756,19 +1774,31 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
 
     const QString requestedArg = args.value("backend").toString().trimmed().toLower();
     const QString modeArg = args.value("capture_mode").toString().trimmed().toLower();
+    const QString decArg = args.value("mjpeg_decoder").toString().trimmed().toLower();
 
-    if (requestedArg.isEmpty() && modeArg.isEmpty()) {
-        return errorResult("Missing argument: pass backend (\"ffmpeg\" / \"gstreamer\") "
-                           "and/or capture_mode (\"auto\" / \"signal\")");
+    if (requestedArg.isEmpty() && modeArg.isEmpty() && decArg.isEmpty()) {
+        return errorResult("Missing argument: pass backend (\"ffmpeg\" / \"gstreamer\"), "
+                           "capture_mode (\"auto\" / \"signal\") and/or "
+                           "mjpeg_decoder (\"auto\" / \"v4l2m2m\" / \"software\")");
     }
     if (!modeArg.isEmpty() && modeArg != QLatin1String("auto")
         && modeArg != QLatin1String("signal")) {
         return errorResult(QString("Invalid capture_mode '%1' (supported: auto, signal)")
                                .arg(modeArg));
     }
+    if (!decArg.isEmpty() && decArg != QLatin1String("auto")
+        && decArg != QLatin1String("v4l2m2m") && decArg != QLatin1String("hardware")
+        && decArg != QLatin1String("software")) {
+        return errorResult(QString("Invalid mjpeg_decoder '%1' (supported: auto, v4l2m2m, software)")
+                               .arg(decArg));
+    }
+
+    if (!decArg.isEmpty()) {
+        GlobalSetting::instance().setMjpegDecoder(decArg);
+    }
 
     QString requested = requestedArg;
-    if (requested.isEmpty()) {
+    if (requested.isEmpty() && !modeArg.isEmpty()) {
         // Only the capture mode changes: keep the backend that is running.
         requested = m_cameraManager->currentBackendName();
         if (requested.isEmpty()) {
@@ -1777,6 +1807,23 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
         if (requested.isEmpty()) {
             return errorResult("No active backend; pass backend explicitly");
         }
+    }
+    if (requested.isEmpty() && !decArg.isEmpty()) {
+        // Only the MJPEG decoder mode changes: apply it to the running FFmpeg backend.
+        if (FFmpegBackendHandler* ff = m_cameraManager->getFFmpegBackend()) {
+            ff->updatePreferredHardwareAcceleration();
+        }
+        QJsonObject out;
+        out["mjpeg_decoder"] = GlobalSetting::instance().getMjpegDecoder();
+        const MultimediaBackendHandler* handler = m_cameraManager->getBackendHandler();
+        if (handler) {
+            out["mjpeg_decoder_status"] = handler->mjpegDecoderStatus();
+        }
+        out["applied"] = true;
+        out["note"] = "FFmpeg MJPEG decoder mode updated and persisted; takes effect on the next "
+                      "frame / capture start. In auto mode the hardware decoder is probed for "
+                      "~1.5 s and disabled if slower than 20 fps.";
+        return jsonResult(out);
     }
 
     const QString previousMode = GlobalSetting::instance().getCaptureMode();
@@ -1815,6 +1862,7 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
     out["active"]        = active;
     out["configured"]    = m_cameraManager->configuredBackendName();
     out["capture_mode"]  = GlobalSetting::instance().getCaptureMode();
+    out["mjpeg_decoder"] = GlobalSetting::instance().getMjpegDecoder();
     out["switched"]      = true;
     const QSize capture = m_cameraManager->currentCaptureResolution();
     if (capture.isValid()) {
@@ -1968,6 +2016,13 @@ QJsonObject vncStatusJson(VncServer* vnc)
     o["password"] = vnc->password();
     o["fps"] = vnc->fps();
     o["encoding"] = vnc->encoding();
+    o["encodingPreference"] = vnc->encodingPreference();
+    o["hardwareJpegEnabled"] = vnc->hardwareJpegEnabled();
+    o["hardwareJpegActive"] = vnc->hardwareJpegActive();
+    o["encoder"] = vnc->encoderName();
+    o["jpegQuality"] = vnc->jpegQuality();
+    o["jpegFrames"] = static_cast<double>(vnc->jpegFrames());
+    o["jpegAvgMs"] = static_cast<double>(vnc->jpegAvgMs());
     const QSize res = vnc->resolution();
     QJsonObject resObj;
     resObj["width"] = res.width();
@@ -2027,6 +2082,11 @@ QJsonObject McpToolHandler::toolServerStart(const QJsonObject& args)
     fps = qBound(1, fps, 60);
     QString encoding = args.contains("encoding") ? args.value("encoding").toString()
                                                  : settings.getVncEncoding();
+    bool hwJpeg = args.contains("hardwareJpeg") ? args.value("hardwareJpeg").toBool()
+                                                : settings.getVncHardwareJpeg();
+    int jpegQuality = args.contains("jpegQuality") ? args.value("jpegQuality").toInt(settings.getVncJpegQuality())
+                                                   : settings.getVncJpegQuality();
+    m_vncServer->setHardwareJpeg(hwJpeg, jpegQuality);
 
     QHostAddress bind(settings.getVncBindAddress());
     if (bind.isNull()) {

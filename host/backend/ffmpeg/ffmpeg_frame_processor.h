@@ -27,7 +27,10 @@
 #include <QMutex>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <memory>
 #include "ffmpegutils.h"
+
+class PiV4l2MjpegDecoder;
 
 #ifdef HAVE_FFMPEG
 extern "C" {
@@ -68,6 +71,18 @@ public:
     // Configuration
     void SetFrameDropThreshold(int display_threshold_ms, int recording_threshold_ms);
     void SetScalingQuality(const QString &quality);
+
+    /**
+     * MJPEG decoder selection:
+     *   "auto"     - try the Raspberry Pi hardware decoder (V4L2 M2M,
+     *                /dev/video10) and keep it only if it keeps up with the
+     *                stream; otherwise transparently use TurboJPEG.
+     *   "v4l2m2m"  - always use the hardware decoder when available.
+     *   "software" - TurboJPEG / FFmpeg software decode only.
+     */
+    void SetMjpegDecoderMode(const QString& mode);
+    QString mjpegDecoderMode() const { return m_mjpegMode; }
+    QString mjpegDecoderStatus() const;
     
 #ifdef HAVE_LIBJPEG_TURBO
     // TurboJPEG fast MJPEG decoding
@@ -93,6 +108,10 @@ private:
     // FFmpeg decoding implementation (extracted from main processing logic)
     QImage ProcessWithFFmpegDecoding(AVPacket* packet, AVCodecContext* codec_context, 
                                      bool is_recording, const QSize& targetSize = QSize());
+
+    // Raspberry Pi hardware MJPEG decode (V4L2 M2M). Returns a null image when
+    // the hardware path is disabled, unavailable, or still warming up.
+    QImage DecodeMJPEGWithV4l2(AVPacket* packet);
     
     // Frame dropping logic
     bool ShouldDropFrame(bool is_recording);
@@ -136,7 +155,17 @@ private:
     
     // Thread control
     bool stop_requested_;
-    
+
+    // Pi hardware MJPEG decoder state
+    QString m_mjpegMode = QStringLiteral("auto");
+    std::unique_ptr<PiV4l2MjpegDecoder> m_hwDec;
+    bool m_hwDecDisabled = false;   // permanently disabled after an error / slow probe
+    bool m_hwDecProbeDone = false;
+    bool m_hwDecProbeStarted = false;
+    QElapsedTimer m_hwDecProbeTimer;
+    int m_hwDecProbeFrames = 0;
+    QImage m_hwDecLastFrame;
+
 #ifdef HAVE_LIBJPEG_TURBO
     tjhandle turbojpeg_handle_;
     

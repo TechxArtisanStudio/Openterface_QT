@@ -57,10 +57,42 @@ QString VncServer::normalizedEncoding(const QString& enc) const
 {
     const QString e = enc.trimmed().toLower();
     if (e == QLatin1String("raw") || e == QLatin1String("hextile")
-        || e == QLatin1String("zlib") || e == QLatin1String("zrle")) {
+        || e == QLatin1String("zlib") || e == QLatin1String("zrle")
+        || e == QLatin1String("tight")) {
         return e;
     }
     return QStringLiteral("auto");
+}
+
+void VncServer::setHardwareJpeg(bool enabled, int quality, const QString& device)
+{
+    m_hwJpegEnabled = enabled;
+    m_jpegQuality = qBound(1, quality, 95);
+    if (!device.isEmpty()) {
+        m_jpegDevice = device;
+    }
+}
+
+QString VncServer::encoderName() const
+{
+    if (!m_jpegEncoder.isOpen()) {
+        return QString();
+    }
+    return QStringLiteral("rpi-v4l2m2m:%1").arg(m_jpegEncoder.devicePath());
+}
+
+qint64 VncServer::jpegAvgMs() const
+{
+    const quint64 n = m_jpegEncoder.frames();
+    return n ? (m_jpegEncoder.totalMs() / static_cast<qint64>(n)) : 0;
+}
+
+bool VncServer::encodeJpegFrame(const QImage& rgb32, int quality, QByteArray& out)
+{
+    if (!m_jpegEncoder.isOpen()) {
+        return false;
+    }
+    return m_jpegEncoder.encode(rgb32, qBound(1, quality, 95), out);
 }
 
 bool VncServer::start(quint16 port, const QHostAddress& bindAddress, const QString& password,
@@ -90,6 +122,21 @@ bool VncServer::start(quint16 port, const QHostAddress& bindAddress, const QStri
     m_fb.reset();
     m_framesCaptured = 0;
     m_startedAt.start();
+
+    // Raspberry Pi hardware JPEG encoder for Tight/JPEG updates (optional).
+    if (m_hwJpegEnabled) {
+        QString device = m_jpegDevice;
+        const QByteArray envDev = qgetenv("OPF_VNC_JPEG_DEV");
+        if (!envDev.isEmpty()) {
+            device = QString::fromLocal8Bit(envDev);
+        }
+        if (!m_jpegEncoder.open(device)) {
+            qCInfo(log_server_vnc) << "hardware JPEG encoder not available on" << device
+                                   << "- Tight/JPEG updates will use the software encoders";
+        }
+    }
+    qCInfo(log_server_vnc) << "VNC encoder:" << (hardwareJpegActive() ? encoderName() : QStringLiteral("software"))
+                           << "jpegQuality" << m_jpegQuality;
 
     if (!m_timer) {
         m_timer = new QTimer(this);
@@ -131,6 +178,7 @@ void VncServer::stop()
     if (m_tcpServer && m_tcpServer->isListening()) {
         m_tcpServer->close();
     }
+    m_jpegEncoder.close();
 
     const bool wasRunning = m_running;
     m_running = false;

@@ -1041,6 +1041,35 @@ QString GlobalSetting::getVncEncoding() const {
     return m_settings.value("vnc/encoding", QStringLiteral("auto")).toString();
 }
 
+void GlobalSetting::setVncHardwareJpeg(bool enabled) {
+    m_settings.setValue("vnc/hardwareJpeg", enabled);
+}
+
+bool GlobalSetting::getVncHardwareJpeg() const {
+    return m_settings.value("vnc/hardwareJpeg", true).toBool();
+}
+
+void GlobalSetting::setVncJpegQuality(int quality) {
+    m_settings.setValue("vnc/jpegQuality", qBound(1, quality, 95));
+}
+
+int GlobalSetting::getVncJpegQuality() const {
+    return m_settings.value("vnc/jpegQuality", 75).toInt();
+}
+
+void GlobalSetting::setMjpegDecoder(const QString& mode) {
+    const QString m = mode.trimmed().toLower();
+    m_settings.setValue("video/mjpegDecoder",
+                        (m == QLatin1String("v4l2m2m") || m == QLatin1String("hardware"))
+                            ? QStringLiteral("v4l2m2m")
+                            : (m == QLatin1String("software") ? QStringLiteral("software")
+                                                             : QStringLiteral("auto")));
+}
+
+QString GlobalSetting::getMjpegDecoder() const {
+    return m_settings.value("video/mjpegDecoder", QStringLiteral("auto")).toString();
+}
+
 // ============================================================================
 // AI Chat Settings
 // ============================================================================

@@ -217,6 +217,28 @@ void VideoPage::setupUI()
     hwAccelHintLabel->setWordWrap(true);
     hwAccelHintLabel->setObjectName("hwAccelHintLabel");
 
+    // MJPEG hardware decoder selection (Raspberry Pi V4L2 M2M /dev/video10)
+    QLabel *mjpegDecoderLabel = new QLabel(tr("MJPEG Hardware Decode: "));
+    mjpegDecoderLabel->setStyleSheet(smallLabelFontSize);
+    mjpegDecoderLabel->setObjectName("mjpegDecoderLabel");
+
+    QComboBox *mjpegDecoderBox = new QComboBox();
+    mjpegDecoderBox->setObjectName("mjpegDecoderBox");
+    mjpegDecoderBox->addItem(tr("Auto (probe hardware, fall back to CPU)"), "auto");
+    mjpegDecoderBox->addItem(tr("Raspberry Pi hardware (V4L2 M2M /dev/video10)"), "v4l2m2m");
+    mjpegDecoderBox->addItem(tr("Software (TurboJPEG / CPU)"), "software");
+    {
+        int decIndex = mjpegDecoderBox->findData(GlobalSetting::instance().getMjpegDecoder());
+        if (decIndex != -1) {
+            mjpegDecoderBox->setCurrentIndex(decIndex);
+        }
+    }
+
+    QLabel *mjpegDecoderHintLabel = new QLabel(tr("Note: The Raspberry Pi hardware MJPEG decoder is probed in Auto mode and only used when it keeps up (>= 20 fps); otherwise frames are decoded by TurboJPEG on the CPU. The hardware JPEG encoder for VNC (Tight/JPEG) is configured on the VNC page."));
+    mjpegDecoderHintLabel->setStyleSheet("color: #666666; font-style: italic;");
+    mjpegDecoderHintLabel->setWordWrap(true);
+    mjpegDecoderHintLabel->setObjectName("mjpegDecoderHintLabel");
+
     // Set initial visibility based on backend
     QString selectedBackend = mediaBackendBox->currentData().toString();
     bool isFFmpeg = (selectedBackend == "ffmpeg");
@@ -225,6 +247,9 @@ void VideoPage::setupUI()
     hwAccelLabel->setVisible(isFFmpeg);
     hwAccelBox->setVisible(isFFmpeg);
     hwAccelHintLabel->setVisible(isFFmpeg);
+    mjpegDecoderLabel->setVisible(isFFmpeg);
+    mjpegDecoderBox->setVisible(isFFmpeg);
+    mjpegDecoderHintLabel->setVisible(isFFmpeg);
 
 #ifndef Q_OS_WIN
     gstSinkLabel->setVisible(isGStreamer);
@@ -332,6 +357,9 @@ void VideoPage::setupUI()
     videoLayout->addWidget(hwAccelLabel);
     videoLayout->addWidget(hwAccelBox);
     videoLayout->addWidget(hwAccelHintLabel);
+    videoLayout->addWidget(mjpegDecoderLabel);
+    videoLayout->addWidget(mjpegDecoderBox);
+    videoLayout->addWidget(mjpegDecoderHintLabel);
 
     // Add another separator
     QFrame *separatorLine3 = new QFrame();
@@ -378,6 +406,7 @@ void VideoPage::setupUI()
     connect(fpsComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ markDirty(); });
     connect(pixelFormatBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ markDirty(); });
     connect(hwAccelBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ markDirty(); });
+    connect(mjpegDecoderBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ markDirty(); });
     connect(scalingQualityBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ markDirty(); });
     connect(antialiasingCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
     connect(textAntialiasingCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
@@ -583,6 +612,18 @@ void VideoPage::applySettings() {
         GlobalSetting::instance().setHardwareAcceleration(hwAccel);
     }
 
+    // Save MJPEG hardware decoder mode
+    QComboBox *mjpegDecoderBox = this->findChild<QComboBox*>("mjpegDecoderBox");
+    if (mjpegDecoderBox) {
+        QString mode = mjpegDecoderBox->currentData().toString();
+        GlobalSetting::instance().setMjpegDecoder(mode);
+        if (m_cameraManager) {
+            if (FFmpegBackendHandler* ff = m_cameraManager->getFFmpegBackend()) {
+                ff->updatePreferredHardwareAcceleration();
+            }
+        }
+    }
+
     // Save scaling quality setting
     QComboBox *scalingQualityBox = this->findChild<QComboBox*>("scalingQualityBox");
     if (scalingQualityBox) {
@@ -750,6 +791,15 @@ void VideoPage::initVideoSettings() {
         }
     }
 
+    // Set the MJPEG decoder mode in the combo box
+    QComboBox *mjpegDecoderBox = this->findChild<QComboBox*>("mjpegDecoderBox");
+    if (mjpegDecoderBox) {
+        int decIndex = mjpegDecoderBox->findData(GlobalSetting::instance().getMjpegDecoder());
+        if (decIndex != -1) {
+            mjpegDecoderBox->setCurrentIndex(decIndex);
+        }
+    }
+
     // Set the scaling quality in the combo box
     QComboBox *scalingQualityBox = this->findChild<QComboBox*>("scalingQualityBox");
     if (scalingQualityBox) {
@@ -809,10 +859,16 @@ void VideoPage::onMediaBackendChanged() {
         QLabel *hwAccelLabel = this->findChild<QLabel*>("hwAccelLabel");
         QComboBox *hwAccelBox = this->findChild<QComboBox*>("hwAccelBox");
         QLabel *hwAccelHintLabel = this->findChild<QLabel*>("hwAccelHintLabel");
+        QLabel *mjpegDecoderLabel = this->findChild<QLabel*>("mjpegDecoderLabel");
+        QComboBox *mjpegDecoderBox = this->findChild<QComboBox*>("mjpegDecoderBox");
+        QLabel *mjpegDecoderHintLabel = this->findChild<QLabel*>("mjpegDecoderHintLabel");
 
         if (hwAccelLabel) hwAccelLabel->setVisible(isFFmpeg);
         if (hwAccelBox) hwAccelBox->setVisible(isFFmpeg);
         if (hwAccelHintLabel) hwAccelHintLabel->setVisible(isFFmpeg);
+        if (mjpegDecoderLabel) mjpegDecoderLabel->setVisible(isFFmpeg);
+        if (mjpegDecoderBox) mjpegDecoderBox->setVisible(isFFmpeg);
+        if (mjpegDecoderHintLabel) mjpegDecoderHintLabel->setVisible(isFFmpeg);
 
         // Find GStreamer sink widgets
         QLabel *gstSinkLabel = this->findChild<QLabel*>("gstSinkLabel");
@@ -840,6 +896,9 @@ void VideoPage::captureSnapshot()
     // Hardware acceleration
     QComboBox *hwAccelBox = this->findChild<QComboBox*>("hwAccelBox");
     m_snap_hwAccelIndex = hwAccelBox ? hwAccelBox->currentIndex() : -1;
+
+    QComboBox *mjpegDecoderBox = this->findChild<QComboBox*>("mjpegDecoderBox");
+    m_snap_mjpegDecoderIndex = mjpegDecoderBox ? mjpegDecoderBox->currentIndex() : -1;
 
     // Scaling quality
     QComboBox *scalingQualityBox = this->findChild<QComboBox*>("scalingQualityBox");
@@ -897,6 +956,11 @@ void VideoPage::revertToSnapshot()
     QComboBox *hwAccelBox = this->findChild<QComboBox*>("hwAccelBox");
     if (hwAccelBox && m_snap_hwAccelIndex >= 0) {
         hwAccelBox->setCurrentIndex(m_snap_hwAccelIndex);
+    }
+
+    QComboBox *mjpegDecoderBox = this->findChild<QComboBox*>("mjpegDecoderBox");
+    if (mjpegDecoderBox && m_snap_mjpegDecoderIndex >= 0) {
+        mjpegDecoderBox->setCurrentIndex(m_snap_mjpegDecoderIndex);
     }
 
     // Scaling quality
@@ -959,6 +1023,7 @@ void VideoPage::revertToSnapshot()
 bool VideoPage::valuesMatchSnapshot() const
 {
     QComboBox *hwAccelBox = this->findChild<QComboBox*>("hwAccelBox");
+    QComboBox *mjpegDecoderBox = this->findChild<QComboBox*>("mjpegDecoderBox");
     QComboBox *scalingQualityBox = this->findChild<QComboBox*>("scalingQualityBox");
     QCheckBox *antialiasingCheckBox = this->findChild<QCheckBox*>("antialiasingCheckBox");
     QCheckBox *textAntialiasingCheckBox = this->findChild<QCheckBox*>("textAntialiasingCheckBox");
@@ -974,6 +1039,7 @@ bool VideoPage::valuesMatchSnapshot() const
         && fpsComboBox->currentIndex() == m_snap_fpsIndex
         && m_currentResolution == m_snap_resolution
         && (hwAccelBox ? hwAccelBox->currentIndex() : -1) == m_snap_hwAccelIndex
+        && (mjpegDecoderBox ? mjpegDecoderBox->currentIndex() : -1) == m_snap_mjpegDecoderIndex
         && (scalingQualityBox ? scalingQualityBox->currentIndex() : -1) == m_snap_scalingQualityIndex
         && (antialiasingCheckBox ? antialiasingCheckBox->isChecked() : false) == m_snap_antialiasing
         && (textAntialiasingCheckBox ? textAntialiasingCheckBox->isChecked() : false) == m_snap_textAntialiasing

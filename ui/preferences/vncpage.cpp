@@ -99,12 +99,23 @@ void VncPage::setupUI()
 
     m_encodingCombo = new QComboBox();
     m_encodingCombo->addItem(tr("Auto (best available)"), "auto");
+    m_encodingCombo->addItem(tr("Tight / JPEG (hardware encoder)"), "tight");
     m_encodingCombo->addItem(tr("ZRLE (best compression)"), "zrle");
     m_encodingCombo->addItem(tr("Zlib"), "zlib");
     m_encodingCombo->addItem(tr("Hextile"), "hextile");
     m_encodingCombo->addItem(tr("Raw (no compression)"), "raw");
     m_encodingCombo->setToolTip(tr("Preferred encoding; the client must support it, otherwise a fallback is used."));
     serverForm->addRow(tr("Encoding:"), m_encodingCombo);
+
+    m_hwJpegCheckBox = new QCheckBox(tr("Use Raspberry Pi hardware JPEG encoder for Tight/JPEG updates (/dev/video31)"));
+    m_hwJpegCheckBox->setToolTip(tr("Encodes full-frame VNC updates with the bcm2835-codec hardware JPEG block.\n"
+                                    "Falls back to software encoding automatically when the device is unavailable."));
+    serverForm->addRow(m_hwJpegCheckBox);
+
+    m_jpegQualitySpin = new QSpinBox();
+    m_jpegQualitySpin->setRange(1, 95);
+    m_jpegQualitySpin->setToolTip(tr("JPEG quality for Tight/JPEG rectangles (higher = better image, larger updates)."));
+    serverForm->addRow(tr("JPEG Quality:"), m_jpegQualitySpin);
 
     mainLayout->addWidget(serverGroup);
     mainLayout->addStretch();
@@ -120,6 +131,8 @@ void VncPage::setupUI()
     connect(m_passwordEdit, &QLineEdit::textChanged, this, [this]{ checkDirtyState(); });
     connect(m_fpsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]{ checkDirtyState(); });
     connect(m_encodingCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]{ checkDirtyState(); });
+    connect(m_hwJpegCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
+    connect(m_jpegQualitySpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]{ checkDirtyState(); });
 }
 
 void VncPage::onBindAddressPresetChanged(int index)
@@ -155,6 +168,10 @@ void VncPage::initVncSettings()
     if (encIdx < 0) encIdx = 0;
     m_encodingCombo->setCurrentIndex(encIdx);
 
+    m_hwJpegCheckBox->setChecked(s.getVncHardwareJpeg());
+    m_jpegQualitySpin->setValue(qBound(1, s.getVncJpegQuality(), 95));
+    m_jpegQualitySpin->setEnabled(m_hwJpegCheckBox->isChecked());
+
     captureSnapshot();
     clearDirty();
 }
@@ -178,12 +195,16 @@ void VncPage::applySettings()
     s.setVncPassword(m_passwordEdit->text());
     s.setVncFps(m_fpsSpin->value());
     s.setVncEncoding(m_encodingCombo->currentData().toString());
+    s.setVncHardwareJpeg(m_hwJpegCheckBox->isChecked());
+    s.setVncJpegQuality(m_jpegQualitySpin->value());
 
     qCInfo(log_ui_vnc_page) << "VNC settings saved — enabled:" << m_enableCheckBox->isChecked()
                             << "port:" << m_portSpin->value()
                             << "bind:" << bindAddr
                             << "fps:" << m_fpsSpin->value()
-                            << "encoding:" << m_encodingCombo->currentData().toString();
+                            << "encoding:" << m_encodingCombo->currentData().toString()
+                            << "hwJpeg:" << m_hwJpegCheckBox->isChecked()
+                            << "jpegQuality:" << m_jpegQualitySpin->value();
 
     emit vncSettingsChanged();
 }
@@ -197,6 +218,8 @@ void VncPage::captureSnapshot()
     m_snap_password = m_passwordEdit->text();
     m_snap_fps = m_fpsSpin->value();
     m_snap_encodingIndex = m_encodingCombo->currentIndex();
+    m_snap_hwJpeg = m_hwJpegCheckBox->isChecked();
+    m_snap_jpegQuality = m_jpegQualitySpin->value();
 }
 
 void VncPage::revertToSnapshot()
@@ -208,6 +231,8 @@ void VncPage::revertToSnapshot()
     m_passwordEdit->setText(m_snap_password);
     m_fpsSpin->setValue(m_snap_fps);
     m_encodingCombo->setCurrentIndex(m_snap_encodingIndex);
+    m_hwJpegCheckBox->setChecked(m_snap_hwJpeg);
+    m_jpegQualitySpin->setValue(m_snap_jpegQuality);
     onBindAddressPresetChanged(m_snap_bindPresetIndex);
 }
 
@@ -219,5 +244,7 @@ bool VncPage::valuesMatchSnapshot() const
         && m_bindCustomEdit->text() == m_snap_bindCustom
         && m_passwordEdit->text() == m_snap_password
         && m_fpsSpin->value() == m_snap_fps
-        && m_encodingCombo->currentIndex() == m_snap_encodingIndex;
+        && m_encodingCombo->currentIndex() == m_snap_encodingIndex
+        && m_hwJpegCheckBox->isChecked() == m_snap_hwJpeg
+        && m_jpegQualitySpin->value() == m_snap_jpegQuality;
 }
