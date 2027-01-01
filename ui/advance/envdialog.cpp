@@ -438,8 +438,14 @@ bool EnvironmentSetupDialog::checkInitramfsToolsHalfConfigured() {
     if (!mounts.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return false;
     }
-    while (!mounts.atEnd()) {
-        const QList<QByteArray> fields = mounts.readLine().simplified().split(' ');
+    // /proc files report a size of 0, so QFile::atEnd() would be true right
+    // after open(); read line by line until readLine() returns empty at EOF.
+    while (true) {
+        const QByteArray line = mounts.readLine();
+        if (line.isEmpty()) {
+            break;
+        }
+        const QList<QByteArray> fields = line.simplified().split(' ');
         if (fields.size() >= 2 && fields.at(1) == "/") {
             rootSource = QString::fromLocal8Bit(fields.at(0));
             break;
