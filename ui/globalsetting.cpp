@@ -1074,7 +1074,7 @@ void GlobalSetting::setWebRtcPort(int port) {
 }
 
 int GlobalSetting::getWebRtcPort() const {
-    return m_settings.value("webrtc/port", 8080).toInt();
+    return m_settings.value("webrtc/port", 8090).toInt();
 }
 
 void GlobalSetting::setWebRtcBindAddress(const QString& address) {

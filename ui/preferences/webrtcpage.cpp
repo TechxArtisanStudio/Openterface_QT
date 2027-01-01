@@ -72,7 +72,7 @@ void WebRtcPage::setupUI()
 
     m_portSpin = new QSpinBox();
     m_portSpin->setRange(1, 65535);
-    m_portSpin->setToolTip(tr("TCP port for the HTTP signaling/signaling web server (default 8080)."));
+    m_portSpin->setToolTip(tr("TCP port for the HTTP signaling/signaling web server (default 8090)."));
     serverForm->addRow(tr("Port:"), m_portSpin);
 
     m_bindPresetCombo = new QComboBox();

@@ -55,6 +55,7 @@
 #include <QLoggingCategory>
 #include <QImage>
 #include <QHostAddress>
+#include <QTcpServer>
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
@@ -683,7 +684,7 @@ QJsonArray McpToolHandler::listTools() const
         props["server"] = QJsonObject{{"type", "string"},
             {"description", "Server to start: \"vnc\", \"webrtc\", \"rustdesk\" or \"all\""}};
         props["port"] = QJsonObject{{"type", "integer"},
-            {"description", "TCP port to listen on (1-65535). Defaults: vnc 5900, webrtc 8080, rustdesk 21118"}};
+            {"description", "TCP port to listen on (1-65535). Defaults: vnc 5900, webrtc 8090, rustdesk 21118"}};
         props["password"] = QJsonObject{{"type", "string"},
             {"description", "VNC password (max 8 characters are used; empty disables auth) or RustDesk permanent password (empty = one-time password only)"}};
         props["fps"] = QJsonObject{{"type", "integer"},
@@ -2102,6 +2103,24 @@ QJsonObject rustDeskStatusJson(RustDeskServer* rustDesk)
     return o;
 }
 
+// True when a TCP listener can currently bind to the port on all interfaces.
+bool tcpPortAvailable(quint16 port)
+{
+    QTcpServer probe;
+    return probe.listen(QHostAddress::Any, port);
+}
+
+// Returns the first available port in [startPort, startPort + maxTries), or 0.
+int nextAvailableTcpPort(int startPort, int maxTries = 20)
+{
+    for (int p = qMax(1, startPort); p < startPort + maxTries && p <= 65535; ++p) {
+        if (tcpPortAvailable(static_cast<quint16>(p))) {
+            return p;
+        }
+    }
+    return 0;
+}
+
 bool parseServerArg(const QString& server, bool* doVnc, bool* doWebRtc, bool* doRustDesk)
 {
     const bool all = server.isEmpty() || server == QLatin1String("all");
@@ -2188,10 +2207,23 @@ QJsonObject McpToolHandler::toolServerStart(const QJsonObject& args)
         WebRtcServerConfig cfg;
         cfg.bindAddress = settings.getWebRtcBindAddress();
         if (cfg.bindAddress.trimmed().isEmpty()) cfg.bindAddress = QStringLiteral("0.0.0.0");
-        int port = args.contains("port") ? args.value("port").toInt(settings.getWebRtcPort())
-                                         : settings.getWebRtcPort();
+        const bool explicitPort = args.contains("port");
+        int port = explicitPort ? args.value("port").toInt(settings.getWebRtcPort())
+                                : settings.getWebRtcPort();
         if (port <= 0 || port > 65535) {
             return errorResult("Invalid port: must be 1..65535");
+        }
+        // Older configurations saved the WebRTC port as 8080, which is also the MCP
+        // SSE server's default port. When no explicit port was requested and the saved
+        // port is already taken (typically by MCP itself), move to the next free port
+        // so "server_start all" works without the caller knowing about the conflict.
+        if (!explicitPort && !tcpPortAvailable(static_cast<quint16>(port))) {
+            const int fallback = nextAvailableTcpPort(qMax(port + 1, 8090));
+            if (fallback > 0) {
+                qWarning() << "MCP server_start: WebRTC port" << port << "is in use, using"
+                           << fallback << "instead";
+                port = fallback;
+            }
         }
         cfg.port = static_cast<quint16>(port);
         cfg.accessToken = args.contains("token") ? args.value("token").toString()

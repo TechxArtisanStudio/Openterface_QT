@@ -39,7 +39,7 @@ class WebRtcSignalingServer;
 
 struct WebRtcServerConfig {
     QString bindAddress = QStringLiteral("0.0.0.0");
-    quint16 port = 8080;
+    quint16 port = 8090;
     QString accessToken;                       // empty => generate + persist
     int fps = 25;
     int width = 1280;
