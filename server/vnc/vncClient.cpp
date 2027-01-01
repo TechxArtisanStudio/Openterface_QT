@@ -500,7 +500,7 @@ void VncClient::handleSetEncodings(const char* data, int count)
             // Tight JPEG quality pseudo-encodings: -32..-23 => levels 0..9
             if (enc <= -23 && enc >= -32) {
                 static const int kJpegQuality[10] = {10, 20, 30, 40, 50, 60, 70, 80, 90, 95};
-                const int level = qBound(0, -enc - 32, 9);
+                const int level = qBound(0, enc + 32, 9);
                 m_clientJpegQuality = kJpegQuality[level];
             }
             break; // Tight compression level, CopyRect, RRE etc. are ignored
