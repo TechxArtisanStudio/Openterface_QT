@@ -44,6 +44,18 @@ case "${MACH}" in
     *) fmt_log "unsupported architecture ${MACH}"; echo "${FALLBACK}"; exit 0 ;;
 esac
 
+# Fall back to the prebuilt plugin vendored in the repository. This keeps
+# packaging working in build containers without network access.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PREBUILT="${SCRIPT_DIR}/prebuilt/${PKG_ARCH}/libgstnice.so"
+if [ -e "${PREBUILT}" ]; then
+    mkdir -p "${STAGING}"
+    cp -L "${PREBUILT}" "${STAGING}/libgstnice.so"
+    fmt_log "staged libgstnice.so from prebuilt/${PKG_ARCH}"
+    echo "${STAGING}"
+    exit 0
+fi
+
 DEB_NAME="gstreamer1.0-nice_0.1.18-2_${PKG_ARCH}.deb"
 SUBDIR="pool/universe/libn/libnice"
 MIRROR_BASES=(
@@ -67,7 +79,8 @@ for base in "${MIRROR_BASES[@]}"; do
             downloaded=1
             break
         fi
-        dl_errors="${dl_errors} curl(${url})=$?"
+        dl_rc=$?
+        dl_errors="${dl_errors} curl(${url})=${dl_rc}"
     elif command -v wget >/dev/null 2>&1; then
         if wget -q --no-check-certificate -T 15 -t 1 -O "${TMPDEB}" "${url}" >/dev/null 2>&1; then
             downloaded=1
