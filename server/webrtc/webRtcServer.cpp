@@ -339,10 +339,27 @@ void onDataChannelMessageCb(gpointer /*channel*/, gchar* message, gpointer userD
     }, Qt::QueuedConnection);
 }
 
+// The web client encodes JSON payloads as UTF-8 bytes and sends them as binary
+// data channel messages (TextEncoder().encode(JSON.stringify(...))), so we
+// must listen to "on-message-data" (GBytes) in addition to "on-message-string".
+void onDataChannelDataCb(gpointer /*channel*/, gpointer data, gpointer userData)
+{
+    WebRtcServer* self = static_cast<WebRtcServer*>(userData);
+    if (!self || !data) return;
+    gsize size = 0;
+    const guint8* bytes = static_cast<const guint8*>(g_bytes_get_data(static_cast<GBytes*>(data), &size));
+    if (!bytes || size == 0) return;
+    const QString msg = QString::fromUtf8(reinterpret_cast<const char*>(bytes), static_cast<int>(size));
+    QMetaObject::invokeMethod(self, [self, msg]() {
+        self->handleDataChannelMessage(msg);
+    }, Qt::QueuedConnection);
+}
+
 void onIncomingDataChannelCb(GstElement* /*webrtc*/, gpointer channel, gpointer userData)
 {
     if (!channel) return;
     g_signal_connect(channel, "on-message-string", G_CALLBACK(onDataChannelMessageCb), userData);
+    g_signal_connect(channel, "on-message-data", G_CALLBACK(onDataChannelDataCb), userData);
     qCDebug(lcWebRtc) << "WebRTC data channel established";
 }
 
