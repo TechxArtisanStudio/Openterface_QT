@@ -107,17 +107,38 @@ void VncPage::setupUI()
     m_encodingCombo->setToolTip(tr("Preferred encoding; the client must support it, otherwise a fallback is used."));
     serverForm->addRow(tr("Encoding:"), m_encodingCombo);
 
-    m_hwJpegCheckBox = new QCheckBox(tr("Use Raspberry Pi hardware JPEG encoder for Tight/JPEG updates (/dev/video31)"));
+    QGroupBox *hwGroup = new QGroupBox(tr("Hardware Acceleration (Raspberry Pi)"));
+    hwGroup->setStyleSheet("QGroupBox { font-weight: bold; }");
+    QFormLayout *hwForm = new QFormLayout(hwGroup);
+
+    m_hwJpegCheckBox = new QCheckBox(tr("Use hardware JPEG encoder for Tight/JPEG updates (/dev/video31)"));
     m_hwJpegCheckBox->setToolTip(tr("Encodes full-frame VNC updates with the bcm2835-codec hardware JPEG block.\n"
                                     "Falls back to software encoding automatically when the device is unavailable."));
-    serverForm->addRow(m_hwJpegCheckBox);
+    hwForm->addRow(m_hwJpegCheckBox);
 
     m_jpegQualitySpin = new QSpinBox();
     m_jpegQualitySpin->setRange(1, 95);
     m_jpegQualitySpin->setToolTip(tr("JPEG quality for Tight/JPEG rectangles (higher = better image, larger updates)."));
-    serverForm->addRow(tr("JPEG Quality:"), m_jpegQualitySpin);
+    hwForm->addRow(tr("JPEG Quality:"), m_jpegQualitySpin);
+
+    m_mjpegDecoderCombo = new QComboBox();
+    m_mjpegDecoderCombo->addItem(tr("Auto (probe hardware, fall back to CPU)"), "auto");
+    m_mjpegDecoderCombo->addItem(tr("Raspberry Pi hardware (V4L2 M2M /dev/video10)"), "v4l2m2m");
+    m_mjpegDecoderCombo->addItem(tr("Software (TurboJPEG / CPU)"), "software");
+    m_mjpegDecoderCombo->setToolTip(tr("Decoder for the MJPEG frames captured from the target camera.\n"
+                                       "Auto probes the hardware decoder and keeps using it only when it keeps up (>= 20 fps)."));
+    hwForm->addRow(tr("MJPEG Decode:"), m_mjpegDecoderCombo);
+
+    QLabel *hwHintLabel = new QLabel(tr("Note: The hardware JPEG encoder is only used for VNC Tight/JPEG updates "
+                                        "when the client supports Tight; otherwise the selected encoding fallback is used. "
+                                        "The hardware MJPEG decoder is probed in Auto mode and only used when it keeps up "
+                                        "(>= 20 fps); otherwise frames are decoded by TurboJPEG on the CPU."));
+    hwHintLabel->setStyleSheet("color: #666666; font-style: italic;");
+    hwHintLabel->setWordWrap(true);
+    hwForm->addRow(hwHintLabel);
 
     mainLayout->addWidget(serverGroup);
+    mainLayout->addWidget(hwGroup);
     mainLayout->addStretch();
 
     createButtonBar(mainLayout);
@@ -131,8 +152,12 @@ void VncPage::setupUI()
     connect(m_passwordEdit, &QLineEdit::textChanged, this, [this]{ checkDirtyState(); });
     connect(m_fpsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]{ checkDirtyState(); });
     connect(m_encodingCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]{ checkDirtyState(); });
-    connect(m_hwJpegCheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
+    connect(m_hwJpegCheckBox, &QCheckBox::toggled, this, [this](bool on){
+        m_jpegQualitySpin->setEnabled(on);
+        checkDirtyState();
+    });
     connect(m_jpegQualitySpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]{ checkDirtyState(); });
+    connect(m_mjpegDecoderCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]{ checkDirtyState(); });
 }
 
 void VncPage::onBindAddressPresetChanged(int index)
@@ -172,6 +197,10 @@ void VncPage::initVncSettings()
     m_jpegQualitySpin->setValue(qBound(1, s.getVncJpegQuality(), 95));
     m_jpegQualitySpin->setEnabled(m_hwJpegCheckBox->isChecked());
 
+    int decIdx = m_mjpegDecoderCombo->findData(s.getMjpegDecoder());
+    if (decIdx < 0) decIdx = 0;
+    m_mjpegDecoderCombo->setCurrentIndex(decIdx);
+
     captureSnapshot();
     clearDirty();
 }
@@ -197,6 +226,7 @@ void VncPage::applySettings()
     s.setVncEncoding(m_encodingCombo->currentData().toString());
     s.setVncHardwareJpeg(m_hwJpegCheckBox->isChecked());
     s.setVncJpegQuality(m_jpegQualitySpin->value());
+    s.setMjpegDecoder(m_mjpegDecoderCombo->currentData().toString());
 
     qCInfo(log_ui_vnc_page) << "VNC settings saved — enabled:" << m_enableCheckBox->isChecked()
                             << "port:" << m_portSpin->value()
@@ -204,7 +234,8 @@ void VncPage::applySettings()
                             << "fps:" << m_fpsSpin->value()
                             << "encoding:" << m_encodingCombo->currentData().toString()
                             << "hwJpeg:" << m_hwJpegCheckBox->isChecked()
-                            << "jpegQuality:" << m_jpegQualitySpin->value();
+                            << "jpegQuality:" << m_jpegQualitySpin->value()
+                            << "mjpegDecoder:" << m_mjpegDecoderCombo->currentData().toString();
 
     emit vncSettingsChanged();
 }
@@ -220,6 +251,7 @@ void VncPage::captureSnapshot()
     m_snap_encodingIndex = m_encodingCombo->currentIndex();
     m_snap_hwJpeg = m_hwJpegCheckBox->isChecked();
     m_snap_jpegQuality = m_jpegQualitySpin->value();
+    m_snap_mjpegDecoderIndex = m_mjpegDecoderCombo->currentIndex();
 }
 
 void VncPage::revertToSnapshot()
@@ -233,6 +265,8 @@ void VncPage::revertToSnapshot()
     m_encodingCombo->setCurrentIndex(m_snap_encodingIndex);
     m_hwJpegCheckBox->setChecked(m_snap_hwJpeg);
     m_jpegQualitySpin->setValue(m_snap_jpegQuality);
+    m_jpegQualitySpin->setEnabled(m_snap_hwJpeg);
+    m_mjpegDecoderCombo->setCurrentIndex(m_snap_mjpegDecoderIndex);
     onBindAddressPresetChanged(m_snap_bindPresetIndex);
 }
 
@@ -246,5 +280,6 @@ bool VncPage::valuesMatchSnapshot() const
         && m_fpsSpin->value() == m_snap_fps
         && m_encodingCombo->currentIndex() == m_snap_encodingIndex
         && m_hwJpegCheckBox->isChecked() == m_snap_hwJpeg
-        && m_jpegQualitySpin->value() == m_snap_jpegQuality;
+        && m_jpegQualitySpin->value() == m_snap_jpegQuality
+        && m_mjpegDecoderCombo->currentIndex() == m_snap_mjpegDecoderIndex;
 }

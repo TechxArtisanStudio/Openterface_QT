@@ -30,6 +30,7 @@
 #include "ui/statusbar/statusbarmanager.h"
 #include "host/HostManager.h"
 #include "host/cameramanager.h"
+#include "host/backend/ffmpegbackendhandler.h"
 #include "chat/ChatWindow.h"
 #include "ai/ChatManager.h"
 #include "ai/ChatTaskScheduler.h"
@@ -331,10 +332,17 @@ void MainWindow::stopVncServer()
 
 void MainWindow::onVncSettingsApplied()
 {
+    GlobalSetting& s = GlobalSetting::instance();
+    // The MJPEG hardware decoder setting lives on the VNC page together with
+    // the hardware JPEG encoder; push it to the running FFmpeg backend.
+    if (m_cameraManager) {
+        if (FFmpegBackendHandler* ff = m_cameraManager->getFFmpegBackend()) {
+            ff->updatePreferredHardwareAcceleration();
+        }
+    }
     initVncServer();
     if (!m_vncServer) return;
 
-    GlobalSetting& s = GlobalSetting::instance();
     if (m_vncServer->isRunning()) {
         m_vncServer->stop();
     }

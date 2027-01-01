@@ -36,9 +36,11 @@
  * Preferences page for the built-in VNC (RFB) server.
  *
  * Configures: auto-start on launch, port, bind address, password (empty = no
- * authentication), frame rate and encoding preference.  applySettings() stores
- * the values in GlobalSetting and emits vncSettingsChanged() so MainWindow can
- * restart the server with the new configuration.
+ * authentication), frame rate, encoding preference, and the Raspberry Pi
+ * hardware video path (JPEG encoder for VNC Tight/JPEG updates and MJPEG
+ * decoder for captured camera frames).  applySettings() stores the values in
+ * GlobalSetting and emits vncSettingsChanged() so MainWindow can restart the
+ * server with the new configuration.
  */
 class VncPage : public PreferencePageBase
 {
@@ -71,6 +73,7 @@ private:
     QComboBox *m_encodingCombo;
     QCheckBox *m_hwJpegCheckBox;
     QSpinBox  *m_jpegQualitySpin;
+    QComboBox *m_mjpegDecoderCombo;
 
     // Snapshot
     bool    m_snap_enableChecked;
@@ -82,6 +85,7 @@ private:
     int     m_snap_encodingIndex;
     bool    m_snap_hwJpeg;
     int     m_snap_jpegQuality;
+    int     m_snap_mjpegDecoderIndex;
 };
 
 #endif // VNCPAGE_H

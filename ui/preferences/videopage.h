@@ -93,7 +93,6 @@ private:
     int m_snap_fpsIndex;
     QSize m_snap_resolution;
     int m_snap_hwAccelIndex;
-    int m_snap_mjpegDecoderIndex;
     int m_snap_scalingQualityIndex;
     bool m_snap_antialiasing;
     bool m_snap_textAntialiasing;
