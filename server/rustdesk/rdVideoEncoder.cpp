@@ -73,6 +73,27 @@ bool hardwareH264DevicePresent()
     return QFile::exists(QStringLiteral("/dev/video11"));
 }
 
+// GStreamer's v4l2h264enc negotiates the H.264 level with downstream caps and
+// falls back to level 1.0 (max 176x144@15) when none are given. The
+// bcm2835-codec driver then rejects the stream at port-enable time (VPU
+// firmware returns MMAL_EINVAL: "Failed enabling i/p port, ret -3"), so
+// request a level that matches the configured resolution/fps.
+QString h264LevelForSize(int width, int height, int fps)
+{
+    const int w = qMax(width, height);
+    const int h = qMin(width, height);
+    if (w <= 1280 && h <= 720) {
+        return fps <= 30 ? QStringLiteral("3.1") : QStringLiteral("3.2");
+    }
+    if (w <= 1920 && h <= 1080) {
+        return fps <= 30 ? QStringLiteral("4") : QStringLiteral("4.2");
+    }
+    if (w <= 2560 && h <= 1440) {
+        return fps <= 30 ? QStringLiteral("5") : QStringLiteral("5.1");
+    }
+    return QStringLiteral("5.1");
+}
+
 // Build the encoder chain for a given encoder element.
 QString chainDescription(int codecId, const QString& encoder, int width, int height,
                          int fps, int bitrate, int gopFrames)
@@ -91,7 +112,10 @@ QString chainDescription(int codecId, const QString& encoder, int width, int hei
     } else if (codecId == codec::CODEC_H264 && encoder == QLatin1String("v4l2h264enc")) {
         desc += QStringLiteral("! video/x-raw,format=NV12,width=%1,height=%2,framerate=%3/1 ")
                     .arg(width).arg(height).arg(fps);
-        desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ").arg(bps);
+        desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ")
+                    .arg(qBound(25000, bps, 25000000));
+        desc += QStringLiteral("! video/x-h264,level=(string)%1 ")
+                    .arg(h264LevelForSize(width, height, fps));
         desc += QStringLiteral("! h264parse config-interval=-1 ");
         desc += QStringLiteral("! video/x-h264,stream-format=byte-stream ");
         desc += QStringLiteral("! appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false");

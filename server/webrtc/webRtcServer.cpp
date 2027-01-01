@@ -397,6 +397,27 @@ void onIceConnectionStateNotifyCb(GObject* object, GParamSpec* /*pspec*/, gpoint
     }, Qt::QueuedConnection);
 }
 
+// GStreamer's v4l2h264enc negotiates the H.264 profile/level with downstream
+// caps and falls back to level 1.0 (max 176x144@15) when none are given. The
+// bcm2835-codec driver then rejects the stream at port-enable time (the VPU
+// firmware returns MMAL_EINVAL, logged as "Failed enabling i/p port, ret -3"),
+// so always request a level that matches the configured resolution/fps.
+QString h264LevelForSize(int width, int height, int fps)
+{
+    const int w = qMax(width, height);
+    const int h = qMin(width, height);
+    if (w <= 1280 && h <= 720) {
+        return fps <= 30 ? QStringLiteral("3.1") : QStringLiteral("3.2");
+    }
+    if (w <= 1920 && h <= 1080) {
+        return fps <= 30 ? QStringLiteral("4") : QStringLiteral("4.2");
+    }
+    if (w <= 2560 && h <= 1440) {
+        return fps <= 30 ? QStringLiteral("5") : QStringLiteral("5.1");
+    }
+    return QStringLiteral("5.1");
+}
+
 QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& codec,
                               int payloadType, const QString& encoder)
 {
@@ -417,7 +438,10 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
     } else if (encoder == QLatin1String("v4l2h264enc")) {
         desc += QStringLiteral("! video/x-raw,format=NV12,width=%1,height=%2,framerate=%3/1 ")
                     .arg(cfg.width).arg(cfg.height).arg(fps);
-        desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ").arg(bps);
+        desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ")
+                    .arg(qBound(25000, bps, 25000000));
+        desc += QStringLiteral("! video/x-h264,level=(string)%1 ")
+                    .arg(h264LevelForSize(cfg.width, cfg.height, fps));
         desc += QStringLiteral("! h264parse config-interval=-1 ");
         desc += QStringLiteral("! rtph264pay pt=%1 config-interval=-1 aggregate-mode=zero-latency ").arg(payloadType);
         desc += QStringLiteral("! capsfilter name=rtpcaps caps=\"application/x-rtp,media=video,encoding-name=H264,payload=%1,clock-rate=90000\"")
