@@ -72,6 +72,7 @@ SettingDialog::SettingDialog(CameraManager *cameraManager, QWidget *parent)
     , audioPage(new AudioPage(this))
     , videoPage(new VideoPage(cameraManager, this))
     , mcpPage(new McpPage(this))
+    , vncPage(new VncPage(this))
     , targetControlPage(new TargetControlPage(this))
     , firmwarePage(new FirmwarePage(this))
     , controlChipFirmwarePage(new ControlChipFirmwarePage(this))
@@ -84,7 +85,7 @@ SettingDialog::SettingDialog(CameraManager *cameraManager, QWidget *parent)
 {
     // Initialize the list of settings pages for dirty-checking
     m_pages << logPage << videoPage << qobject_cast<PreferencePageBase*>(audioPage)
-            << targetControlPage << mcpPage
+            << targetControlPage << mcpPage << vncPage
             << qobject_cast<PreferencePageBase*>(toolsSettingsPage)
             << qobject_cast<PreferencePageBase*>(chatSettingsPage);
 
@@ -107,6 +108,7 @@ SettingDialog::SettingDialog(CameraManager *cameraManager, QWidget *parent)
     videoPage->initVideoSettings();
     targetControlPage->initHardwareSetting();
     mcpPage->initMcpSettings();
+    vncPage->initVncSettings();
 
     // Force clear dirty state after all init - some widget signals may fire during init
     for (auto *page : m_pages) {
@@ -148,6 +150,7 @@ void SettingDialog::createSettingTree() {
         tr("Control Chip Firmware"),// 5
         tr("EDID Configuration"),   // 6
         tr("Virtual Keyboard"),     // 7
+        tr("VNC"),                  // 8
     };
 
     for (const QString &name : topLevelNames) {
@@ -162,9 +165,9 @@ void SettingDialog::createSettingTree() {
 
     // AI sub-items
     QStringList aiSubItems = {
-        tr("MCP"),      // 8
-        tr("Tools"),    // 9
-        tr("Chat")      // 10
+        tr("MCP"),      // 9
+        tr("Tools"),    // 10
+        tr("Chat")      // 11
     };
 
     for (const QString &name : aiSubItems) {
@@ -196,6 +199,7 @@ void SettingDialog::createPages() {
     addScrollablePage(edidConfigPage);
     addScrollablePage(virtualKeyboardPage);
     addScrollablePage(mcpPage);
+    addScrollablePage(vncPage);
     addScrollablePage(toolsSettingsPage);
     addScrollablePage(chatSettingsPage);
 }
@@ -232,10 +236,11 @@ void SettingDialog::changePage(QTreeWidgetItem *current, QTreeWidgetItem *previo
     else if (itemText == tr("Control Chip Firmware")) newPageIndex = 5;
     else if (itemText == tr("EDID Configuration")) newPageIndex = 6;
     else if (itemText == tr("Virtual Keyboard")) newPageIndex = 7;
+    else if (itemText == tr("VNC")) newPageIndex = 8;
     // AI sub-items
-    else if (itemText == tr("MCP")) newPageIndex = 8;
-    else if (itemText == tr("Tools")) newPageIndex = 9;
-    else if (itemText == tr("Chat")) newPageIndex = 10;
+    else if (itemText == tr("MCP")) newPageIndex = 9;
+    else if (itemText == tr("Tools")) newPageIndex = 10;
+    else if (itemText == tr("Chat")) newPageIndex = 11;
     else if (itemText == tr("AI")) {
         // If user clicks on the parent "AI" item, select the first child (MCP)
         QTreeWidgetItem *firstChild = current->child(0);
@@ -281,6 +286,10 @@ LogPage* SettingDialog::getLogPage() {
 
 McpPage* SettingDialog::getMcpPage() {
     return mcpPage;
+}
+
+VncPage* SettingDialog::getVncPage() {
+    return vncPage;
 }
 
 FirmwarePage* SettingDialog::getFirmwarePage() {
@@ -329,8 +338,9 @@ QStringList SettingDialog::dirtyPageNames() const
         tr("Audio"),                // 2: audioPage
         tr("Target Control"),       // 3: targetControlPage
         tr("MCP"),                  // 4: mcpPage
-        tr("Tools"),                // 5: toolsSettingsPage
-        tr("Chat")                  // 6: chatSettingsPage
+        tr("VNC"),                  // 5: vncPage
+        tr("Tools"),                // 6: toolsSettingsPage
+        tr("Chat")                  // 7: chatSettingsPage
     };
 
     for (int i = 0; i < m_pages.size() && i < pageNames.size(); ++i) {

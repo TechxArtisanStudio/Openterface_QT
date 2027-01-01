@@ -67,6 +67,7 @@
 #define SERVER_PORT 12345
 #include "server/tcpServer.h"
 #include "server/mcp/mcpServer.h"
+#include "server/vnc/vncServer.h"
 
 #include <QAudioInput>
 #include <QAudioOutput>
@@ -386,6 +387,9 @@ private:
     // --- MCP Server ---
     McpServer *m_mcpServer = nullptr;
 
+    // --- VNC Server ---
+    VncServer *m_vncServer = nullptr;
+
     // --- AI Chat Window ---
     class ChatWindow *m_chatWindow = nullptr;
     bool m_chatWindowWasVisibleBeforeMaximize = false;
@@ -404,12 +408,17 @@ public:
 
 public:
     McpServer* getMcpServer() { return m_mcpServer; }
+    VncServer* getVncServer() { return m_vncServer; }
 
     void initMcpServer();
+    void initVncServer();
+    bool startVncServer(quint16 portOverride = 0);
+    void stopVncServer();
 
 public slots:
     void toggleMcpServer(bool enabled);
     void onMcpSettingsApplied();
+    void onVncSettingsApplied();
     void toggleChatWindow(bool visible);
     bool isChatWindowVisible() const;
 

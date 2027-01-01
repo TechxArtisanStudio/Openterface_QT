@@ -229,6 +229,20 @@ public:
     void setMcpScreenToMarkdown(bool enabled);
     bool getMcpScreenToMarkdown() const;
 
+    // ---- VNC Server ----
+    void setVncEnabled(bool enabled);
+    bool getVncEnabled() const;
+    void setVncPort(int port);
+    int getVncPort() const;
+    void setVncPassword(const QString& password);
+    QString getVncPassword() const;
+    void setVncBindAddress(const QString& address);
+    QString getVncBindAddress() const;
+    void setVncFps(int fps);
+    int getVncFps() const;
+    void setVncEncoding(const QString& encoding);
+    QString getVncEncoding() const;
+
     // ---- AI Chat ----
     void setChatApiBaseURL(const QString &url);
     QString getChatApiBaseURL() const;

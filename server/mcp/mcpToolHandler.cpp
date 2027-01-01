@@ -45,11 +45,13 @@
 #include "ui/globalsetting.h"
 #include "device/DeviceManager.h"
 #include "device/DeviceInfo.h"
+#include "server/vnc/vncServer.h"
 
 #include <QBuffer>
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QImage>
+#include <QHostAddress>
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
@@ -144,6 +146,11 @@ void McpToolHandler::setScriptExecutor(ScriptExecutor* executor) {
 void McpToolHandler::setDeviceCoordinator(DeviceCoordinator* coordinator)
 {
     m_deviceCoordinator = coordinator;
+}
+
+void McpToolHandler::setVncServer(VncServer* vncServer)
+{
+    m_vncServer = vncServer;
 }
 
 // ---------------------------------------------------------------------------
@@ -635,6 +642,60 @@ QJsonArray McpToolHandler::listTools() const
         tools.append(tool);
     }
 
+    // ---- Built-in VNC server tools (mirror the Android app's server_* tools) ----
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_SERVER_STATUS;
+        tool["description"] = "Report the status of the built-in VNC (RFB) server: running, listening port, bind address, connected clients (clientConnected / connectedClientIp / clients), password, fps, encoding preference, resolution and transfer statistics (framesSent, bytesSent, uptimeSeconds). Use server=\"vnc\" (or \"all\", the default).";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["server"] = QJsonObject{{"type", "string"},
+            {"description", "Server to query: \"all\" (default) or \"vnc\""}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_SERVER_START;
+        tool["description"] = "Start (or restart) the built-in VNC server so the target video can be viewed and controlled with any VNC client (TigerVNC, RealVNC, etc.). The server streams the KVM capture (CameraManager) and forwards VNC pointer/keyboard input to the target through the normal HID path. If the server is already running it is restarted with the given arguments. Arguments override the saved Preferences -> VNC values for this session only; omitted arguments use the saved values.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["server"] = QJsonObject{{"type", "string"},
+            {"description", "Server to start: \"vnc\" (required; \"all\" is also accepted)"}};
+        props["port"] = QJsonObject{{"type", "integer"},
+            {"description", "TCP port to listen on (1-65535, default 5900)"}};
+        props["password"] = QJsonObject{{"type", "string"},
+            {"description", "VNC password (max 8 characters are used). Empty string disables authentication"}};
+        props["fps"] = QJsonObject{{"type", "integer"},
+            {"description", "Frame push rate in frames per second (1-60, default 20)"}};
+        props["encoding"] = QJsonObject{{"type", "string"},
+            {"description", "Preferred encoding: auto, zrle, zlib, hextile or raw (default auto)"}};
+        props["stop_others"] = QJsonObject{{"type", "boolean"},
+            {"description", "Accepted for compatibility with the Android app; ignored (VNC is the only server)"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray{"server"};
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_SERVER_STOP;
+        tool["description"] = "Stop the built-in VNC server and disconnect all VNC clients (any held keys/buttons are released on the target).";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["server"] = QJsonObject{{"type", "string"},
+            {"description", "Server to stop: \"vnc\" or \"all\" (default \"all\")"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+
     return tools;
 }
 
@@ -674,6 +735,9 @@ QJsonObject McpToolHandler::callTool(const QString& name, const QJsonObject& arg
     if (name == MCP_TOOL_VIDEO_BACKEND_SET)          return toolVideoBackendSet(arguments);
     if (name == MCP_TOOL_VIDEO_ADAPTIVE_GET)         return toolVideoAdaptiveGet(arguments);
     if (name == MCP_TOOL_VIDEO_ADAPTIVE_SET)         return toolVideoAdaptiveSet(arguments);
+    if (name == MCP_TOOL_SERVER_STATUS)              return toolServerStatus(arguments);
+    if (name == MCP_TOOL_SERVER_START)               return toolServerStart(arguments);
+    if (name == MCP_TOOL_SERVER_STOP)                return toolServerStop(arguments);
 
     return errorResult("Unknown tool: " + name);
 }
@@ -1871,6 +1935,132 @@ QJsonObject McpToolHandler::toolVideoAdaptiveSet(const QJsonObject& args)
                   "adaptation and restores 1080p30 if the controller had downgraded capture. A mode "
                   "change may pause video for about 1-2 s. An env_override, when present, still "
                   "wins over this setting at runtime.";
+    return jsonResult(out);
+}
+
+// ==========================================================================
+// Built-in VNC server tools (server_status / server_start / server_stop)
+// ==========================================================================
+
+namespace {
+
+QJsonObject vncStatusJson(const VncServer* vnc)
+{
+    QJsonObject o;
+    if (!vnc) {
+        o["running"] = false;
+        o["initialized"] = false;
+        return o;
+    }
+    o["initialized"] = true;
+    o["running"] = vnc->isRunning();
+    o["port"] = vnc->port();
+    o["bindAddress"] = vnc->bindAddress();
+    o["clientConnected"] = vnc->isClientConnected();
+    o["connectedClientIp"] = vnc->connectedClientIp();
+    QJsonArray clients;
+    for (const QString& ip : vnc->clientAddresses()) {
+        clients.append(ip);
+    }
+    o["clients"] = clients;
+    o["clientCount"] = vnc->clientCount();
+    o["hasPassword"] = vnc->hasPassword();
+    o["password"] = vnc->password();
+    o["fps"] = vnc->fps();
+    o["encoding"] = vnc->encoding();
+    const QSize res = vnc->resolution();
+    QJsonObject resObj;
+    resObj["width"] = res.width();
+    resObj["height"] = res.height();
+    o["resolution"] = resObj;
+    o["framesSent"] = static_cast<double>(vnc->framesSent());
+    o["bytesSent"] = static_cast<double>(vnc->bytesSent());
+    o["uptimeSeconds"] = static_cast<double>(vnc->uptimeSeconds());
+    return o;
+}
+
+bool isVncServerArg(const QString& s)
+{
+    return s.isEmpty() || s == QLatin1String("vnc") || s == QLatin1String("all");
+}
+
+} // namespace
+
+QJsonObject McpToolHandler::toolServerStatus(const QJsonObject& args)
+{
+    const QString server = args.value("server").toString().trimmed().toLower();
+    if (!isVncServerArg(server)) {
+        return errorResult(QString("Unsupported server '%1' (only 'vnc' is available)").arg(server));
+    }
+    QJsonObject out;
+    out["server"] = QStringLiteral("vnc");
+    out["vnc"] = vncStatusJson(m_vncServer);
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolServerStart(const QJsonObject& args)
+{
+    const QString server = args.value("server").toString().trimmed().toLower();
+    if (server.isEmpty()) {
+        return errorResult("Missing required argument: server (use \"vnc\")");
+    }
+    if (server != QLatin1String("vnc") && server != QLatin1String("all")) {
+        return errorResult(QString("Unsupported server '%1' (only 'vnc' is available)").arg(server));
+    }
+    if (!m_vncServer) {
+        return errorResult("VNC server is not initialized");
+    }
+
+    GlobalSetting& settings = GlobalSetting::instance();
+
+    int port = settings.getVncPort();
+    if (args.contains("port")) {
+        port = args.value("port").toInt(port);
+    }
+    if (port <= 0 || port > 65535) {
+        return errorResult("Invalid port: must be 1..65535");
+    }
+    QString password = args.contains("password") ? args.value("password").toString()
+                                                 : settings.getVncPassword();
+    int fps = args.contains("fps") ? args.value("fps").toInt(settings.getVncFps())
+                                   : settings.getVncFps();
+    fps = qBound(1, fps, 60);
+    QString encoding = args.contains("encoding") ? args.value("encoding").toString()
+                                                 : settings.getVncEncoding();
+
+    QHostAddress bind(settings.getVncBindAddress());
+    if (bind.isNull()) {
+        bind = QHostAddress::Any;
+    }
+
+    const bool wasRunning = m_vncServer->isRunning();
+    if (!m_vncServer->start(static_cast<quint16>(port), bind, password, fps, encoding)) {
+        return errorResult(QString("Failed to start VNC server on %1:%2").arg(bind.toString()).arg(port));
+    }
+
+    QJsonObject out;
+    out["status"] = wasRunning ? "restarted" : "started";
+    out["server"] = QStringLiteral("vnc");
+    out["vnc"] = vncStatusJson(m_vncServer);
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolServerStop(const QJsonObject& args)
+{
+    const QString server = args.value("server").toString().trimmed().toLower();
+    if (!isVncServerArg(server)) {
+        return errorResult(QString("Unsupported server '%1' (only 'vnc' is available)").arg(server));
+    }
+    if (!m_vncServer) {
+        return errorResult("VNC server is not initialized");
+    }
+    const bool wasRunning = m_vncServer->isRunning();
+    m_vncServer->stop();
+
+    QJsonObject out;
+    out["status"] = wasRunning ? "stopped" : "not_running";
+    out["server"] = QStringLiteral("vnc");
+    out["vnc"] = vncStatusJson(m_vncServer);
     return jsonResult(out);
 }
 

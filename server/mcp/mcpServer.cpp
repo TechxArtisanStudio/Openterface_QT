@@ -27,6 +27,7 @@
 #include "host/cameramanager.h"
 #include "scripts/scriptRunner.h"
 #include "scripts/scriptExecutor.h"
+#include "server/vnc/vncServer.h"
 
 #include <QDebug>
 #include <QLoggingCategory>
@@ -115,6 +116,14 @@ void McpServer::setDeviceCoordinator(DeviceCoordinator* coordinator)
     }
 }
 
+void McpServer::setVncServer(VncServer* vncServer)
+{
+    m_pendingVncServer = vncServer;
+    if (m_toolHandler) {
+        m_toolHandler->setVncServer(vncServer);
+    }
+}
+
 void McpServer::setToolHandler(McpToolHandler* handler)
 {
     if (m_ownsToolHandler && m_toolHandler) {
@@ -132,6 +141,7 @@ void McpServer::applyPendingDependencies()
     if (m_pendingScriptRunner)  m_toolHandler->setScriptRunner(m_pendingScriptRunner);
     if (m_pendingScriptExecutor) m_toolHandler->setScriptExecutor(m_pendingScriptExecutor);
     if (m_pendingDeviceCoordinator) m_toolHandler->setDeviceCoordinator(m_pendingDeviceCoordinator);
+    if (m_pendingVncServer)        m_toolHandler->setVncServer(m_pendingVncServer);
 }
 
 McpToolHandler* McpServer::toolHandler() const

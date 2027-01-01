@@ -45,6 +45,7 @@
 #include "firmwarepage.h"
 #include "controlchipfirmwarepage.h"
 #include "mcppage.h"
+#include "vncpage.h"
 #include "edidconfigpage.h"
 #include "preferencepagebase.h"
 #include <QMessageBox>
@@ -77,6 +78,7 @@ public:
 
     LogPage* getLogPage();
     McpPage* getMcpPage();
+    VncPage* getVncPage();
     FirmwarePage* getFirmwarePage();
     VirtualKeyboardPage* getVirtualKeyboardPage();
 
@@ -95,6 +97,7 @@ private:
     QWidget *audioPage;
     VideoPage *videoPage;
     McpPage *mcpPage;
+    VncPage *vncPage;
     TargetControlPage *targetControlPage;
     FirmwarePage *firmwarePage;
     ControlChipFirmwarePage *controlChipFirmwarePage;

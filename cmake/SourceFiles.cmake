@@ -170,6 +170,15 @@ set(SERVER_SOURCES
     server/mcp/mcpSseTransport.cpp server/mcp/mcpSseTransport.h
     server/mcp/screenAnalyzer.cpp server/mcp/screenAnalyzer.h
     server/mcp/tesseractApi.cpp server/mcp/tesseractApi.h
+    server/vnc/vncServer.cpp server/vnc/vncServer.h
+    server/vnc/vncClient.cpp server/vnc/vncClient.h
+    server/vnc/vncFramebuffer.cpp server/vnc/vncFramebuffer.h
+    server/vnc/vncEncoding.cpp server/vnc/vncEncoding.h
+    server/vnc/vncAuth.cpp server/vnc/vncAuth.h
+    server/vnc/vncKeyMap.cpp server/vnc/vncKeyMap.h
+    server/vnc/vncPixelFormat.h
+    server/vnc/vncConstants.h
+    server/vnc/d3des.c server/vnc/d3des.h
 )
 
 # Target sources
@@ -327,6 +336,7 @@ set(UI_PREFERENCES_SOURCES
     ui/preferences/videopage.cpp ui/preferences/videopage.h
     ui/preferences/audiopage.cpp ui/preferences/audiopage.h
     ui/preferences/mcppage.cpp ui/preferences/mcppage.h
+    ui/preferences/vncpage.cpp ui/preferences/vncpage.h
     ui/preferences/targetcontrolpage.cpp ui/preferences/targetcontrolpage.h
     ui/preferences/edidconfigpage.cpp ui/preferences/edidconfigpage.h
 )

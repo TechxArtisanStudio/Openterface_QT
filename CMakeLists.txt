@@ -119,6 +119,15 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# zlib (optional - enables Zlib/ZRLE encodings in the built-in VNC server;
+# without it VNC falls back to Hextile/Raw)
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    message(STATUS "zlib found (${ZLIB_VERSION_STRING}) - enabling VNC Zlib/ZRLE encodings")
+else()
+    message(STATUS "zlib not found - VNC server will use Hextile/Raw encodings only")
+endif()
+
 # Use standardized Qt setup if available (Qt >= 6.3); otherwise emulate basics for Qt 6.2
 if(COMMAND qt_standard_project_setup)
     qt_standard_project_setup()
@@ -165,6 +174,12 @@ setup_translations(openterfaceQT)
 target_include_directories(openterfaceQT PRIVATE
     ${PROJECT_SOURCE_DIR}
 )
+
+# Built-in VNC server: Zlib/ZRLE encodings need zlib (already present on Linux/macOS)
+if(ZLIB_FOUND)
+    target_link_libraries(openterfaceQT PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(openterfaceQT PRIVATE OPF_VNC_HAVE_ZLIB=1)
+endif()
 
 # Builds that are updated by a package manager can leave out the check for
 # new releases

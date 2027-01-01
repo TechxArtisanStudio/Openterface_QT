@@ -35,6 +35,7 @@ class ScriptExecutor;
 class ASTNode;
 class ScreenAnalyzer;
 class DeviceCoordinator;
+class VncServer;
 
 class McpToolHandler : public QObject {
     Q_OBJECT
@@ -49,6 +50,8 @@ public:
     void setScriptExecutor(ScriptExecutor* executor);
     // GUI mode only: route device_select through the same path as the Control -> Device menu.
     void setDeviceCoordinator(DeviceCoordinator* coordinator);
+    // Built-in VNC server (server_status / server_start / server_stop tools).
+    void setVncServer(VncServer* vncServer);
 
     /** Return all tool definitions for "tools/list". */
     QJsonArray listTools() const;
@@ -65,6 +68,7 @@ private:
     ScriptRunner* m_scriptRunner = nullptr;
     DeviceCoordinator* m_deviceCoordinator = nullptr;
     ScriptExecutor* m_scriptExecutor = nullptr;
+    VncServer* m_vncServer = nullptr;
     ScreenAnalyzer* m_screenAnalyzer = nullptr;
 
     // --- Individual tool implementations ---
@@ -100,6 +104,9 @@ private:
     QJsonObject toolVideoBackendSet(const QJsonObject& args);
     QJsonObject toolVideoAdaptiveGet(const QJsonObject& args);
     QJsonObject toolVideoAdaptiveSet(const QJsonObject& args);
+    QJsonObject toolServerStatus(const QJsonObject& args);
+    QJsonObject toolServerStart(const QJsonObject& args);
+    QJsonObject toolServerStop(const QJsonObject& args);
 
     // --- Helpers ---
     static QJsonObject textResult(const QString& text);

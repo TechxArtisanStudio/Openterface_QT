@@ -255,8 +255,9 @@ void MainWindow::initMcpServer()
     m_mcpServer->setScriptExecutor(scriptExecutor.get());
     m_mcpServer->setDeviceCoordinator(m_deviceCoordinator);
 
-    // Also set CameraManager on SharedToolExecutor so detect_cursor works via MCP
-    SharedToolExecutor::instance().setCameraManager(m_cameraManager);
+    // Make the built-in VNC server reachable from MCP (server_status/start/stop)
+    initVncServer();
+    m_mcpServer->setVncServer(m_vncServer);
 
     // Also set CameraManager on SharedToolExecutor so detect_cursor works via MCP
     SharedToolExecutor::instance().setCameraManager(m_cameraManager);
@@ -266,6 +267,81 @@ void MainWindow::initMcpServer()
     });
 
     qCDebug(log_ui_mainwindow) << "MCP Server initialized";
+}
+
+void MainWindow::initVncServer()
+{
+    if (m_vncServer) return;
+
+    m_vncServer = new VncServer(this);
+    m_vncServer->setCameraManager(m_cameraManager);
+
+    connect(m_vncServer, &VncServer::logMessage, this, [this](const QString& msg) {
+        qCInfo(log_ui_mainwindow) << "[VNC]" << msg;
+    });
+    connect(m_vncServer, &VncServer::clientConnected, this, [this](const QString& ip) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QString("VNC client connected: %1").arg(ip));
+        }
+    });
+    connect(m_vncServer, &VncServer::clientDisconnected, this, [this](const QString& ip) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QString("VNC client disconnected: %1").arg(ip));
+        }
+    });
+
+    if (m_mcpServer) {
+        m_mcpServer->setVncServer(m_vncServer);
+    }
+
+    qCDebug(log_ui_mainwindow) << "VNC Server initialized";
+}
+
+bool MainWindow::startVncServer(quint16 portOverride)
+{
+    initVncServer();
+    if (!m_vncServer) return false;
+
+    GlobalSetting& s = GlobalSetting::instance();
+    const int port = portOverride > 0 ? static_cast<int>(portOverride) : s.getVncPort();
+    QHostAddress bind(s.getVncBindAddress());
+    if (bind.isNull()) {
+        bind = QHostAddress::Any;
+    }
+
+    const bool ok = m_vncServer->start(static_cast<quint16>(port), bind,
+                                       s.getVncPassword(), s.getVncFps(), s.getVncEncoding());
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(
+            ok ? QString("VNC server listening on port %1").arg(m_vncServer->port())
+               : QStringLiteral("VNC server failed to start"));
+    }
+    return ok;
+}
+
+void MainWindow::stopVncServer()
+{
+    if (!m_vncServer) return;
+    m_vncServer->stop();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("VNC server stopped"));
+    }
+}
+
+void MainWindow::onVncSettingsApplied()
+{
+    initVncServer();
+    if (!m_vncServer) return;
+
+    GlobalSetting& s = GlobalSetting::instance();
+    if (m_vncServer->isRunning()) {
+        m_vncServer->stop();
+    }
+    if (s.getVncEnabled()) {
+        startVncServer();
+    } else if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("VNC server disabled"));
+    }
 }
 
 void MainWindow::toggleMcpServer(bool enabled)
@@ -1028,6 +1104,9 @@ void MainWindow::configureSettings() {
         // Migrated from AdvancedSettingsDialog
         McpPage* mcpPage = settingDialog->getMcpPage();
         connect(mcpPage, &McpPage::mcpSettingsChanged, this, &MainWindow::onMcpSettingsApplied);
+
+        VncPage* vncPage = settingDialog->getVncPage();
+        connect(vncPage, &VncPage::vncSettingsChanged, this, &MainWindow::onVncSettingsApplied);
 
         FirmwarePage* firmwarePage = settingDialog->getFirmwarePage();
         connect(firmwarePage, &FirmwarePage::firmwareUpdateCompleted,

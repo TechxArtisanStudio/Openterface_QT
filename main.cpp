@@ -66,6 +66,7 @@
 
 // Stdio MCP transport support (headless mode for Claude Code)
 #include "server/mcp/mcpServer.h"
+#include "server/vnc/vncServer.h"
 #include "device/DeviceManager.h"
 #include "serial/SerialPortManager.h"
 #include "host/cameramanager.h"
@@ -283,6 +284,8 @@ int main(int argc, char *argv[])
     // Parse command-line arguments early
     bool skipEnvironmentCheck = false;
     bool autoStartMcp = false;
+    bool autoStartVnc = false;
+    int vncPort = 0;
     bool mcpStdioMode = false;
     int mcpSsePort = 0;  // 0 = disabled
     QString overrideBackend;
@@ -297,6 +300,20 @@ int main(int argc, char *argv[])
         } else if (strcmp(argv[i], "--mcp-start") == 0) {
             autoStartMcp = true;
             qWarning() << "Auto-start MCP Server flag detected";
+        } else if (strcmp(argv[i], "--vnc-start") == 0) {
+            autoStartVnc = true;
+            qWarning() << "Auto-start VNC Server flag detected";
+        } else if (strcmp(argv[i], "--vnc-port") == 0) {
+            if (i + 1 >= argc) {
+                qCritical() << "--vnc-port requires a port number argument";
+                return 1;
+            }
+            vncPort = atoi(argv[++i]);
+            if (vncPort <= 0 || vncPort > 65535) {
+                qCritical() << "Invalid --vnc-port value:" << argv[i];
+                return 1;
+            }
+            qWarning() << "VNC server on port" << vncPort;
         } else if (strcmp(argv[i], "--mcp-stdio") == 0) {
             mcpStdioMode = true;
             qWarning() << "MCP stdio transport mode detected";
@@ -542,6 +559,21 @@ int main(int argc, char *argv[])
         qCDebug(log_app_main) << "MCP server created";
         mcpServer->setCameraManager(cameraManager);
 
+        // Built-in VNC server (available to the MCP server_* tools; started on demand or --vnc-start)
+        VncServer* vncServer = new VncServer(&app);
+        vncServer->setCameraManager(cameraManager);
+        mcpServer->setVncServer(vncServer);
+        if (autoStartVnc) {
+            GlobalSetting& vncSettings = GlobalSetting::instance();
+            QHostAddress vncBind(vncSettings.getVncBindAddress());
+            if (vncBind.isNull()) vncBind = QHostAddress::Any;
+            const quint16 vncListenPort = static_cast<quint16>(vncPort > 0 ? vncPort : vncSettings.getVncPort());
+            if (!vncServer->start(vncListenPort, vncBind, vncSettings.getVncPassword(),
+                                  vncSettings.getVncFps(), vncSettings.getVncEncoding())) {
+                qWarning() << "Failed to auto-start VNC server on port" << vncListenPort;
+            }
+        }
+
         // Start stdio transport if requested
         if (mcpStdioMode) {
             qCDebug(log_app_main) << "Starting MCP stdio transport";
@@ -762,6 +794,33 @@ int main(int argc, char *argv[])
         });
     }
     
+    // Auto-start VNC Server if --vnc-start is given or Preferences -> VNC -> auto-start is enabled
+    if (autoStartVnc || GlobalSetting::instance().getVncEnabled()) {
+        const int capturedVncPort = vncPort;
+        QTimer::singleShot(1500, window, [window, capturedVncPort]() {
+            qInfo() << "Auto-starting VNC Server...";
+
+            const int maxWaitMs = 5000;
+            int waitedMs = 0;
+            while (waitedMs < maxWaitMs) {
+                if (window->getCameraManager() &&
+                    !window->getCameraManager()->getLatestOriginalFrame().isNull()) {
+                    break;
+                }
+                QThread::msleep(200);
+                waitedMs += 200;
+                QCoreApplication::processEvents();
+            }
+            if (waitedMs >= maxWaitMs) {
+                qWarning() << "Timeout waiting for camera frame before starting VNC server";
+            }
+
+            if (!window->startVncServer(static_cast<quint16>(capturedVncPort))) {
+                qWarning() << "Failed to auto-start VNC server";
+            }
+        });
+    }
+
     // Initialize GStreamer before Qt application
     #ifdef HAVE_GSTREAMER
     GError* gst_error = nullptr;

@@ -990,6 +990,58 @@ bool GlobalSetting::getMcpScreenToMarkdown() const {
 }
 
 // ============================================================================
+// VNC Server Settings
+// ============================================================================
+
+void GlobalSetting::setVncEnabled(bool enabled) {
+    m_settings.setValue("vnc/enabled", enabled);
+}
+
+bool GlobalSetting::getVncEnabled() const {
+    return m_settings.value("vnc/enabled", false).toBool();
+}
+
+void GlobalSetting::setVncPort(int port) {
+    m_settings.setValue("vnc/port", port);
+}
+
+int GlobalSetting::getVncPort() const {
+    return m_settings.value("vnc/port", 5900).toInt();
+}
+
+void GlobalSetting::setVncPassword(const QString& password) {
+    m_settings.setValue("vnc/password", password);
+}
+
+QString GlobalSetting::getVncPassword() const {
+    return m_settings.value("vnc/password", QString()).toString();
+}
+
+void GlobalSetting::setVncBindAddress(const QString& address) {
+    m_settings.setValue("vnc/bindAddress", address);
+}
+
+QString GlobalSetting::getVncBindAddress() const {
+    return m_settings.value("vnc/bindAddress", QStringLiteral("0.0.0.0")).toString();
+}
+
+void GlobalSetting::setVncFps(int fps) {
+    m_settings.setValue("vnc/fps", fps);
+}
+
+int GlobalSetting::getVncFps() const {
+    return m_settings.value("vnc/fps", 20).toInt();
+}
+
+void GlobalSetting::setVncEncoding(const QString& encoding) {
+    m_settings.setValue("vnc/encoding", encoding);
+}
+
+QString GlobalSetting::getVncEncoding() const {
+    return m_settings.value("vnc/encoding", QStringLiteral("auto")).toString();
+}
+
+// ============================================================================
 // AI Chat Settings
 // ============================================================================
 
