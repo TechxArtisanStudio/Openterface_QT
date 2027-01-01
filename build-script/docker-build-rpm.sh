@@ -44,6 +44,8 @@ esac
 
 # Debian/Ubuntu multiarch directory name (x86_64-linux-gnu, aarch64-linux-gnu, ...)
 MULTIARCH="$(uname -m)-linux-gnu"
+GST_EXTRA_PLUGIN_DIR="$(bash "$(dirname "${BASH_SOURCE[0]}")/provision-gst-nice-plugin.sh" "$(uname -m)" || true)"
+[ -d "${GST_EXTRA_PLUGIN_DIR}" ] || GST_EXTRA_PLUGIN_DIR="/nonexistent-gst-nice"
 
 # Copy build output and resources to SOURCES
 if [ ! -f "${BUILD}/openterfaceQT" ]; then
@@ -419,6 +421,8 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     "GSTPLUGIN_X265|GStreamer x265 codec|libgstx265.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_VIDEOPARSERSBAD|GStreamer video parsers (h264parse/h265parse)|libgstvideoparsersbad.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     # GStreamer WebRTC plugins (webrtcbin, ICE/DTLS/SRTP/RTP)
+    # GStreamer 1.20 webrtcbin requires nicesrc/nicesink from libgstnice.so.
+    "GSTPLUGIN_NICE|GStreamer ICE (libnice)|libgstnice.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR}|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_WEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_DTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_SRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"

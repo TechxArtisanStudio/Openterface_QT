@@ -31,6 +31,8 @@ mkdir -p "${PKG_ROOT}/usr/share/openterfaceQT/translations"
 VERSION="${VERSION:-0.0.1}"
 ARCH="${ARCH:-amd64}"
 UNAME_M=$(uname -m)
+GST_EXTRA_PLUGIN_DIR="$(bash "$(dirname "${BASH_SOURCE[0]}")/provision-gst-nice-plugin.sh" "${UNAME_M}" || true)"
+[ -d "${GST_EXTRA_PLUGIN_DIR}" ] || GST_EXTRA_PLUGIN_DIR="/nonexistent-gst-nice"
 if [ -z "${ARCH}" ]; then
   ARCH=$(dpkg --print-architecture 2>/dev/null || true)
   if [ -z "${ARCH}" ]; then
@@ -320,6 +322,8 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     "GSTPLUGIN_X265|GStreamer x265 codec|libgstx265.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_VIDEOPARSERSBAD|GStreamer video parsers (h264parse/h265parse)|libgstvideoparsersbad.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     # GStreamer WebRTC plugins (webrtcbin, ICE/DTLS/SRTP/RTP)
+    # GStreamer 1.20 webrtcbin requires nicesrc/nicesink from libgstnice.so.
+    "GSTPLUGIN_NICE|GStreamer ICE (libnice)|libgstnice.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR} /usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_WEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_DTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_SRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"

@@ -30,6 +30,8 @@ case "${ARCH}" in
     x86_64|amd64) APPIMAGE_ARCH=x86_64;;
     *) APPIMAGE_ARCH=${ARCH};;
 esac
+GST_EXTRA_PLUGIN_DIR="$(bash "$(dirname "${BASH_SOURCE[0]}")/provision-gst-nice-plugin.sh" "${ARCH}" || true)"
+[ -d "${GST_EXTRA_PLUGIN_DIR}" ] || GST_EXTRA_PLUGIN_DIR="/nonexistent-gst-nice"
 
 # Create build directory
 mkdir -p "${BUILD_DIR}" "${APPIMAGE_DIR}"
@@ -265,6 +267,8 @@ declare -a APPIMAGE_LIBRARY_CONFIGS=(
     "GSTX265|GStreamer x265 codec|libgstx265.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
     "GSTVIDEOPARSERSBAD|GStreamer video parsers (h264parse/h265parse)|libgstvideoparsersbad.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
     # GStreamer WebRTC plugins (webrtcbin, ICE/DTLS/SRTP/RTP)
+    # GStreamer 1.20 webrtcbin requires nicesrc/nicesink from libgstnice.so.
+    "GSTNICEPLUGIN|GStreamer ICE (libnice)|libgstnice.so|WARNING|gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR} /opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
     "GSTWEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
     "GSTDTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
     "GSTSRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
