@@ -67,6 +67,7 @@
 // Stdio MCP transport support (headless mode for Claude Code)
 #include "server/mcp/mcpServer.h"
 #include "server/vnc/vncServer.h"
+#include "server/webrtc/webRtcServer.h"
 #include "device/DeviceManager.h"
 #include "serial/SerialPortManager.h"
 #include "host/cameramanager.h"
@@ -286,6 +287,8 @@ int main(int argc, char *argv[])
     bool autoStartMcp = false;
     bool autoStartVnc = false;
     int vncPort = 0;
+    bool autoStartWebRtc = false;
+    int webRtcPort = 0;
     bool mcpStdioMode = false;
     int mcpSsePort = 0;  // 0 = disabled
     QString overrideBackend;
@@ -314,6 +317,20 @@ int main(int argc, char *argv[])
                 return 1;
             }
             qWarning() << "VNC server on port" << vncPort;
+        } else if (strcmp(argv[i], "--webrtc-start") == 0) {
+            autoStartWebRtc = true;
+            qWarning() << "Auto-start WebRTC Server flag detected";
+        } else if (strcmp(argv[i], "--webrtc-port") == 0) {
+            if (i + 1 >= argc) {
+                qCritical() << "--webrtc-port requires a port number argument";
+                return 1;
+            }
+            webRtcPort = atoi(argv[++i]);
+            if (webRtcPort <= 0 || webRtcPort > 65535) {
+                qCritical() << "Invalid --webrtc-port value:" << argv[i];
+                return 1;
+            }
+            qWarning() << "WebRTC server on port" << webRtcPort;
         } else if (strcmp(argv[i], "--mcp-stdio") == 0) {
             mcpStdioMode = true;
             qWarning() << "MCP stdio transport mode detected";
@@ -574,6 +591,29 @@ int main(int argc, char *argv[])
             }
         }
 
+        // Built-in WebRTC server (server_* MCP tools; started on demand or --webrtc-start)
+        WebRtcServer* webRtcServer = new WebRtcServer(&app);
+        webRtcServer->setCameraManager(cameraManager);
+        mcpServer->setWebRtcServer(webRtcServer);
+        if (autoStartWebRtc) {
+            GlobalSetting& ws = GlobalSetting::instance();
+            WebRtcServerConfig wcfg;
+            wcfg.bindAddress = ws.getWebRtcBindAddress();
+            if (wcfg.bindAddress.isEmpty()) wcfg.bindAddress = QStringLiteral("0.0.0.0");
+            wcfg.port = static_cast<quint16>(webRtcPort > 0 ? webRtcPort : ws.getWebRtcPort());
+            wcfg.accessToken = ws.getWebRtcAccessToken();
+            wcfg.fps = ws.getWebRtcFps();
+            wcfg.width = ws.getWebRtcWidth();
+            wcfg.height = ws.getWebRtcHeight();
+            wcfg.bitrateKbps = ws.getWebRtcBitrateKbps();
+            wcfg.encoder = ws.getWebRtcEncoder();
+            wcfg.hardwareH264 = ws.getWebRtcHardwareH264();
+            wcfg.stunServer = ws.getWebRtcStunServer();
+            if (!webRtcServer->start(wcfg)) {
+                qWarning() << "Failed to auto-start WebRTC server on port" << wcfg.port;
+            }
+        }
+
         // Start stdio transport if requested
         if (mcpStdioMode) {
             qCDebug(log_app_main) << "Starting MCP stdio transport";
@@ -817,6 +857,17 @@ int main(int argc, char *argv[])
 
             if (!window->startVncServer(static_cast<quint16>(capturedVncPort))) {
                 qWarning() << "Failed to auto-start VNC server";
+            }
+        });
+    }
+
+    // Auto-start WebRTC server if --webrtc-start is given or Preferences -> WebRTC -> auto-start is enabled
+    if (autoStartWebRtc || GlobalSetting::instance().getWebRtcEnabled()) {
+        const int capturedWebRtcPort = webRtcPort;
+        QTimer::singleShot(1500, window, [window, capturedWebRtcPort]() {
+            qInfo() << "Auto-starting WebRTC Server...";
+            if (!window->startWebRtcServer(static_cast<quint16>(capturedWebRtcPort))) {
+                qWarning() << "Failed to auto-start WebRTC server";
             }
         });
     }

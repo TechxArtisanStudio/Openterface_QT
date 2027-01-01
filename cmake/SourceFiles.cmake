@@ -181,6 +181,8 @@ set(SERVER_SOURCES
     server/vnc/vncPixelFormat.h
     server/vnc/vncConstants.h
     server/vnc/d3des.c server/vnc/d3des.h
+    server/webrtc/webRtcServer.cpp server/webrtc/webRtcServer.h
+    server/webrtc/webRtcSignalingServer.cpp server/webrtc/webRtcSignalingServer.h
 )
 
 # Target sources
@@ -339,6 +341,8 @@ set(UI_PREFERENCES_SOURCES
     ui/preferences/audiopage.cpp ui/preferences/audiopage.h
     ui/preferences/mcppage.cpp ui/preferences/mcppage.h
     ui/preferences/vncpage.cpp ui/preferences/vncpage.h
+    ui/preferences/webrtcpage.cpp ui/preferences/webrtcpage.h
+    ui/preferences/rustdeskpage.cpp ui/preferences/rustdeskpage.h
     ui/preferences/targetcontrolpage.cpp ui/preferences/targetcontrolpage.h
     ui/preferences/edidconfigpage.cpp ui/preferences/edidconfigpage.h
 )

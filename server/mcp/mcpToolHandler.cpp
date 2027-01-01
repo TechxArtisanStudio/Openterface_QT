@@ -28,6 +28,8 @@
 #include "host/HostManager.h"
 #include "ui/globalsetting.h"
 #include "host/cameramanager.h"
+#include "server/webrtc/webRtcServer.h"
+#include "server/rustdesk/rustDeskServer.h"
 #include "host/backend/ffmpegbackendhandler.h"
 #include "target/MouseManager.h"
 #include "target/KeyboardManager.h"
@@ -152,6 +154,16 @@ void McpToolHandler::setDeviceCoordinator(DeviceCoordinator* coordinator)
 void McpToolHandler::setVncServer(VncServer* vncServer)
 {
     m_vncServer = vncServer;
+}
+
+void McpToolHandler::setWebRtcServer(WebRtcServer* webRtcServer)
+{
+    m_webRtcServer = webRtcServer;
+}
+
+void McpToolHandler::setRustDeskServer(RustDeskServer* rustDeskServer)
+{
+    m_rustDeskServer = rustDeskServer;
 }
 
 // ---------------------------------------------------------------------------

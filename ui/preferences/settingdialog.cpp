@@ -73,6 +73,8 @@ SettingDialog::SettingDialog(CameraManager *cameraManager, QWidget *parent)
     , videoPage(new VideoPage(cameraManager, this))
     , mcpPage(new McpPage(this))
     , vncPage(new VncPage(this))
+    , webRtcPage(new WebRtcPage(this))
+    , rustDeskPage(new RustDeskPage(this))
     , targetControlPage(new TargetControlPage(this))
     , firmwarePage(new FirmwarePage(this))
     , controlChipFirmwarePage(new ControlChipFirmwarePage(this))
@@ -85,7 +87,7 @@ SettingDialog::SettingDialog(CameraManager *cameraManager, QWidget *parent)
 {
     // Initialize the list of settings pages for dirty-checking
     m_pages << logPage << videoPage << qobject_cast<PreferencePageBase*>(audioPage)
-            << targetControlPage << mcpPage << vncPage
+            << targetControlPage << mcpPage << vncPage << webRtcPage << rustDeskPage
             << qobject_cast<PreferencePageBase*>(toolsSettingsPage)
             << qobject_cast<PreferencePageBase*>(chatSettingsPage);
 
@@ -109,6 +111,8 @@ SettingDialog::SettingDialog(CameraManager *cameraManager, QWidget *parent)
     targetControlPage->initHardwareSetting();
     mcpPage->initMcpSettings();
     vncPage->initVncSettings();
+    webRtcPage->initWebRtcSettings();
+    rustDeskPage->initRustDeskSettings();
 
     // Force clear dirty state after all init - some widget signals may fire during init
     for (auto *page : m_pages) {
@@ -151,6 +155,8 @@ void SettingDialog::createSettingTree() {
         tr("EDID Configuration"),   // 6
         tr("Virtual Keyboard"),     // 7
         tr("VNC"),                  // 8
+        tr("WebRTC"),               // 9
+        tr("RustDesk"),             // 10
     };
 
     for (const QString &name : topLevelNames) {
@@ -165,9 +171,9 @@ void SettingDialog::createSettingTree() {
 
     // AI sub-items
     QStringList aiSubItems = {
-        tr("MCP"),      // 9
-        tr("Tools"),    // 10
-        tr("Chat")      // 11
+        tr("MCP"),      // 11
+        tr("Tools"),    // 12
+        tr("Chat")      // 13
     };
 
     for (const QString &name : aiSubItems) {
@@ -199,7 +205,9 @@ void SettingDialog::createPages() {
     addScrollablePage(edidConfigPage);
     addScrollablePage(virtualKeyboardPage);
     addScrollablePage(vncPage);   // index 8 - keep in sync with changePage()
-    addScrollablePage(mcpPage);   // index 9
+    addScrollablePage(webRtcPage);   // index 9
+    addScrollablePage(rustDeskPage); // index 10
+    addScrollablePage(mcpPage);   // index 11
     addScrollablePage(toolsSettingsPage);
     addScrollablePage(chatSettingsPage);
 }
@@ -237,10 +245,12 @@ void SettingDialog::changePage(QTreeWidgetItem *current, QTreeWidgetItem *previo
     else if (itemText == tr("EDID Configuration")) newPageIndex = 6;
     else if (itemText == tr("Virtual Keyboard")) newPageIndex = 7;
     else if (itemText == tr("VNC")) newPageIndex = 8;
+    else if (itemText == tr("WebRTC")) newPageIndex = 9;
+    else if (itemText == tr("RustDesk")) newPageIndex = 10;
     // AI sub-items
-    else if (itemText == tr("MCP")) newPageIndex = 9;
-    else if (itemText == tr("Tools")) newPageIndex = 10;
-    else if (itemText == tr("Chat")) newPageIndex = 11;
+    else if (itemText == tr("MCP")) newPageIndex = 11;
+    else if (itemText == tr("Tools")) newPageIndex = 12;
+    else if (itemText == tr("Chat")) newPageIndex = 13;
     else if (itemText == tr("AI")) {
         // If user clicks on the parent "AI" item, select the first child (MCP)
         QTreeWidgetItem *firstChild = current->child(0);
@@ -292,6 +302,14 @@ VncPage* SettingDialog::getVncPage() {
     return vncPage;
 }
 
+WebRtcPage* SettingDialog::getWebRtcPage() {
+    return webRtcPage;
+}
+
+RustDeskPage* SettingDialog::getRustDeskPage() {
+    return rustDeskPage;
+}
+
 FirmwarePage* SettingDialog::getFirmwarePage() {
     return firmwarePage;
 }
@@ -339,8 +357,10 @@ QStringList SettingDialog::dirtyPageNames() const
         tr("Target Control"),       // 3: targetControlPage
         tr("MCP"),                  // 4: mcpPage
         tr("VNC"),                  // 5: vncPage
-        tr("Tools"),                // 6: toolsSettingsPage
-        tr("Chat")                  // 7: chatSettingsPage
+        tr("WebRTC"),               // 6: webRtcPage
+        tr("RustDesk"),             // 7: rustDeskPage
+        tr("Tools"),                // 8: toolsSettingsPage
+        tr("Chat")                  // 9: chatSettingsPage
     };
 
     for (int i = 0; i < m_pages.size() && i < pageNames.size(); ++i) {

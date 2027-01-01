@@ -259,6 +259,8 @@ void MainWindow::initMcpServer()
     // Make the built-in VNC server reachable from MCP (server_status/start/stop)
     initVncServer();
     m_mcpServer->setVncServer(m_vncServer);
+    initWebRtcServer();
+    m_mcpServer->setWebRtcServer(m_webRtcServer);
 
     // Also set CameraManager on SharedToolExecutor so detect_cursor works via MCP
     SharedToolExecutor::instance().setCameraManager(m_cameraManager);
@@ -350,6 +352,86 @@ void MainWindow::onVncSettingsApplied()
         startVncServer();
     } else if (m_statusBarManager) {
         m_statusBarManager->setStatusUpdate(QStringLiteral("VNC server disabled"));
+    }
+}
+
+void MainWindow::initWebRtcServer()
+{
+    if (m_webRtcServer) return;
+
+    m_webRtcServer = new WebRtcServer(this);
+    m_webRtcServer->setCameraManager(m_cameraManager);
+
+    connect(m_webRtcServer, &WebRtcServer::logMessage, this, [this](const QString& msg) {
+        qCInfo(log_ui_mainwindow) << "[WebRTC]" << msg;
+    });
+    connect(m_webRtcServer, &WebRtcServer::clientConnected, this, [this]() {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC client connected"));
+        }
+    });
+    connect(m_webRtcServer, &WebRtcServer::clientDisconnected, this, [this]() {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC client disconnected"));
+        }
+    });
+
+    if (m_mcpServer) {
+        m_mcpServer->setWebRtcServer(m_webRtcServer);
+    }
+
+    qCDebug(log_ui_mainwindow) << "WebRTC Server initialized";
+}
+
+bool MainWindow::startWebRtcServer(quint16 portOverride)
+{
+    initWebRtcServer();
+    if (!m_webRtcServer) return false;
+
+    GlobalSetting& s = GlobalSetting::instance();
+    WebRtcServerConfig cfg;
+    cfg.bindAddress = s.getWebRtcBindAddress();
+    if (cfg.bindAddress.isEmpty()) cfg.bindAddress = QStringLiteral("0.0.0.0");
+    cfg.port = static_cast<quint16>(portOverride > 0 ? portOverride : s.getWebRtcPort());
+    cfg.accessToken = s.getWebRtcAccessToken();
+    cfg.fps = s.getWebRtcFps();
+    cfg.width = s.getWebRtcWidth();
+    cfg.height = s.getWebRtcHeight();
+    cfg.bitrateKbps = s.getWebRtcBitrateKbps();
+    cfg.encoder = s.getWebRtcEncoder();
+    cfg.hardwareH264 = s.getWebRtcHardwareH264();
+    cfg.stunServer = s.getWebRtcStunServer();
+
+    const bool ok = m_webRtcServer->start(cfg);
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(
+            ok ? QString("WebRTC server listening on port %1").arg(m_webRtcServer->port())
+               : QStringLiteral("WebRTC server failed to start"));
+    }
+    return ok;
+}
+
+void MainWindow::stopWebRtcServer()
+{
+    if (!m_webRtcServer) return;
+    m_webRtcServer->stop();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC server stopped"));
+    }
+}
+
+void MainWindow::onWebRtcSettingsApplied()
+{
+    initWebRtcServer();
+    if (!m_webRtcServer) return;
+
+    if (m_webRtcServer->isRunning()) {
+        m_webRtcServer->stop();
+    }
+    if (GlobalSetting::instance().getWebRtcEnabled()) {
+        startWebRtcServer();
+    } else if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC server disabled"));
     }
 }
 
@@ -1116,6 +1198,9 @@ void MainWindow::configureSettings() {
 
         VncPage* vncPage = settingDialog->getVncPage();
         connect(vncPage, &VncPage::vncSettingsChanged, this, &MainWindow::onVncSettingsApplied);
+
+        WebRtcPage* webRtcPage = settingDialog->getWebRtcPage();
+        connect(webRtcPage, &WebRtcPage::webRtcSettingsChanged, this, &MainWindow::onWebRtcSettingsApplied);
 
         FirmwarePage* firmwarePage = settingDialog->getFirmwarePage();
         connect(firmwarePage, &FirmwarePage::firmwareUpdateCompleted,

@@ -68,6 +68,7 @@
 #include "server/tcpServer.h"
 #include "server/mcp/mcpServer.h"
 #include "server/vnc/vncServer.h"
+#include "server/webrtc/webRtcServer.h"
 
 #include <QAudioInput>
 #include <QAudioOutput>
@@ -390,6 +391,9 @@ private:
     // --- VNC Server ---
     VncServer *m_vncServer = nullptr;
 
+    // --- WebRTC Server ---
+    WebRtcServer *m_webRtcServer = nullptr;
+
     // --- AI Chat Window ---
     class ChatWindow *m_chatWindow = nullptr;
     bool m_chatWindowWasVisibleBeforeMaximize = false;
@@ -409,16 +413,21 @@ public:
 public:
     McpServer* getMcpServer() { return m_mcpServer; }
     VncServer* getVncServer() { return m_vncServer; }
+    WebRtcServer* getWebRtcServer() { return m_webRtcServer; }
 
     void initMcpServer();
     void initVncServer();
     bool startVncServer(quint16 portOverride = 0);
     void stopVncServer();
+    void initWebRtcServer();
+    bool startWebRtcServer(quint16 portOverride = 0);
+    void stopWebRtcServer();
 
 public slots:
     void toggleMcpServer(bool enabled);
     void onMcpSettingsApplied();
     void onVncSettingsApplied();
+    void onWebRtcSettingsApplied();
     void toggleChatWindow(bool visible);
     bool isChatWindowVisible() const;
 

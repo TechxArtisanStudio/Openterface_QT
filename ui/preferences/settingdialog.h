@@ -46,6 +46,8 @@
 #include "controlchipfirmwarepage.h"
 #include "mcppage.h"
 #include "vncpage.h"
+#include "webrtcpage.h"
+#include "rustdeskpage.h"
 #include "edidconfigpage.h"
 #include "preferencepagebase.h"
 #include <QMessageBox>
@@ -79,6 +81,8 @@ public:
     LogPage* getLogPage();
     McpPage* getMcpPage();
     VncPage* getVncPage();
+    WebRtcPage* getWebRtcPage();
+    RustDeskPage* getRustDeskPage();
     FirmwarePage* getFirmwarePage();
     VirtualKeyboardPage* getVirtualKeyboardPage();
 
@@ -98,6 +102,8 @@ private:
     VideoPage *videoPage;
     McpPage *mcpPage;
     VncPage *vncPage;
+    WebRtcPage *webRtcPage;
+    RustDeskPage *rustDeskPage;
     TargetControlPage *targetControlPage;
     FirmwarePage *firmwarePage;
     ControlChipFirmwarePage *controlChipFirmwarePage;

@@ -36,6 +36,8 @@ class ASTNode;
 class ScreenAnalyzer;
 class DeviceCoordinator;
 class VncServer;
+class WebRtcServer;
+class RustDeskServer;
 
 class McpToolHandler : public QObject {
     Q_OBJECT
@@ -52,6 +54,10 @@ public:
     void setDeviceCoordinator(DeviceCoordinator* coordinator);
     // Built-in VNC server (server_status / server_start / server_stop tools).
     void setVncServer(VncServer* vncServer);
+    // Built-in WebRTC server (server_status / server_start / server_stop tools).
+    void setWebRtcServer(WebRtcServer* webRtcServer);
+    // Built-in RustDesk-compatible server.
+    void setRustDeskServer(RustDeskServer* rustDeskServer);
 
     /** Return all tool definitions for "tools/list". */
     QJsonArray listTools() const;
@@ -69,6 +75,8 @@ private:
     DeviceCoordinator* m_deviceCoordinator = nullptr;
     ScriptExecutor* m_scriptExecutor = nullptr;
     VncServer* m_vncServer = nullptr;
+    WebRtcServer* m_webRtcServer = nullptr;
+    RustDeskServer* m_rustDeskServer = nullptr;
     ScreenAnalyzer* m_screenAnalyzer = nullptr;
 
     // --- Individual tool implementations ---
