@@ -2278,6 +2278,9 @@ QJsonObject McpToolHandler::toolServerStart(const QJsonObject& args)
         }
 
         const bool wasRunning = m_rustDeskServer->isRunning();
+        if (wasRunning) {
+            m_rustDeskServer->stop();
+        }
         if (!m_rustDeskServer->start(cfg)) {
             return errorResult(QString("Failed to start RustDesk server on %1:%2")
                                    .arg(cfg.bindAddress).arg(cfg.port));

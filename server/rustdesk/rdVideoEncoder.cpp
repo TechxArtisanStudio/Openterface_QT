@@ -24,6 +24,7 @@
 #include "rdCodecNegotiator.h"
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QLoggingCategory>
 #include <QStringList>
@@ -34,6 +35,7 @@ Q_LOGGING_CATEGORY(lcRdVideo, "opf.server.rustdesk.video")
 
 #ifdef HAVE_GSTREAMER
 #include <gst/gst.h>
+
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
 #include <gst/video/video-event.h>
@@ -230,39 +232,156 @@ bool VideoEncoder::start(QString* error)
         return false;
     }
 
-    QString lastError;
-    for (const QString& enc : candidates) {
+    struct Built {
+        GstElement* pipeline = nullptr;
+        GstElement* appsrc = nullptr;
+        GstElement* appsink = nullptr;
+        GstElement* encoder = nullptr;
+    };
+
+    auto buildNoSignal = [&](const QString& enc, QString* err) -> Built {
+        Built b;
         const QString desc = chainDescription(m_codec, enc, d->width, d->height, d->fps,
                                               d->bitrate, d->gopFrames);
-        if (desc.isEmpty()) continue;
-        GError* err = nullptr;
-        GstElement* pipeline = gst_parse_launch(desc.toUtf8().constData(), &err);
-        if (!pipeline) {
-            lastError = err ? QString::fromUtf8(err->message) : QStringLiteral("parse error");
-            if (err) g_error_free(err);
-            qCWarning(lcRdVideo) << "encoder" << enc << "pipeline parse failed:" << lastError;
-            continue;
+        if (desc.isEmpty()) {
+            if (err) *err = QStringLiteral("unsupported encoder chain");
+            return b;
         }
-        if (err) g_error_free(err);
-        GstElement* appsrc = gst_bin_get_by_name(GST_BIN(pipeline), "src");
-        GstElement* appsink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
-        GstElement* encoder = gst_bin_get_by_name(GST_BIN(pipeline), enc.toUtf8().constData());
-        if (!appsrc || !appsink) {
-            if (appsrc) gst_object_unref(appsrc);
-            if (appsink) gst_object_unref(appsink);
-            if (encoder) gst_object_unref(encoder);
-            gst_element_set_state(pipeline, GST_STATE_NULL);
-            gst_object_unref(pipeline);
-            lastError = QStringLiteral("pipeline elements not found");
-            continue;
+        GError* gerr = nullptr;
+        b.pipeline = gst_parse_launch(desc.toUtf8().constData(), &gerr);
+        if (!b.pipeline) {
+            if (err) *err = gerr ? QString::fromUtf8(gerr->message) : QStringLiteral("parse error");
+            if (gerr) g_error_free(gerr);
+            return b;
         }
-        if (!encoder) encoder = nullptr;
+        if (gerr) g_error_free(gerr);
+        b.appsrc = gst_bin_get_by_name(GST_BIN(b.pipeline), "src");
+        b.appsink = gst_bin_get_by_name(GST_BIN(b.pipeline), "sink");
+        b.encoder = gst_bin_get_by_name(GST_BIN(b.pipeline), enc.toUtf8().constData());
+        if (!b.encoder) b.encoder = nullptr;
+        if (!b.appsrc || !b.appsink) {
+            if (b.appsrc) gst_object_unref(b.appsrc);
+            if (b.appsink) gst_object_unref(b.appsink);
+            if (b.encoder) gst_object_unref(b.encoder);
+            if (b.pipeline) {
+                gst_element_set_state(b.pipeline, GST_STATE_NULL);
+                gst_object_unref(b.pipeline);
+            }
+            if (err) *err = QStringLiteral("pipeline elements not found");
+            return Built();
+        }
+        gst_app_sink_set_emit_signals(GST_APP_SINK(b.appsink), TRUE);
+        gst_app_sink_set_max_buffers(GST_APP_SINK(b.appsink), 1);
+        gst_app_sink_set_drop(GST_APP_SINK(b.appsink), TRUE);
+        g_object_set(b.appsink, "sync", FALSE, nullptr);
+        return b;
+    };
 
-        gst_app_sink_set_emit_signals(GST_APP_SINK(appsink), TRUE);
-        gst_app_sink_set_max_buffers(GST_APP_SINK(appsink), 1);
-        gst_app_sink_set_drop(GST_APP_SINK(appsink), TRUE);
-        g_object_set(appsink, "sync", FALSE, nullptr);
-        g_signal_connect(appsink, "new-sample", G_CALLBACK(+[](GstAppSink* sink, gpointer userData) -> GstFlowReturn {
+    auto destroyBuilt = [](Built& b, gpointer cbData) {
+        if (b.appsink) g_signal_handlers_disconnect_by_data(b.appsink, cbData);
+        if (b.pipeline) {
+            gst_element_set_state(b.pipeline, GST_STATE_NULL);
+            gst_object_unref(b.pipeline);
+        }
+        if (b.appsrc) gst_object_unref(b.appsrc);
+        if (b.appsink) gst_object_unref(b.appsink);
+        if (b.encoder) gst_object_unref(b.encoder);
+        b = Built();
+    };
+
+    QString lastError;
+    for (const QString& enc : candidates) {
+        // ---- self-test candidate with a tiny synthetic stream ----------------
+        // Hardware encoders (v4l2h264enc on some Pi kernels) report PLAYING and
+        // then fail asynchronously on the first buffer. Probe with a throwaway
+        // pipeline so a broken candidate falls through to the next encoder
+        // instead of silently producing no video.
+        QString buildErr;
+        Built probe = buildNoSignal(enc, &buildErr);
+        if (!probe.pipeline) {
+            lastError = QStringLiteral("encoder %1: %2").arg(enc, buildErr);
+            qCWarning(lcRdVideo).noquote() << lastError;
+            continue;
+        }
+        std::atomic<bool> probeOk{false};
+        g_signal_connect(probe.appsink, "new-sample", G_CALLBACK(+[](GstAppSink* sink, gpointer userData) -> GstFlowReturn {
+            GstSample* sample = gst_app_sink_pull_sample(sink);
+            if (sample) {
+                static_cast<std::atomic<bool>*>(userData)->store(true);
+                gst_sample_unref(sample);
+            }
+            return GST_FLOW_OK;
+        }), &probeOk);
+        if (gst_element_set_state(probe.pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+            destroyBuilt(probe, &probeOk);
+            lastError = QStringLiteral("encoder %1 failed to start").arg(enc);
+            qCWarning(lcRdVideo).noquote() << lastError;
+            continue;
+        }
+        {
+            const int pw = 320, ph = 240;
+            QImage img(pw, ph, QImage::Format_RGB888);
+            img.fill(Qt::black);
+            GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGB",
+                                                "width", G_TYPE_INT, pw, "height", G_TYPE_INT, ph,
+                                                "framerate", GST_TYPE_FRACTION, d->fps, 1, nullptr);
+            gst_app_src_set_caps(GST_APP_SRC(probe.appsrc), caps);
+            gst_caps_unref(caps);
+            const gsize size = static_cast<gsize>(pw) * ph * 3;
+            const GstClockTime frameDur = gst_util_uint64_scale(GST_SECOND, 1, d->fps);
+            for (int i = 0; i < 4; ++i) {
+                GstBuffer* buf = gst_buffer_new_allocate(nullptr, size, nullptr);
+                if (!buf) break;
+                GstMapInfo map;
+                if (gst_buffer_map(buf, &map, GST_MAP_WRITE)) {
+                    memcpy(map.data, img.constBits(), size);
+                    gst_buffer_unmap(buf, &map);
+                }
+                GST_BUFFER_PTS(buf) = static_cast<GstClockTime>(i) * frameDur;
+                GST_BUFFER_DURATION(buf) = frameDur;
+                gst_app_src_push_buffer(GST_APP_SRC(probe.appsrc), buf);
+            }
+        }
+        QString probeError;
+        GstBus* bus = gst_element_get_bus(probe.pipeline);
+        QElapsedTimer probeTimer;
+        probeTimer.start();
+        while (probeTimer.elapsed() < 2000 && !probeOk.load()) {
+            if (!bus) break;
+            GstMessage* m = gst_bus_timed_pop_filtered(
+                bus, 50 * GST_MSECOND, static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+            if (!m) continue;
+            if (GST_MESSAGE_TYPE(m) == GST_MESSAGE_ERROR) {
+                GError* gerr = nullptr;
+                gchar* dbg = nullptr;
+                gst_message_parse_error(m, &gerr, &dbg);
+                probeError = gerr ? QString::fromUtf8(gerr->message) : QStringLiteral("pipeline error");
+                if (gerr) g_error_free(gerr);
+                if (dbg) g_free(dbg);
+            } else {
+                probeError = QStringLiteral("pipeline reached EOS");
+            }
+            gst_message_unref(m);
+            break;
+        }
+        if (bus) gst_object_unref(bus);
+        const bool ok = probeOk.load();
+        destroyBuilt(probe, &probeOk);
+        if (!ok) {
+            lastError = QStringLiteral("encoder %1 failed self-test: %2")
+                            .arg(enc, probeError.isEmpty() ? QStringLiteral("no output") : probeError);
+            qCWarning(lcRdVideo).noquote() << lastError;
+            continue;
+        }
+
+        // ---- real streaming pipeline ------------------------------------------
+        Built real = buildNoSignal(enc, &buildErr);
+        if (!real.pipeline) {
+            lastError = QStringLiteral("encoder %1: %2").arg(enc, buildErr);
+            qCWarning(lcRdVideo).noquote() << lastError;
+            continue;
+        }
+        g_signal_connect(real.appsink, "new-sample", G_CALLBACK(+[](GstAppSink* sink, gpointer userData) -> GstFlowReturn {
             VideoEncoder* self = static_cast<VideoEncoder*>(userData);
             if (!self) return GST_FLOW_OK;
             GstSample* sample = gst_app_sink_pull_sample(sink);
@@ -289,24 +408,17 @@ bool VideoEncoder::start(QString* error)
             gst_sample_unref(sample);
             return GST_FLOW_OK;
         }), this);
-
-        const GstStateChangeReturn ret = gst_element_set_state(pipeline, GST_STATE_PLAYING);
-        if (ret == GST_STATE_CHANGE_FAILURE) {
-            g_signal_handlers_disconnect_by_data(appsink, this);
-            gst_object_unref(appsrc);
-            gst_object_unref(appsink);
-            if (encoder) gst_object_unref(encoder);
-            gst_element_set_state(pipeline, GST_STATE_NULL);
-            gst_object_unref(pipeline);
+        if (gst_element_set_state(real.pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+            destroyBuilt(real, this);
             lastError = QStringLiteral("encoder %1 failed to start").arg(enc);
-            qCWarning(lcRdVideo) << lastError;
+            qCWarning(lcRdVideo).noquote() << lastError;
             continue;
         }
 
-        d->pipeline = pipeline;
-        d->appsrc = appsrc;
-        d->appsink = appsink;
-        d->encoder = encoder; // may be null if element name lookup failed; not required
+        d->pipeline = real.pipeline;
+        d->appsrc = real.appsrc;
+        d->appsink = real.appsink;
+        d->encoder = real.encoder; // may be null if element name lookup failed; not required
         d->encoderName = enc;
         d->hasCaps = false;
         d->capsWidth = 0;
