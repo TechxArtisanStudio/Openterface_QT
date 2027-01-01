@@ -50,29 +50,69 @@ MIRROR_BASES=(
     "https://mirrors.tuna.tsinghua.edu.cn/${POOL}"
     "https://mirrors.ustc.edu.cn/${POOL}"
     "https://mirrors.aliyun.com/${POOL}"
+    "http://mirrors.tuna.tsinghua.edu.cn/${POOL}"
+    "http://mirrors.ustc.edu.cn/${POOL}"
+    "http://mirrors.aliyun.com/${POOL}"
     "${PORTS_BASE}"
 )
 
 TMPDIR="$(mktemp -d)"
 TMPDEB="${TMPDIR}/${DEB_NAME}"
 downloaded=0
+dl_errors=""
 for base in "${MIRROR_BASES[@]}"; do
     url="${base}/${SUBDIR}/${DEB_NAME}"
     if command -v curl >/dev/null 2>&1; then
-        if curl -fsSL --connect-timeout 10 --max-time 90 -o "${TMPDEB}" "${url}" >/dev/null 2>&1; then
+        if curl -fsSLk --connect-timeout 10 --max-time 90 -o "${TMPDEB}" "${url}" 2>/dev/null; then
             downloaded=1
             break
         fi
+        dl_errors="${dl_errors} curl(${url})=$?"
     elif command -v wget >/dev/null 2>&1; then
-        if wget -q -T 15 -t 1 -O "${TMPDEB}" "${url}" >/dev/null 2>&1; then
+        if wget -q --no-check-certificate -T 15 -t 1 -O "${TMPDEB}" "${url}" >/dev/null 2>&1; then
             downloaded=1
             break
         fi
+        dl_errors="${dl_errors} wget(${url})=$?"
+    elif command -v python3 >/dev/null 2>&1; then
+        if python3 - "${url}" "${TMPDEB}" 2>/dev/null <<'PY'
+import ssl, sys, urllib.request
+url, out = sys.argv[1], sys.argv[2]
+ctx = ssl._create_unverified_context()
+with urllib.request.urlopen(url, timeout=30, context=ctx) as r, open(out, "wb") as f:
+    f.write(r.read())
+PY
+        then
+            downloaded=1
+            break
+        fi
+        dl_errors="${dl_errors} python(${url})=$?"
+    else
+        dl_errors="${dl_errors} no-downloader"
+        break
     fi
 done
 
+if [ "${downloaded}" != "1" ] && command -v python3 >/dev/null 2>&1; then
+    for base in "${MIRROR_BASES[@]}"; do
+        url="${base}/${SUBDIR}/${DEB_NAME}"
+        if python3 - "${url}" "${TMPDEB}" 2>/dev/null <<'PY'
+import ssl, sys, urllib.request
+url, out = sys.argv[1], sys.argv[2]
+ctx = ssl._create_unverified_context()
+with urllib.request.urlopen(url, timeout=30, context=ctx) as r, open(out, "wb") as f:
+    f.write(r.read())
+PY
+        then
+            downloaded=1
+            break
+        fi
+        dl_errors="${dl_errors} python(${url})=$?"
+    done
+fi
+
 if [ "${downloaded}" != "1" ]; then
-    fmt_log "failed to download ${DEB_NAME} from all mirrors"
+    fmt_log "failed to download ${DEB_NAME} from all mirrors:${dl_errors}"
     rm -rf "${TMPDIR}"
     echo "${FALLBACK}"
     exit 0
