@@ -29,6 +29,7 @@
 #include "target/MouseManager.h"
 #include "server/vnc/vncKeyMap.h"
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -43,6 +44,7 @@ Q_LOGGING_CATEGORY(lcWebRtc, "opf.server.webrtc")
 #ifdef HAVE_GSTREAMER
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
+#include <gst/app/gstappsink.h>
 #include <gst/sdp/gstsdpmessage.h>
 #include <gst/sdp/gstsdp.h>
 
@@ -385,7 +387,7 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
     const int gop = qMax(1, fps * 3);
     const int bps = qMax(100, cfg.bitrateKbps) * 1000;
     QString desc;
-    desc += QStringLiteral("appsrc name=videosrc is-live=true format=time block=true max-bytes=4000000 ");
+    desc += QStringLiteral("appsrc name=videosrc is-live=true format=time block=false max-bytes=33554432 leaky-type=downstream ");
     desc += QStringLiteral("! videoconvert ! videoscale ! videorate ");
     if (codec == QLatin1String("vp8")) {
         desc += QStringLiteral("! video/x-raw,format=I420,width=%1,height=%2,framerate=%3/1 ")
@@ -413,6 +415,95 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
                     .arg(payloadType);
     }
     return desc;
+}
+
+// Verify that the encoder chain actually produces encoded output before we
+// commit to it. Some hardware encoders (v4l2h264enc on certain SoCs) accept the
+// caps and reach PLAYING but fail asynchronously on the first real buffer; if
+// that happened in the live pipeline the appsrc would stop draining and the
+// client would never receive video, so probe with synthetic frames first and
+// fall back to the next encoder candidate.
+bool probeWebRtcEncoder(const WebRtcServerConfig& cfg, const QString& codec,
+                        int payloadType, const QString& enc, QString* errOut)
+{
+    const QString desc = buildChainDescription(cfg, codec, payloadType, enc)
+        + QStringLiteral(" ! appsink name=probesink sync=false max-buffers=1 drop=true");
+    GError* err = nullptr;
+    GstElement* pipe = gst_parse_launch(desc.toUtf8().constData(), &err);
+    if (!pipe) {
+        if (errOut) *errOut = err ? QString::fromUtf8(err->message) : QStringLiteral("parse error");
+        if (err) g_error_free(err);
+        return false;
+    }
+    if (err) g_error_free(err);
+
+    GstElement* src = gst_bin_get_by_name(GST_BIN(pipe), "videosrc");
+    GstElement* sink = gst_bin_get_by_name(GST_BIN(pipe), "probesink");
+    bool ok = false;
+    QString perr;
+    if (!src || !sink) {
+        perr = QStringLiteral("pipeline elements not found");
+    } else if (gst_element_set_state(pipe, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+        perr = QStringLiteral("failed to start");
+    } else {
+        const int pw = 320, ph = 240;
+        const int fps = qMax(1, cfg.fps);
+        GstCaps* caps = gst_caps_new_simple("video/x-raw",
+                                            "format", G_TYPE_STRING, "RGB",
+                                            "width", G_TYPE_INT, pw,
+                                            "height", G_TYPE_INT, ph,
+                                            "framerate", GST_TYPE_FRACTION, fps, 1,
+                                            nullptr);
+        gst_app_src_set_caps(GST_APP_SRC(src), caps);
+        gst_caps_unref(caps);
+        const gsize size = static_cast<gsize>(pw) * ph * 3;
+        const GstClockTime frameDur = gst_util_uint64_scale(GST_SECOND, 1, fps);
+        QByteArray fill(static_cast<int>(size), '\0');
+        for (int i = 0; i < 4; ++i) {
+            GstBuffer* buf = gst_buffer_new_allocate(nullptr, size, nullptr);
+            if (!buf) break;
+            gst_buffer_fill(buf, 0, fill.constData(), size);
+            GST_BUFFER_PTS(buf) = static_cast<GstClockTime>(i) * frameDur;
+            GST_BUFFER_DURATION(buf) = frameDur;
+            gst_app_src_push_buffer(GST_APP_SRC(src), buf);
+        }
+        GstBus* bus = gst_element_get_bus(pipe);
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 2500 && !ok) {
+            GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 50 * GST_MSECOND);
+            if (sample) {
+                ok = true;
+                gst_sample_unref(sample);
+                break;
+            }
+            if (bus) {
+                GstMessage* m = gst_bus_timed_pop_filtered(
+                    bus, 0, static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
+                if (m) {
+                    if (GST_MESSAGE_TYPE(m) == GST_MESSAGE_ERROR) {
+                        GError* gerr = nullptr;
+                        gchar* dbg = nullptr;
+                        gst_message_parse_error(m, &gerr, &dbg);
+                        perr = gerr ? QString::fromUtf8(gerr->message) : QStringLiteral("pipeline error");
+                        if (gerr) g_error_free(gerr);
+                        if (dbg) g_free(dbg);
+                    } else {
+                        perr = QStringLiteral("pipeline reached EOS");
+                    }
+                    gst_message_unref(m);
+                    break;
+                }
+            }
+        }
+        if (bus) gst_object_unref(bus);
+    }
+    if (src) gst_object_unref(src);
+    if (sink) gst_object_unref(sink);
+    gst_element_set_state(pipe, GST_STATE_NULL);
+    gst_object_unref(pipe);
+    if (!ok && errOut) *errOut = perr.isEmpty() ? QStringLiteral("no output") : perr;
+    return ok;
 }
 
 bool gstFactoryExists(const char* name)
@@ -821,6 +912,11 @@ bool WebRtcServer::buildGstPipeline(const QString& codec, int payloadType, int v
     }
 
     for (const QString& enc : encoderCandidates) {
+        QString probeErr;
+        if (!probeWebRtcEncoder(m_config, codec, payloadType, enc, &probeErr)) {
+            emit logMessage(QStringLiteral("WebRTC: encoder %1 failed self-test: %2").arg(enc, probeErr));
+            continue;
+        }
         const QString chainDesc = buildChainDescription(m_config, codec, payloadType, enc);
         GError* err = nullptr;
         GstElement* chain = gst_parse_bin_from_description(chainDesc.toUtf8().constData(), TRUE, &err);
@@ -1108,8 +1204,8 @@ void WebRtcServer::onFrameTick()
 
     if (gst_app_src_push_buffer(g.appsrc, buf) == GST_FLOW_OK) {
         ++m_framesPushed;
+        ++m_framesSent;
     }
-    ++m_framesSent;
 #endif
 }
 
