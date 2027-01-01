@@ -259,6 +259,31 @@ declare -a APPIMAGE_LIBRARY_CONFIGS=(
     "GSTAUDIORESAMPLE|GStreamer audio resample|libgstaudioresample.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
     "GSTAUTOPLUG|GStreamer autodetect|libgstautodetect.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
     "GSTTYPEFIND|GStreamer type find|libgsttypefindfunctions.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    # GStreamer codec plugins (RustDesk / WebRTC video encoding)
+    "GSTVPX|GStreamer VP8/VP9 codec|libgstvpx.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTOPENH264|GStreamer OpenH264 codec|libgstopenh264.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTX265|GStreamer x265 codec|libgstx265.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTVIDEOPARSERSBAD|GStreamer video parsers (h264parse/h265parse)|libgstvideoparsersbad.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    # GStreamer WebRTC plugins (webrtcbin, ICE/DTLS/SRTP/RTP)
+    "GSTWEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTDTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTSRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTRTP|GStreamer RTP payloaders|libgstrtp.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTRTPMANAGER|GStreamer RTP session manager|libgstrtpmanager.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTRTPMANAGERBAD|GStreamer RTP manager extras|libgstrtpmanagerbad.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    "GSTSDPELEM|GStreamer SDP elements|libgstsdpelem.so|WARNING|gstreamer-1.0|/opt/gstreamer/lib/${ARCH}-linux-gnu/gstreamer-1.0 /opt/gstreamer/lib/gstreamer-1.0 /usr/lib/${ARCH}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0"
+    # GStreamer codec/WebRTC runtime libraries
+    "GSTVPXLIB|libvpx|libvpx.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTOPENH264LIB|libopenh264|libopenh264.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTX265LIB|libx265|libx265.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTNUMA|libnuma|libnuma.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTWEBRTCLIB|GStreamer WebRTC library|libgstwebrtc-1.0.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTSCTP|GStreamer SCTP library|libgstsctp-1.0.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTNICE|libnice|libnice.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTGUPNPIGD|libgupnp-igd|libgupnp-igd-1.0.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTGUPNP|libgupnp|libgupnp-1.2.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTGSSDP|libgssdp|libgssdp-1.2.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
+    "GSTSRTP2|libsrtp2|libsrtp2.so|WARNING||/opt/gstreamer/lib/${ARCH}-linux-gnu /usr/lib/${ARCH}-linux-gnu /usr/lib /lib/${ARCH}-linux-gnu /lib"
     
     # System loader
     "LDLINUX|Linux dynamic linker|ld-linux-x86-64.so.2|WARNING||/usr/lib/${ARCH}-linux-gnu /lib64 /lib /usr/lib"
