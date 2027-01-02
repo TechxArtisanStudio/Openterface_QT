@@ -82,6 +82,12 @@
 #define MCP_TOOL_VIDEO_BACKEND_SET         "video_backend_set"
 #define MCP_TOOL_VIDEO_ADAPTIVE_GET        "video_adaptive_get"
 #define MCP_TOOL_VIDEO_ADAPTIVE_SET        "video_adaptive_set"
+#define MCP_TOOL_SERVER_STATUS             "server_status"
+#define MCP_TOOL_SERVER_START              "server_start"
+#define MCP_TOOL_SERVER_STOP               "server_stop"
+#define MCP_TOOL_CLIENT_STATUS             "client_status"
+#define MCP_TOOL_CLIENT_CONNECT            "client_connect"
+#define MCP_TOOL_CLIENT_DISCONNECT         "client_disconnect"
 
 // Default Named Pipe Name
 #define MCP_DEFAULT_PIPE_NAME "openterface-mcp"

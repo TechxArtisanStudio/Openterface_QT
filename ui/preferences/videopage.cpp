@@ -622,6 +622,13 @@ void VideoPage::applySettings() {
         QString hwAccel = hwAccelBox->currentData().toString();
         GlobalSetting::instance().setHardwareAcceleration(hwAccel);
     }
+    // Apply both the hardware acceleration preference and the MJPEG decoder
+    // mode (configured on the VNC page) to the running FFmpeg backend.
+    if (m_cameraManager) {
+        if (FFmpegBackendHandler* ff = m_cameraManager->getFFmpegBackend()) {
+            ff->updatePreferredHardwareAcceleration();
+        }
+    }
 
     // Save scaling quality setting
     QComboBox *scalingQualityBox = this->findChild<QComboBox*>("scalingQualityBox");

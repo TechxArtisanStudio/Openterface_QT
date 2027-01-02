@@ -280,6 +280,8 @@ else()
         pkg_check_modules(GSTREAMER_VIDEO REQUIRED gstreamer-video-1.0)
         # App library is needed for appsink/appsources (gst_app_* symbols)
         pkg_check_modules(GSTREAMER_APP REQUIRED gstreamer-app-1.0)
+        # SDP library (part of GStreamer core) used by the WebRTC server
+        pkg_check_modules(GSTREAMER_SDP QUIET gstreamer-sdp-1.0)
         
         if(GSTREAMER_FOUND AND GSTREAMER_VIDEO_FOUND)
             message(STATUS "System GStreamer found via pkg-config - enabling direct pipeline support")
@@ -453,6 +455,14 @@ function(link_gstreamer_libraries)
                 target_link_libraries(openterfaceQT PRIVATE ${GSTREAMER_APP_LIBRARIES})
                 message(STATUS "Linked GStreamer app libraries: ${GSTREAMER_APP_LIBRARIES}")
             endif()
+
+            if(GSTREAMER_SDP_FOUND)
+                target_link_libraries(openterfaceQT PRIVATE ${GSTREAMER_SDP_LIBRARIES})
+                target_include_directories(openterfaceQT PRIVATE ${GSTREAMER_SDP_INCLUDE_DIRS})
+                message(STATUS "Linked GStreamer SDP libraries: ${GSTREAMER_SDP_LIBRARIES}")
+            else()
+                target_link_libraries(openterfaceQT PRIVATE gstsdp-1.0)
+            endif()
             
             # Add include directories from pkg-config
             if(GSTREAMER_INCLUDE_DIRS)
@@ -498,6 +508,12 @@ function(link_gstreamer_libraries)
                 target_link_libraries(openterfaceQT PRIVATE ${GSTREAMER_APP_LIBRARIES})
                 target_include_directories(openterfaceQT PRIVATE ${GSTREAMER_APP_INCLUDE_DIRS})
                 message(STATUS "Linked GStreamer app library (manual path): ${GSTREAMER_APP_LIBRARIES}")
+            endif()
+            pkg_check_modules(GSTREAMER_SDP QUIET gstreamer-sdp-1.0)
+            if(GSTREAMER_SDP_FOUND)
+                target_link_libraries(openterfaceQT PRIVATE ${GSTREAMER_SDP_LIBRARIES})
+                target_include_directories(openterfaceQT PRIVATE ${GSTREAMER_SDP_INCLUDE_DIRS})
+                message(STATUS "Linked GStreamer SDP library (manual path): ${GSTREAMER_SDP_LIBRARIES}")
             endif()
 
             

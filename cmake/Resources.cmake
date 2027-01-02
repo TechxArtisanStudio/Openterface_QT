@@ -84,6 +84,25 @@ qt_add_resources(openterfaceQT "keyboard_layouts"
         --compress 2
 )
 
+set(webrtc_web_resource_files
+    "server/webrtc/web/index.html"
+    "server/webrtc/web/keymod.js"
+    "server/webrtc/web/keymod.wasm"
+    "server/webrtc/web/assets/index-CtMw6sae.js"
+    "server/webrtc/web/assets/index-CSKto5HU.css"
+)
+
+qt_add_resources(openterfaceQT "webrtc_web"
+    PREFIX
+        "/webrtc"
+    BASE
+        "server/webrtc/web"
+    FILES
+        ${webrtc_web_resource_files}
+    OPTIONS
+        --compress-algo zlib
+)
+
 set(languages_resources_files
     "config/languages/openterface_da.qm"
     "config/languages/openterface_de.qm"

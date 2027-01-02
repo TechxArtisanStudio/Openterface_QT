@@ -44,6 +44,8 @@ esac
 
 # Debian/Ubuntu multiarch directory name (x86_64-linux-gnu, aarch64-linux-gnu, ...)
 MULTIARCH="$(uname -m)-linux-gnu"
+GST_EXTRA_PLUGIN_DIR="$(bash "$(dirname "${BASH_SOURCE[0]}")/provision-gst-nice-plugin.sh" "$(uname -m)" || true)"
+[ -d "${GST_EXTRA_PLUGIN_DIR}" ] || GST_EXTRA_PLUGIN_DIR="/nonexistent-gst-nice"
 
 # Copy build output and resources to SOURCES
 if [ ! -f "${BUILD}/openterfaceQT" ]; then
@@ -413,6 +415,34 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     "GSTPLUGIN_AUDIOPARSERS|GStreamer audio parsers|libgstaudioparsers.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_AUDIOCONVERT|GStreamer audio conversion|libgstaudioconvert.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
     "GSTPLUGIN_AUDIORESAMPLE|GStreamer audio resampling|libgstaudioresample.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    # GStreamer codec plugins (RustDesk / WebRTC video encoding)
+    "GSTPLUGIN_VPX|GStreamer VP8/VP9 codec|libgstvpx.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_OPENH264|GStreamer OpenH264 codec|libgstopenh264.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_X265|GStreamer x265 codec|libgstx265.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_VIDEOPARSERSBAD|GStreamer video parsers (h264parse/h265parse)|libgstvideoparsersbad.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    # GStreamer WebRTC plugins (webrtcbin, ICE/DTLS/SRTP/RTP)
+    # GStreamer 1.20 webrtcbin requires nicesrc/nicesink from libgstnice.so.
+    "GSTPLUGIN_NICE|GStreamer ICE (libnice)|libgstnice.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR}|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_WEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_DTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_SCTP|GStreamer SCTP (data channel)|libgstsctp.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR}|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_SRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_RTP|GStreamer RTP payloaders|libgstrtp.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_RTPMANAGER|GStreamer RTP session manager|libgstrtpmanager.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_RTPMANAGERBAD|GStreamer RTP manager extras|libgstrtpmanagerbad.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    "GSTPLUGIN_SDPELEM|GStreamer SDP elements|libgstsdpelem.so|WARNING|gstreamer/gstreamer-1.0|${GSTREAMER_PLUGIN_SEARCH_DIRS}"
+    # GStreamer codec/WebRTC runtime libraries -> ${RPMTOP}/SOURCES/gstreamer
+    "GSTVPX|libvpx|libvpx.so|WARNING|gstreamer|/usr/lib/${MULTIARCH}|/lib/${MULTIARCH}|/usr/lib|/lib"
+    "GSTOPENH264|libopenh264|libopenh264.so|WARNING|gstreamer|/usr/lib/${MULTIARCH}|/lib/${MULTIARCH}|/usr/lib|/lib"
+    "GSTX265|libx265|libx265.so|WARNING|gstreamer|/usr/lib/${MULTIARCH}|/lib/${MULTIARCH}|/usr/lib|/lib"
+    "GSTNICE|libnice|libnice.so|WARNING|gstreamer|/usr/lib/${MULTIARCH}|/lib/${MULTIARCH}|/usr/lib|/lib"
+    "GSTSRTP|libsrtp2|libsrtp2.so|WARNING|gstreamer|/usr/lib/${MULTIARCH}|/lib/${MULTIARCH}|/usr/lib|/lib"
+    "GSTWEBRTCLIB|GStreamer WebRTC library|libgstwebrtc-1.0.so|WARNING|gstreamer|${GSTREAMER_LIB_SEARCH_DIRS}"
+    "GSTSCTP|GStreamer SCTP library|libgstsctp-1.0.so|WARNING|gstreamer|${GSTREAMER_LIB_SEARCH_DIRS}"
+    "GSTGUPNPIGD|UPnP IGD library (libnice)|libgupnp-igd-1.0.so|WARNING|gstreamer|${GSTREAMER_LIB_SEARCH_DIRS}"
+    "GSTGUPNP|UPnP library (libnice)|libgupnp-1.2.so|WARNING|gstreamer|${GSTREAMER_LIB_SEARCH_DIRS}"
+    "GSTGSSDP|SSDP library (libnice)|libgssdp-1.2.so|WARNING|gstreamer|${GSTREAMER_LIB_SEARCH_DIRS}"
+    "GSTNUMA|x265 NUMA library|libnuma.so|WARNING|gstreamer|${GSTREAMER_LIB_SEARCH_DIRS}"
     "LIBDW|DW support library|libdw.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${MULTIARCH}|/usr/lib"
     "XCBCURSOR|XCB cursor support|libxcb-cursor.so|ERROR|qt6|/usr/lib/${MULTIARCH}|/usr/lib"
     "XCB|X11 XCB|libxcb.so|ERROR|qt6|/usr/lib/${MULTIARCH}|/usr/lib"

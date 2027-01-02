@@ -88,7 +88,7 @@ QJsonObject SharedToolExecutor::detectCursor(const QJsonObject &args)
     frames.reserve(samples);
 
     for (int i = 0; i < samples; ++i) {
-        QImage frame = m_cameraManager->getLatestOriginalFrame();
+        QImage frame = m_cameraManager->getLatestScreenFrame();
         if (frame.isNull()) {
             return QJsonObject{{"error", QString("No frame available from camera (got null frame at sample %1)").arg(i)}};
         }
@@ -240,7 +240,7 @@ QJsonObject SharedToolExecutor::runCommandAndWait(const QJsonObject &args)
         bool captureOk = true;
 
         for (int i = 0; i < samples; ++i) {
-            QImage frame = m_cameraManager->getLatestOriginalFrame();
+            QImage frame = m_cameraManager->getLatestScreenFrame();
             if (frame.isNull()) {
                 captureOk = false;
                 break;
@@ -384,7 +384,7 @@ QJsonObject SharedToolExecutor::runCommandAndWait(const QJsonObject &args)
         // Add enhanced detection info
         QString currentPrompt;
         bool hasPrompt = m_screenAnalyzer->detectShellPrompt(
-            m_cameraManager->getLatestOriginalFrame(), currentPrompt);
+            m_cameraManager->getLatestScreenFrame(), currentPrompt);
         signalDetails["enhanced_prompt_detected"] = hasPrompt;
         if (hasPrompt && !currentPrompt.isEmpty()) {
             signalDetails["enhanced_prompt_text"] = currentPrompt;
@@ -447,7 +447,7 @@ QJsonObject SharedToolExecutor::screenToMarkdown(const QJsonObject &args)
                                                       : AnalysisMode::General;
 
     // Get the current frame
-    QImage frame = m_cameraManager->getLatestOriginalFrame();
+    QImage frame = m_cameraManager->getLatestScreenFrame();
     if (frame.isNull()) {
         return QJsonObject{{"error", "No frame available from camera"}};
     }
@@ -485,7 +485,7 @@ QJsonObject SharedToolExecutor::screenDiff(const QJsonObject &args)
         return QJsonObject{{"error", "OCR engine not available. Tesseract may not be installed."}};
     }
 
-    QImage frame = m_cameraManager->getLatestOriginalFrame();
+    QImage frame = m_cameraManager->getLatestScreenFrame();
     if (frame.isNull()) {
         return QJsonObject{{"error", "No frame available from camera"}};
     }
@@ -660,7 +660,7 @@ QJsonObject SharedToolExecutor::navigateToMenuItem(const QJsonObject &args)
     int stepsTaken = 0;
 
     for (int step = 0; step < maxSteps; ++step) {
-        QImage frame = m_cameraManager->getLatestOriginalFrame();
+        QImage frame = m_cameraManager->getLatestScreenFrame();
         if (frame.isNull()) {
             return QJsonObject{{"error", "No frame available from camera"}};
         }
@@ -697,7 +697,7 @@ QJsonObject SharedToolExecutor::navigateToMenuItem(const QJsonObject &args)
         waited.start();
         while (waited.elapsed() < 1200) {
             QThread::msleep(150);
-            QImage after = m_cameraManager->getLatestOriginalFrame();
+            QImage after = m_cameraManager->getLatestScreenFrame();
             if (after.isNull()) continue;
             QStringList now = detectCurrentHighlights(after);
             if (now != highlights) break;
@@ -705,7 +705,7 @@ QJsonObject SharedToolExecutor::navigateToMenuItem(const QJsonObject &args)
     }
 
     // Failed to reach target within max steps.
-    QImage finalFrame = m_cameraManager->getLatestOriginalFrame();
+    QImage finalFrame = m_cameraManager->getLatestScreenFrame();
     QStringList finalHighlights = finalFrame.isNull() ? QStringList() : detectCurrentHighlights(finalFrame);
     QString finalHighlight = finalHighlights.join(" | ");
     if (anyHighlightMatches(finalHighlights, target)) {   // reached on the very last press
@@ -744,7 +744,7 @@ QImage SharedToolExecutor::captureFrame()
     if (!m_cameraManager) {
         return QImage(); // null image
     }
-    return m_cameraManager->getLatestOriginalFrame();
+    return m_cameraManager->getLatestScreenFrame();
 }
 
 // ==========================================================================

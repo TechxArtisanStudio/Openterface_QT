@@ -204,6 +204,18 @@ Before proceeding with the installation, ensure your Raspberry Pi meets the foll
 - If you encounter any issues during installation, ensure all environment requirements are met and dependencies are correctly installed.
 - If FFmpeg-related errors occur, verify that the manually built FFmpeg is correctly installed and accessible.
 - Check the GitHub issues page for common problems and solutions.
+- **`mkinitramfs: failed to determine device for /` during `apt` installs**
+
+  On Raspberry Pi images that boot directly from the firmware without an initramfs (`config.txt` has no `initramfs` line and `/boot/firmware` contains no `initrd.img*` files) and pass `root=PARTUUID=...`, `/proc/mounts` reports the root mount source as `/dev/root`, which does not exist under `/dev`. The default `MODULES=dep` in `initramfs-tools` cannot resolve it, so `update-initramfs` aborts, `initramfs-tools` stays half-configured and every following `apt install` ends with this error (the package itself may still be installed; check with `dpkg --audit`).
+
+  Switch `initramfs-tools` to `MODULES=most` and finish the pending configuration:
+
+  ```bash
+  echo 'MODULES=most' | sudo tee /etc/initramfs-tools/conf.d/90-modules-most.conf
+  sudo dpkg --configure -a
+  ```
+
+  `sudo dpkg --audit` should then print nothing. The Environment Helper dialog (`Advanced -> Environment Checking`, `Ctrl+Shift+E`, also shown automatically when the device setup needs attention) reports this state as `Package manager (initramfs-tools): half-configured` and includes the commands above in its copyable command box.
 
 ### Conclusion
 

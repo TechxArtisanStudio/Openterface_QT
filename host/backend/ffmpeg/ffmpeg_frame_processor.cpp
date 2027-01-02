@@ -21,6 +21,7 @@
 */
 
 #include "ffmpeg_frame_processor.h"
+#include "pi_v4l2_mjpeg_decoder.h"
 #include <QLoggingCategory>
 #include <QDebug>
 #include <QThread>
@@ -127,6 +128,17 @@ void FFmpegFrameProcessor::StopCaptureGracefully()
 void FFmpegFrameProcessor::StartCapture()
 {
     stop_requested_ = false;
+    QMutexLocker locker(&m_mjpegMutex);
+    if (m_mjpegMode == QLatin1String("auto")) {
+        // New capture session: the camera may come back at a different
+        // resolution (or a different KVM source), so let the auto probe
+        // decide again instead of reusing the previous session's verdict.
+        if (m_hwDec) {
+            m_hwDec->close();
+            m_hwDec.reset();
+        }
+        ResetMjpegProbeLocked();
+    }
 }
 
 void FFmpegFrameProcessor::SetFrameDropThreshold(int display_threshold_ms, int recording_threshold_ms)
@@ -262,6 +274,22 @@ QImage FFmpegFrameProcessor::ProcessPacketToImage(AVPacket* packet, AVCodecConte
         return ProcessWithFFmpegDecoding(packet, codec_context, is_recording, targetSize);
     }
     
+#ifdef HAVE_LIBJPEG_TURBO
+    // PRIORITY 2a: Raspberry Pi hardware MJPEG decoder (V4L2 M2M, /dev/video10)
+    if (codec_context->codec_id == AV_CODEC_ID_MJPEG) {
+        QImage hwResult = DecodeMJPEGWithV4l2(packet);
+        if (!hwResult.isNull()) {
+            frame_count_++;
+            if (frame_count_ > startup_frames_to_skip_) {
+                QMutexLocker locker(&mutex_);
+                latest_frame_ = hwResult;
+                latest_original_frame_ = hwResult;
+            }
+            return hwResult;
+        }
+    }
+#endif
+
 #ifdef HAVE_LIBJPEG_TURBO
     // PRIORITY 2: TurboJPEG acceleration (for MJPEG only, when no hardware acceleration)
     if (codec_context->codec_id == AV_CODEC_ID_MJPEG) {
@@ -645,6 +673,224 @@ QImage FFmpegFrameProcessor::DecodeMJPEGWithTurboJPEG(AVPacket* packet, const QS
     return image;
 }
 #endif
+
+void FFmpegFrameProcessor::SetMjpegDecoderMode(const QString& mode)
+{
+    QMutexLocker locker(&m_mjpegMutex);
+    const QString m = mode.trimmed().toLower();
+    const QString norm = (m == QLatin1String("v4l2m2m") || m == QLatin1String("hardware"))
+        ? QStringLiteral("v4l2m2m")
+        : (m == QLatin1String("software") ? QStringLiteral("software") : QStringLiteral("auto"));
+    if (norm == m_mjpegMode) {
+        return;
+    }
+    m_mjpegMode = norm;
+    if (m_hwDec) {
+        m_hwDec->close();
+    }
+    m_hwDec.reset();
+    ResetMjpegProbeLocked();
+    m_hwDecDisabled = (norm == QLatin1String("software"));
+    qCInfo(log_ffmpeg_backend) << "MJPEG decoder mode set to:" << norm;
+}
+
+void FFmpegFrameProcessor::ResetMjpegProbeLocked()
+{
+    m_hwDecProbeDone = false;
+    m_hwDecProbeStarted = false;
+    m_hwDecProbeTimer.invalidate();
+    m_hwDecProbeFrames = 0;
+    m_hwDecProbeInputs = 0;
+    m_hwDecProbeInputBase = 0;
+    m_hwDecRejectedSlow = false;
+    m_hwDecProbeSize = QSize();
+    m_hwDecRejectReason.clear();
+    m_hwDecDisabled = false;
+    m_hwDecLastFrame = QImage();
+}
+
+QString FFmpegFrameProcessor::mjpegDecoderMode() const
+{
+    QMutexLocker locker(&m_mjpegMutex);
+    return m_mjpegMode;
+}
+
+QString FFmpegFrameProcessor::mjpegDecoderStatus() const
+{
+    QMutexLocker locker(&m_mjpegMutex);
+    if (m_mjpegMode == QLatin1String("software")) {
+        return QStringLiteral("software (TurboJPEG)");
+    }
+    if (m_mjpegMode == QLatin1String("auto") && !m_hwDecProbeDone && !m_hwDecDisabled) {
+        return QStringLiteral("auto (probing v4l2m2m)");
+    }
+    if (m_hwDec && m_hwDec->isOpen()) {
+        return QStringLiteral("hardware (v4l2m2m %1)").arg(m_hwDec->devicePath());
+    }
+    if (m_hwDecDisabled) {
+        if (!m_hwDecRejectReason.isEmpty()) {
+            return QStringLiteral("software (TurboJPEG; %1)").arg(m_hwDecRejectReason);
+        }
+        return QStringLiteral("software (TurboJPEG; hardware unavailable or too slow)");
+    }
+    return QStringLiteral("auto (not initialised)");
+}
+
+QImage FFmpegFrameProcessor::DecodeMJPEGWithV4l2(AVPacket* packet)
+{
+#ifdef Q_OS_LINUX
+    if (!packet || !packet->data || packet->size <= 0) {
+        return QImage();
+    }
+    // Serialise against SetMjpegDecoderMode()/mjpegDecoderStatus() on other
+    // threads: the decoder object can be closed and replaced at any time.
+    QMutexLocker locker(&m_mjpegMutex);
+    if (m_mjpegMode == QLatin1String("software")) {
+        return QImage();
+    }
+    if (m_mjpegMode == QLatin1String("auto")) {
+        // The VPU's JPEG throughput depends strongly on the frame size and on
+        // how detailed the frame is (on a CM4: ~11 fps for the camera's 1080p
+        // 4:2:2 stream, ~80 fps at 720p). Whenever the stream geometry changes
+        // - camera reopened at another resolution, target display mode changed
+        // - throw away the previous verdict and probe again for the new stream.
+        int jw = 0, jh = 0;
+        const bool haveSize = PiV4l2MjpegDecoder::parseJpegSize(packet->data, packet->size, &jw, &jh)
+                              && jw > 0 && jh > 0;
+        if (m_hwDecProbeSize.isValid() && haveSize && QSize(jw, jh) != m_hwDecProbeSize) {
+            qCInfo(log_ffmpeg_backend) << "MJPEG stream is now" << jw << "x" << jh
+                                       << "(was" << m_hwDecProbeSize
+                                       << ") - re-evaluating hardware decoder";
+            if (m_hwDec) {
+                m_hwDec->close();
+                m_hwDec.reset();
+            }
+            ResetMjpegProbeLocked();
+        }
+    }
+    if (m_hwDecDisabled) {
+        return QImage();
+    }
+    if (!m_hwDec) {
+        m_hwDec = std::make_unique<PiV4l2MjpegDecoder>();
+        QString device = QString::fromLocal8Bit(qgetenv("OPF_MJPEG_DEC_DEV"));
+        if (device.isEmpty()) {
+            device = QStringLiteral("/dev/video10");
+        }
+        if (!m_hwDec->open(device)) {
+            qCInfo(log_ffmpeg_backend) << "Pi MJPEG hardware decoder not available on" << device
+                                       << "- using TurboJPEG";
+            m_hwDec.reset();
+            m_hwDecDisabled = true;
+            m_hwDecRejectReason = QStringLiteral("v4l2m2m unavailable on %1").arg(device);
+            return QImage();
+        }
+        qCInfo(log_ffmpeg_backend) << "Pi MJPEG hardware decoder opened:" << device
+                                   << "(mode" << m_mjpegMode << ")";
+    }
+
+    const bool probing = (m_mjpegMode == QLatin1String("auto") && !m_hwDecProbeDone);
+    if (probing) {
+        ++m_hwDecProbeInputs;
+        if (!m_hwDecProbeStarted && !m_hwDecProbeTimer.isValid()) {
+            // Warm-up deadline: if the decoder produces nothing at all within
+            // 3 s it is not usable for this stream.
+            m_hwDecProbeTimer.start();
+        }
+    }
+
+    QImage frame;
+    quint64 newFrames = 0;
+    const PiV4l2MjpegDecoder::Result res = m_hwDec->submit(packet->data, packet->size,
+                                                           frame, &newFrames);
+    if (res == PiV4l2MjpegDecoder::Result::Error) {
+        qCWarning(log_ffmpeg_backend) << "Pi MJPEG hardware decoder error - falling back to TurboJPEG";
+        m_hwDec->close();
+        m_hwDec.reset();
+        m_hwDecDisabled = true;
+        m_hwDecRejectedSlow = false;
+        m_hwDecRejectReason = QStringLiteral("v4l2m2m device error");
+        m_hwDecLastFrame = QImage();
+        return QImage();
+    }
+    if (newFrames > 0 && !frame.isNull()) {
+        m_hwDecLastFrame = frame;
+    }
+
+    if (probing) {
+        auto rejectSlow = [this](const QString& reason) {
+            qCInfo(log_ffmpeg_backend)
+                << "Pi MJPEG hardware decoder cannot keep up (" << reason
+                << ") - using TurboJPEG";
+            m_hwDec->close();
+            m_hwDec.reset();
+            m_hwDecDisabled = true;
+            m_hwDecRejectedSlow = true;
+            m_hwDecRejectReason = reason;
+            m_hwDecLastFrame = QImage();
+        };
+
+        if (!m_hwDecProbeStarted) {
+            if (!m_hwDecLastFrame.isNull()) {
+                // First frame is out: start measuring steady-state throughput.
+                // Warm-up / pipeline fill time is excluded.
+                m_hwDecProbeStarted = true;
+                m_hwDecProbeTimer.restart();
+                m_hwDecProbeInputBase = m_hwDecProbeInputs;
+                m_hwDecProbeFrames = 0;
+            } else if (m_hwDecProbeTimer.elapsed() >= 3000) {
+                int jw = 0, jh = 0;
+                const bool haveSize = PiV4l2MjpegDecoder::parseJpegSize(packet->data, packet->size, &jw, &jh);
+                rejectSlow(QStringLiteral("v4l2m2m produced no frame in 3 s%1")
+                               .arg(haveSize ? QStringLiteral(" @%1x%2").arg(jw).arg(jh) : QString()));
+                m_hwDecProbeSize = haveSize ? QSize(jw, jh) : QSize();
+                return QImage();
+            }
+        } else {
+            m_hwDecProbeFrames += static_cast<int>(newFrames);
+            const qint64 elapsed = m_hwDecProbeTimer.elapsed();
+            if (elapsed >= 1500) {
+                const int inputs = qMax(1, m_hwDecProbeInputs - m_hwDecProbeInputBase);
+                const double hwFps = m_hwDecProbeFrames * 1000.0 / static_cast<double>(elapsed);
+                const double inFps = inputs * 1000.0 / static_cast<double>(elapsed);
+                // Judge the hardware against the stream it actually has to
+                // sustain, not against a fixed number: keep v4l2m2m only if it
+                // delivers essentially the input frame rate (>= 90% of it,
+                // otherwise the capture loop visibly drops frames and latency
+                // grows). One frame is allowed to still be in flight in the
+                // VPU pipeline at the end of the window, which matters for
+                // low frame rate streams.
+                const bool keepsUp = (m_hwDecProbeFrames + 1) >= static_cast<int>(inputs * 0.9);
+                if (!keepsUp) {
+                    int jw = 0, jh = 0;
+                    const bool haveSize = PiV4l2MjpegDecoder::parseJpegSize(packet->data, packet->size, &jw, &jh);
+                    rejectSlow(QStringLiteral("v4l2m2m %1 fps vs %2 fps input%3")
+                                   .arg(QString::number(hwFps, 'f', 1),
+                                        QString::number(inFps, 'f', 1),
+                                        haveSize ? QStringLiteral(" @%1x%2").arg(jw).arg(jh) : QString()));
+                    m_hwDecProbeSize = haveSize ? QSize(jw, jh) : QSize();
+                    return QImage();
+                }
+                qCInfo(log_ffmpeg_backend) << "Pi MJPEG hardware decoder active ("
+                                           << QString::number(hwFps, 'f', 1) << "fps, input"
+                                           << QString::number(inFps, 'f', 1) << "fps)";
+                m_hwDecProbeDone = true;
+                int jw = 0, jh = 0;
+                if (PiV4l2MjpegDecoder::parseJpegSize(packet->data, packet->size, &jw, &jh)) {
+                    m_hwDecProbeSize = QSize(jw, jh);
+                }
+            }
+        }
+    }
+    if (m_hwDecLastFrame.isNull()) {
+        return QImage(); // first frame still in flight: software path covers it
+    }
+    return m_hwDecLastFrame;
+#else
+    Q_UNUSED(packet);
+    return QImage();
+#endif
+}
 
 void FFmpegFrameProcessor::UpdateScalingContext(int width, int height, AVPixelFormat format, const QSize& targetSize)
 {

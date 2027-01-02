@@ -27,7 +27,10 @@
 #include <QMutex>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <memory>
 #include "ffmpegutils.h"
+
+class PiV4l2MjpegDecoder;
 
 #ifdef HAVE_FFMPEG
 extern "C" {
@@ -68,6 +71,21 @@ public:
     // Configuration
     void SetFrameDropThreshold(int display_threshold_ms, int recording_threshold_ms);
     void SetScalingQuality(const QString &quality);
+
+    /**
+     * MJPEG decoder selection:
+     *   "auto"     - probe the Raspberry Pi hardware decoder (V4L2 M2M,
+     *                /dev/video10) and keep it only while it keeps up with the
+     *                actual input frame rate (>= 90% of it); otherwise
+     *                transparently use TurboJPEG. The probe runs again when
+     *                the stream geometry changes or capture is restarted, so
+     *                e.g. 1080p falls back to TurboJPEG while 720p uses the VPU.
+     *   "v4l2m2m"  - always use the hardware decoder when available.
+     *   "software" - TurboJPEG / FFmpeg software decode only.
+     */
+    void SetMjpegDecoderMode(const QString& mode);
+    QString mjpegDecoderMode() const;
+    QString mjpegDecoderStatus() const;
     
 #ifdef HAVE_LIBJPEG_TURBO
     // TurboJPEG fast MJPEG decoding
@@ -93,6 +111,11 @@ private:
     // FFmpeg decoding implementation (extracted from main processing logic)
     QImage ProcessWithFFmpegDecoding(AVPacket* packet, AVCodecContext* codec_context, 
                                      bool is_recording, const QSize& targetSize = QSize());
+
+    // Raspberry Pi hardware MJPEG decode (V4L2 M2M). Returns a null image when
+    // the hardware path is disabled, unavailable, or still warming up.
+    QImage DecodeMJPEGWithV4l2(AVPacket* packet);
+    void ResetMjpegProbeLocked();   // caller must hold m_mjpegMutex
     
     // Frame dropping logic
     bool ShouldDropFrame(bool is_recording);
@@ -136,7 +159,25 @@ private:
     
     // Thread control
     bool stop_requested_;
-    
+
+    // Pi hardware MJPEG decoder state. The mode can be changed at runtime from
+    // the GUI/MCP thread while the capture thread is decoding, so everything
+    // below is guarded by m_mjpegMutex.
+    mutable QMutex m_mjpegMutex;
+    QString m_mjpegMode = QStringLiteral("auto");
+    std::unique_ptr<PiV4l2MjpegDecoder> m_hwDec;
+    bool m_hwDecDisabled = false;      // disabled after an error, or by the auto probe
+    bool m_hwDecRejectedSlow = false;  // auto: disabled because v4l2m2m could not keep up
+    QSize m_hwDecProbeSize;            // stream size the current probe/decision applies to
+    QString m_hwDecRejectReason;       // human-readable reason when v4l2m2m is not used
+    bool m_hwDecProbeDone = false;
+    bool m_hwDecProbeStarted = false;  // first frame produced; measuring throughput now
+    QElapsedTimer m_hwDecProbeTimer;
+    int m_hwDecProbeFrames = 0;        // hardware frames produced in the probe window
+    int m_hwDecProbeInputs = 0;        // input frames submitted while probing
+    int m_hwDecProbeInputBase = 0;     // input count at the start of the measuring window
+    QImage m_hwDecLastFrame;
+
 #ifdef HAVE_LIBJPEG_TURBO
     tjhandle turbojpeg_handle_;
     

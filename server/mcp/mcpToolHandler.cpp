@@ -28,6 +28,9 @@
 #include "host/HostManager.h"
 #include "ui/globalsetting.h"
 #include "host/cameramanager.h"
+#include "server/webrtc/webRtcServer.h"
+#include "server/rustdesk/rustDeskServer.h"
+#include "host/backend/ffmpegbackendhandler.h"
 #include "target/MouseManager.h"
 #include "target/KeyboardManager.h"
 #include "scripts/KeyboardMouse.h"
@@ -45,11 +48,15 @@
 #include "ui/globalsetting.h"
 #include "device/DeviceManager.h"
 #include "device/DeviceInfo.h"
+#include "server/vnc/vncServer.h"
+#include "server/client/remoteclientmanager.h"
 
 #include <QBuffer>
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QImage>
+#include <QHostAddress>
+#include <QTcpServer>
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
@@ -144,6 +151,21 @@ void McpToolHandler::setScriptExecutor(ScriptExecutor* executor) {
 void McpToolHandler::setDeviceCoordinator(DeviceCoordinator* coordinator)
 {
     m_deviceCoordinator = coordinator;
+}
+
+void McpToolHandler::setVncServer(VncServer* vncServer)
+{
+    m_vncServer = vncServer;
+}
+
+void McpToolHandler::setWebRtcServer(WebRtcServer* webRtcServer)
+{
+    m_webRtcServer = webRtcServer;
+}
+
+void McpToolHandler::setRustDeskServer(RustDeskServer* rustDeskServer)
+{
+    m_rustDeskServer = rustDeskServer;
 }
 
 // ---------------------------------------------------------------------------
@@ -585,7 +607,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
-        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Either argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Also accepts mjpeg_decoder for the FFmpeg backend: \"auto\" (default: probe the Raspberry Pi V4L2 M2M hardware MJPEG decoder and keep it only while it sustains at least 90% of the incoming frame rate, otherwise fall back to TurboJPEG; the probe re-runs when the stream resolution changes), \"v4l2m2m\" (force hardware MJPEG decode via /dev/video10) or \"software\" (force TurboJPEG/CPU). Any argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
@@ -601,6 +623,9 @@ QJsonArray McpToolHandler::listTools() const
         props["capture_mode"] = QJsonObject{{"type", "string"},
             {"description", "Capture mode: \"auto\" (backend opens the largest mode the device offers) or \"signal\" (open the mode the target sends, as reported over HID). Optional; omit to leave the persisted setting untouched."},
             {"enum", QJsonArray{"auto", "signal"}}};
+        props["mjpeg_decoder"] = QJsonObject{{"type", "string"},
+            {"description", "FFmpeg MJPEG decoder mode: \"auto\" (probe Pi V4L2 M2M hardware decoder and keep it only while it keeps up with the incoming frame rate, otherwise use TurboJPEG; re-probed on resolution change), \"v4l2m2m\" (force hardware /dev/video10 decoder) or \"software\" (force TurboJPEG/CPU). Optional; omit to leave the persisted setting untouched."},
+            {"enum", QJsonArray{"auto", "v4l2m2m", "software"}}};
         schema["properties"] = props;
         // Neither argument is mandatory on its own: backend changes the backend,
         // capture_mode changes the mode, and sending both does both.
@@ -632,6 +657,142 @@ QJsonArray McpToolHandler::listTools() const
             {"description", "true to enable adaptive stream quality, false to disable it"}};
         schema["properties"] = props;
         schema["required"] = QJsonArray{"enabled"};
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+
+    // ---- Built-in remote-access server tools (VNC / WebRTC / RustDesk) ----
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_SERVER_STATUS;
+        tool["description"] = "Report the status of the built-in remote-access servers: VNC (RFB), WebRTC and the RustDesk-compatible server. server=\"all\" returns every server; otherwise pass \"vnc\", \"webrtc\" or \"rustdesk\". VNC: running, port, bind address, clients, password, fps, encoding/encoder, hardware JPEG status, resolution and transfer statistics. WebRTC: state, port, access token / browser URL, codec, encoder, resolution, fps, bitrate, framesSent. RustDesk: running, port, local IP, clients, encoded width/height, fps, gop, quality, active codec/bitrate, active encoder (v4l2h264enc or openh264enc) and hardwareH264 setting, one-time/permanent password, relay registration state and device ID, framesSent.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["server"] = QJsonObject{{"type", "string"},
+            {"description", "Server to query: \"all\" (default), \"vnc\", \"webrtc\" or \"rustdesk\""}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_SERVER_START;
+        tool["description"] = "Start (or restart) one of the built-in remote-access servers so the target video can be viewed and controlled remotely. \"vnc\": any VNC client (RFB), hardware JPEG via the Raspberry Pi V4L2 M2M encoder when available (hardwareJpeg). \"webrtc\": browsers via the bundled WebRTC page (http://<bind>:<port>/?token=<token>), hardware H.264 via v4l2h264enc (hardwareH264). \"rustdesk\": official RustDesk clients connect directly to <ip>:<port> (default 21118) with the one-time or permanent password, or through a RustDesk ID/relay server (hbbs/hbbr) when relay=true; hardware H.264 via v4l2h264enc (hardwareH264). All servers stream the KVM capture and forward pointer/keyboard input to the target through the normal HID path. If a server is already running it is restarted. Omitted arguments use the saved Preferences values for this session only.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["server"] = QJsonObject{{"type", "string"},
+            {"description", "Server to start: \"vnc\", \"webrtc\", \"rustdesk\" or \"all\""}};
+        props["port"] = QJsonObject{{"type", "integer"},
+            {"description", "TCP port to listen on (1-65535). Defaults: vnc 5900, webrtc 8090, rustdesk 21118"}};
+        props["password"] = QJsonObject{{"type", "string"},
+            {"description", "VNC password (max 8 characters are used; empty disables auth) or RustDesk permanent password (empty = one-time password only)"}};
+        props["fps"] = QJsonObject{{"type", "integer"},
+            {"description", "Frame rate in frames per second (1-60)"}};
+        props["encoding"] = QJsonObject{{"type", "string"},
+            {"description", "VNC preferred encoding: auto, tight, zrle, zlib, hextile or raw"}};
+        props["hardwareJpeg"] = QJsonObject{{"type", "boolean"},
+            {"description", "VNC: use the Raspberry Pi hardware JPEG encoder (/dev/video31) for Tight/JPEG updates"}};
+        props["jpegQuality"] = QJsonObject{{"type", "integer"},
+            {"description", "VNC: JPEG quality 1-95 for hardware-encoded Tight updates"}};
+        props["mjpegDecoder"] = QJsonObject{{"type", "string"},
+            {"description", "Camera / VNC: MJPEG decoder mode: auto (probe hardware, fall back to software), v4l2m2m (Raspberry Pi hardware /dev/video10) or software (TurboJPEG/CPU)"}};
+        props["token"] = QJsonObject{{"type", "string"},
+            {"description", "WebRTC: access token required by the browser page (empty = keep/generate)"}};
+        props["width"] = QJsonObject{{"type", "integer"},
+            {"description", "WebRTC: encoded width (160-3840). RustDesk: source width hint (0 = detect from camera)"}};
+        props["height"] = QJsonObject{{"type", "integer"},
+            {"description", "WebRTC: encoded height (120-2160). RustDesk: source height hint (0 = detect from camera)"}};
+        props["bitrateKbps"] = QJsonObject{{"type", "integer"},
+            {"description", "WebRTC: target video bitrate in kbit/s (100-50000, default 4000)"}};
+        props["encoder"] = QJsonObject{{"type", "string"},
+            {"description", "WebRTC video encoder: auto, h264 or vp8"}};
+        props["hardwareH264"] = QJsonObject{{"type", "boolean"},
+            {"description", "WebRTC / RustDesk: prefer the V4L2 hardware H.264 encoder (v4l2h264enc) when available (default true); false forces the software OpenH264 encoder"}};
+        props["stun"] = QJsonObject{{"type", "string"},
+            {"description", "WebRTC: STUN server (stun:host:port, empty disables)"}};
+        props["quality"] = QJsonObject{{"type", "string"},
+            {"description", "RustDesk image quality: low, balanced (default) or best"}};
+        props["codec"] = QJsonObject{{"type", "string"},
+            {"description", "RustDesk video codec: auto (default), h264, h265 or vp8"}};
+        props["gop"] = QJsonObject{{"type", "integer"},
+            {"description", "RustDesk keyframe interval in seconds (1-10, default 3)"}};
+        props["relay"] = QJsonObject{{"type", "boolean"},
+            {"description", "RustDesk: register with the ID server (hbbs) and allow relay (hbbr) connections"}};
+        props["id_server"] = QJsonObject{{"type", "string"},
+            {"description", "RustDesk: ID server address (host[:port], default port 21116)"}};
+        props["relay_server"] = QJsonObject{{"type", "string"},
+            {"description", "RustDesk: relay server address (host[:port], default port 21117; empty = from ID server)"}};
+        props["key"] = QJsonObject{{"type", "string"},
+            {"description", "RustDesk: relay key (hbbs -k)"}};
+        props["device_id"] = QJsonObject{{"type", "string"},
+            {"description", "RustDesk: requested device ID (empty = saved/generated ID)"}};
+        props["stop_others"] = QJsonObject{{"type", "boolean"},
+            {"description", "Stop the other servers after starting the requested one(s)"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray{"server"};
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_SERVER_STOP;
+        tool["description"] = "Stop the built-in remote-access server(s) (VNC, WebRTC and/or RustDesk) and disconnect all clients. Any held keys/buttons are released on the target.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["server"] = QJsonObject{{"type", "string"},
+            {"description", "Server to stop: \"vnc\", \"webrtc\", \"rustdesk\" or \"all\" (default \"all\")"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+
+    // ---- Remote client (viewer) tools: connect the host app to a remote desktop ----
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_CLIENT_STATUS;
+        tool["description"] = "Report the status of the remote client (viewer) session: whether the app is connected to a remote VNC / WebRTC / RustDesk peer, its state, host, port, remote desktop name, frame size, update/frame counters and last error. While connected, remote frames are shown in the main window, capture_screen returns the remote screen, and mouse_*/keyboard_* tools are routed to the remote peer.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        schema["properties"] = QJsonObject();
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_CLIENT_CONNECT;
+        tool["description"] = "Connect the app as a client (viewer) to a remote desktop and take over the main window display and input routing. \"vnc\": standard RFB 3.8 servers (Tight/JPEG, ZRLE, Zlib, Hextile, Raw, CopyRect) with optional VncAuth password. While connected, local mouse/keyboard and the mouse_*/keyboard_* MCP tools are forwarded to the remote server instead of the local USB KVM target, and capture_screen shows the remote screen. Use client_disconnect to return to the local KVM preview and HID control.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["type"] = QJsonObject{{"type", "string"},
+            {"description", "Client protocol: \"vnc\" (default), \"webrtc\" or \"rustdesk\""}};
+        props["host"] = QJsonObject{{"type", "string"},
+            {"description", "Remote server host name or IP address"}};
+        props["port"] = QJsonObject{{"type", "integer"},
+            {"description", "Remote server TCP port (defaults: vnc 5900, webrtc 8090, rustdesk 21118)"}};
+        props["password"] = QJsonObject{{"type", "string"},
+            {"description", "VNC password for VncAuth (max 8 characters used); RustDesk permanent password; empty for none"}};
+        props["token"] = QJsonObject{{"type", "string"},
+            {"description", "WebRTC access token (optional)"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray{"host"};
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_CLIENT_DISCONNECT;
+        tool["description"] = "Disconnect the active remote client (viewer) session and restore the local USB KVM preview, capture_screen and HID input routing. Any held remote keys/buttons are released.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        schema["properties"] = QJsonObject();
+        schema["required"] = QJsonArray();
         tool["inputSchema"] = schema;
         tools.append(tool);
     }
@@ -675,6 +836,12 @@ QJsonObject McpToolHandler::callTool(const QString& name, const QJsonObject& arg
     if (name == MCP_TOOL_VIDEO_BACKEND_SET)          return toolVideoBackendSet(arguments);
     if (name == MCP_TOOL_VIDEO_ADAPTIVE_GET)         return toolVideoAdaptiveGet(arguments);
     if (name == MCP_TOOL_VIDEO_ADAPTIVE_SET)         return toolVideoAdaptiveSet(arguments);
+    if (name == MCP_TOOL_SERVER_STATUS)              return toolServerStatus(arguments);
+    if (name == MCP_TOOL_SERVER_START)               return toolServerStart(arguments);
+    if (name == MCP_TOOL_SERVER_STOP)                return toolServerStop(arguments);
+    if (name == MCP_TOOL_CLIENT_STATUS)              return toolClientStatus(arguments);
+    if (name == MCP_TOOL_CLIENT_CONNECT)             return toolClientConnect(arguments);
+    if (name == MCP_TOOL_CLIENT_DISCONNECT)          return toolClientDisconnect(arguments);
 
     return errorResult("Unknown tool: " + name);
 }
@@ -1709,8 +1876,18 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
                       "signal_width/signal_height is what the target sends.";
     } else if (active == QLatin1String("ffmpeg")) {
         out["ffmpeg_hw_accel"] = GlobalSetting::instance().getHardwareAcceleration();
+        out["ffmpeg_mjpeg_decoder"] = GlobalSetting::instance().getMjpegDecoder();
+        if (const MultimediaBackendHandler* handler = m_cameraManager->getBackendHandler()) {
+            const QString decStatus = handler->mjpegDecoderStatus();
+            if (!decStatus.isEmpty()) {
+                out["ffmpeg_mjpeg_decoder_status"] = decStatus;
+            }
+        }
         out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "
                       "'video/hardwareAcceleration' in the settings file. "
+                      "MJPEG decoder mode is 'video/mjpegDecoder' (auto/v4l2m2m/software): "
+                      "auto probes the Raspberry Pi V4L2 M2M decoder, keeps it only while it keeps up "
+                      "with the input frame rate and re-probes when the stream resolution changes. "
                       "capture_width/capture_height is the mode opened on the device; "
                       "with capture_mode=auto that is the largest mode it offers, "
                       "not the target signal mode.";
@@ -1732,19 +1909,31 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
 
     const QString requestedArg = args.value("backend").toString().trimmed().toLower();
     const QString modeArg = args.value("capture_mode").toString().trimmed().toLower();
+    const QString decArg = args.value("mjpeg_decoder").toString().trimmed().toLower();
 
-    if (requestedArg.isEmpty() && modeArg.isEmpty()) {
-        return errorResult("Missing argument: pass backend (\"ffmpeg\" / \"gstreamer\") "
-                           "and/or capture_mode (\"auto\" / \"signal\")");
+    if (requestedArg.isEmpty() && modeArg.isEmpty() && decArg.isEmpty()) {
+        return errorResult("Missing argument: pass backend (\"ffmpeg\" / \"gstreamer\"), "
+                           "capture_mode (\"auto\" / \"signal\") and/or "
+                           "mjpeg_decoder (\"auto\" / \"v4l2m2m\" / \"software\")");
     }
     if (!modeArg.isEmpty() && modeArg != QLatin1String("auto")
         && modeArg != QLatin1String("signal")) {
         return errorResult(QString("Invalid capture_mode '%1' (supported: auto, signal)")
                                .arg(modeArg));
     }
+    if (!decArg.isEmpty() && decArg != QLatin1String("auto")
+        && decArg != QLatin1String("v4l2m2m") && decArg != QLatin1String("hardware")
+        && decArg != QLatin1String("software")) {
+        return errorResult(QString("Invalid mjpeg_decoder '%1' (supported: auto, v4l2m2m, software)")
+                               .arg(decArg));
+    }
+
+    if (!decArg.isEmpty()) {
+        GlobalSetting::instance().setMjpegDecoder(decArg);
+    }
 
     QString requested = requestedArg;
-    if (requested.isEmpty()) {
+    if (requested.isEmpty() && !modeArg.isEmpty()) {
         // Only the capture mode changes: keep the backend that is running.
         requested = m_cameraManager->currentBackendName();
         if (requested.isEmpty()) {
@@ -1753,6 +1942,24 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
         if (requested.isEmpty()) {
             return errorResult("No active backend; pass backend explicitly");
         }
+    }
+    if (requested.isEmpty() && !decArg.isEmpty()) {
+        // Only the MJPEG decoder mode changes: apply it to the running FFmpeg backend.
+        if (FFmpegBackendHandler* ff = m_cameraManager->getFFmpegBackend()) {
+            ff->updatePreferredHardwareAcceleration();
+        }
+        QJsonObject out;
+        out["mjpeg_decoder"] = GlobalSetting::instance().getMjpegDecoder();
+        const MultimediaBackendHandler* handler = m_cameraManager->getBackendHandler();
+        if (handler) {
+            out["mjpeg_decoder_status"] = handler->mjpegDecoderStatus();
+        }
+        out["applied"] = true;
+        out["note"] = "FFmpeg MJPEG decoder mode updated and persisted; takes effect on the next "
+                      "frame / capture start. In auto mode the hardware decoder is probed for "
+                      "~1.5 s and kept only if it delivers at least 90% of the input frame rate; "
+                      "the probe is repeated when the stream resolution changes.";
+        return jsonResult(out);
     }
 
     const QString previousMode = GlobalSetting::instance().getCaptureMode();
@@ -1791,6 +1998,7 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
     out["active"]        = active;
     out["configured"]    = m_cameraManager->configuredBackendName();
     out["capture_mode"]  = GlobalSetting::instance().getCaptureMode();
+    out["mjpeg_decoder"] = GlobalSetting::instance().getMjpegDecoder();
     out["switched"]      = true;
     const QSize capture = m_cameraManager->currentCaptureResolution();
     if (capture.isValid()) {
@@ -1911,6 +2119,448 @@ QJsonObject McpToolHandler::toolVideoAdaptiveSet(const QJsonObject& args)
                   "adaptation and restores 1080p30 if the controller had downgraded capture. A mode "
                   "change may pause video for about 1-2 s. An env_override, when present, still "
                   "wins over this setting at runtime.";
+    return jsonResult(out);
+}
+
+// ==========================================================================
+// Built-in VNC server tools (server_status / server_start / server_stop)
+// ==========================================================================
+
+namespace {
+
+QJsonObject vncStatusJson(VncServer* vnc)
+{
+    QJsonObject o;
+    if (!vnc) {
+        o["running"] = false;
+        o["initialized"] = false;
+        return o;
+    }
+    o["initialized"] = true;
+    o["running"] = vnc->isRunning();
+    o["port"] = vnc->port();
+    o["bindAddress"] = vnc->bindAddress();
+    o["clientConnected"] = vnc->isClientConnected();
+    o["connectedClientIp"] = vnc->connectedClientIp();
+    QJsonArray clients;
+    for (const QString& ip : vnc->clientAddresses()) {
+        clients.append(ip);
+    }
+    o["clients"] = clients;
+    o["clientCount"] = vnc->clientCount();
+    o["hasPassword"] = vnc->hasPassword();
+    o["password"] = vnc->password();
+    o["fps"] = vnc->fps();
+    o["encoding"] = vnc->encoding();
+    o["encodingPreference"] = vnc->encodingPreference();
+    o["hardwareJpegEnabled"] = vnc->hardwareJpegEnabled();
+    o["hardwareJpegActive"] = vnc->hardwareJpegActive();
+    o["encoder"] = vnc->encoderName();
+    o["jpegQuality"] = vnc->jpegQuality();
+    o["mjpegDecoder"] = GlobalSetting::instance().getMjpegDecoder();
+    o["jpegFrames"] = static_cast<double>(vnc->jpegFrames());
+    o["jpegAvgMs"] = static_cast<double>(vnc->jpegAvgMs());
+    const QSize res = vnc->resolution();
+    QJsonObject resObj;
+    resObj["width"] = res.width();
+    resObj["height"] = res.height();
+    o["resolution"] = resObj;
+    o["framesSent"] = static_cast<double>(vnc->framesSent());
+    o["bytesSent"] = static_cast<double>(vnc->bytesSent());
+    o["uptimeSeconds"] = static_cast<double>(vnc->uptimeSeconds());
+    return o;
+}
+
+QJsonObject webrtcStatusJson(WebRtcServer* webrtc)
+{
+    if (!webrtc) {
+        QJsonObject o;
+        o["running"] = false;
+        o["initialized"] = false;
+        return o;
+    }
+    QJsonObject o = webrtc->statusJson();
+    o["initialized"] = true;
+    return o;
+}
+
+QJsonObject rustDeskStatusJson(RustDeskServer* rustDesk)
+{
+    if (!rustDesk) {
+        QJsonObject o;
+        o["running"] = false;
+        o["initialized"] = false;
+        return o;
+    }
+    QJsonObject o = rustDesk->statusJson();
+    o["initialized"] = true;
+    return o;
+}
+
+// True when a TCP listener can currently bind to the port on all interfaces.
+bool tcpPortAvailable(quint16 port)
+{
+    QTcpServer probe;
+    return probe.listen(QHostAddress::Any, port);
+}
+
+// Returns the first available port in [startPort, startPort + maxTries), or 0.
+int nextAvailableTcpPort(int startPort, int maxTries = 20)
+{
+    for (int p = qMax(1, startPort); p < startPort + maxTries && p <= 65535; ++p) {
+        if (tcpPortAvailable(static_cast<quint16>(p))) {
+            return p;
+        }
+    }
+    return 0;
+}
+
+bool parseServerArg(const QString& server, bool* doVnc, bool* doWebRtc, bool* doRustDesk)
+{
+    const bool all = server.isEmpty() || server == QLatin1String("all");
+    *doVnc = all || server == QLatin1String("vnc");
+    *doWebRtc = all || server == QLatin1String("webrtc");
+    *doRustDesk = all || server == QLatin1String("rustdesk");
+    return *doVnc || *doWebRtc || *doRustDesk;
+}
+
+} // namespace
+
+QJsonObject McpToolHandler::toolServerStatus(const QJsonObject& args)
+{
+    const QString server = args.value("server").toString().trimmed().toLower();
+    bool doVnc = false, doWebRtc = false, doRustDesk = false;
+    if (!parseServerArg(server, &doVnc, &doWebRtc, &doRustDesk)) {
+        return errorResult(QString("Unsupported server '%1' (use 'all', 'vnc', 'webrtc' or 'rustdesk')").arg(server));
+    }
+    QJsonObject out;
+    out["server"] = server.isEmpty() ? QStringLiteral("all") : server;
+    if (doVnc) out["vnc"] = vncStatusJson(m_vncServer);
+    if (doWebRtc) out["webrtc"] = webrtcStatusJson(m_webRtcServer);
+    if (doRustDesk) out["rustdesk"] = rustDeskStatusJson(m_rustDeskServer);
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolServerStart(const QJsonObject& args)
+{
+    const QString server = args.value("server").toString().trimmed().toLower();
+    if (server.isEmpty()) {
+        return errorResult("Missing required argument: server (use \"vnc\", \"webrtc\", \"rustdesk\" or \"all\")");
+    }
+    bool doVnc = false, doWebRtc = false, doRustDesk = false;
+    if (!parseServerArg(server, &doVnc, &doWebRtc, &doRustDesk)) {
+        return errorResult(QString("Unsupported server '%1' (use 'vnc', 'webrtc', 'rustdesk' or 'all')").arg(server));
+    }
+
+    GlobalSetting& settings = GlobalSetting::instance();
+    QJsonObject out;
+
+    // ---- VNC ----
+    if (doVnc) {
+        if (!m_vncServer) {
+            return errorResult("VNC server is not initialized");
+        }
+        int port = settings.getVncPort();
+        if (args.contains("port")) {
+            port = args.value("port").toInt(port);
+        }
+        if (port <= 0 || port > 65535) {
+            return errorResult("Invalid port: must be 1..65535");
+        }
+        QString password = args.contains("password") ? args.value("password").toString()
+                                                     : settings.getVncPassword();
+        int fps = args.contains("fps") ? args.value("fps").toInt(settings.getVncFps())
+                                       : settings.getVncFps();
+        fps = qBound(1, fps, 60);
+        QString encoding = args.contains("encoding") ? args.value("encoding").toString()
+                                                     : settings.getVncEncoding();
+        bool hwJpeg = args.contains("hardwareJpeg") ? args.value("hardwareJpeg").toBool()
+                                                    : settings.getVncHardwareJpeg();
+        int jpegQuality = args.contains("jpegQuality") ? args.value("jpegQuality").toInt(settings.getVncJpegQuality())
+                                                       : settings.getVncJpegQuality();
+        m_vncServer->setHardwareJpeg(hwJpeg, jpegQuality);
+
+        // MJPEG hardware decoder selection lives in the camera pipeline (and on
+        // the VNC Preferences page next to the JPEG encoder option).
+        if (args.contains("mjpegDecoder")) {
+            QString mode = args.value("mjpegDecoder").toString().trimmed().toLower();
+            if (mode == QLatin1String("hardware")) mode = QStringLiteral("v4l2m2m");
+            if (mode != QLatin1String("auto") && mode != QLatin1String("v4l2m2m")
+                && mode != QLatin1String("software")) {
+                return errorResult(QString("Invalid mjpegDecoder '%1' (supported: auto, v4l2m2m, software)")
+                                       .arg(args.value("mjpegDecoder").toString()));
+            }
+            settings.setMjpegDecoder(mode);
+            if (m_cameraManager) {
+                if (FFmpegBackendHandler* ff = m_cameraManager->getFFmpegBackend()) {
+                    ff->updatePreferredHardwareAcceleration();
+                }
+            }
+        }
+
+        QHostAddress bind(settings.getVncBindAddress());
+        if (bind.isNull()) {
+            bind = QHostAddress::Any;
+        }
+
+        const bool wasRunning = m_vncServer->isRunning();
+        if (!m_vncServer->start(static_cast<quint16>(port), bind, password, fps, encoding)) {
+            return errorResult(QString("Failed to start VNC server on %1:%2").arg(bind.toString()).arg(port));
+        }
+        out["status"] = wasRunning ? "restarted" : "started";
+        out["vnc"] = vncStatusJson(m_vncServer);
+    }
+
+    // ---- WebRTC ----
+    if (doWebRtc) {
+        if (!m_webRtcServer) {
+            return errorResult("WebRTC server is not initialized");
+        }
+        WebRtcServerConfig cfg;
+        cfg.bindAddress = settings.getWebRtcBindAddress();
+        if (cfg.bindAddress.trimmed().isEmpty()) cfg.bindAddress = QStringLiteral("0.0.0.0");
+        const bool explicitPort = args.contains("port");
+        int port = explicitPort ? args.value("port").toInt(settings.getWebRtcPort())
+                                : settings.getWebRtcPort();
+        if (port <= 0 || port > 65535) {
+            return errorResult("Invalid port: must be 1..65535");
+        }
+        // Older configurations saved the WebRTC port as 8080, which is also the MCP
+        // SSE server's default port. When no explicit port was requested and the saved
+        // port is already taken (typically by MCP itself), move to the next free port
+        // so "server_start all" works without the caller knowing about the conflict.
+        // A restart of our own running server is not a conflict: its listener stays
+        // open until start() stops it, so keep the current port in that case.
+        const bool ownPort = m_webRtcServer->isRunning()
+                             && static_cast<int>(m_webRtcServer->port()) == port;
+        if (!explicitPort && !ownPort && !tcpPortAvailable(static_cast<quint16>(port))) {
+            const int fallback = nextAvailableTcpPort(qMax(port + 1, 8090));
+            if (fallback > 0) {
+                qWarning() << "MCP server_start: WebRTC port" << port << "is in use, using"
+                           << fallback << "instead";
+                port = fallback;
+            }
+        }
+        cfg.port = static_cast<quint16>(port);
+        cfg.accessToken = args.contains("token") ? args.value("token").toString()
+                                                 : settings.getWebRtcAccessToken();
+        int fps = args.contains("fps") ? args.value("fps").toInt(settings.getWebRtcFps())
+                                       : settings.getWebRtcFps();
+        cfg.fps = qBound(1, fps, 60);
+        cfg.width = args.contains("width") ? args.value("width").toInt(settings.getWebRtcWidth())
+                                           : settings.getWebRtcWidth();
+        cfg.height = args.contains("height") ? args.value("height").toInt(settings.getWebRtcHeight())
+                                             : settings.getWebRtcHeight();
+        int kbps = settings.getWebRtcBitrateKbps();
+        if (args.contains("bitrateKbps")) kbps = args.value("bitrateKbps").toInt(kbps);
+        else if (args.contains("bitrate")) kbps = args.value("bitrate").toInt(kbps);
+        cfg.bitrateKbps = qBound(100, kbps, 50000);
+        cfg.encoder = args.contains("encoder") ? args.value("encoder").toString().trimmed().toLower()
+                                               : settings.getWebRtcEncoder();
+        if (cfg.encoder.isEmpty()) cfg.encoder = QStringLiteral("auto");
+        cfg.hardwareH264 = args.contains("hardwareH264") ? args.value("hardwareH264").toBool()
+                                                         : settings.getWebRtcHardwareH264();
+        if (args.contains("stun")) cfg.stunServer = args.value("stun").toString();
+        else if (args.contains("stunServer")) cfg.stunServer = args.value("stunServer").toString();
+        else cfg.stunServer = settings.getWebRtcStunServer();
+
+        const bool wasRunning = m_webRtcServer->isRunning();
+        if (!m_webRtcServer->start(cfg)) {
+            return errorResult(QString("Failed to start WebRTC server on port %1").arg(cfg.port));
+        }
+        out["status"] = wasRunning ? "restarted" : "started";
+        out["webrtc"] = webrtcStatusJson(m_webRtcServer);
+    }
+
+    // ---- RustDesk ----
+    if (doRustDesk) {
+        if (!m_rustDeskServer) {
+            return errorResult("RustDesk server is not initialized");
+        }
+        RustDeskServerConfig cfg;
+        cfg.bindAddress = settings.getRustDeskBindAddress();
+        if (cfg.bindAddress.trimmed().isEmpty()) cfg.bindAddress = QStringLiteral("0.0.0.0");
+        int port = args.contains("port") ? args.value("port").toInt(settings.getRustDeskPort())
+                                         : settings.getRustDeskPort();
+        if (port <= 0 || port > 65535) {
+            return errorResult("Invalid port: must be 1..65535");
+        }
+        cfg.port = static_cast<quint16>(port);
+        cfg.password = args.contains("password") ? args.value("password").toString()
+                                                 : settings.getRustDeskPassword();
+        int fps = args.contains("fps") ? args.value("fps").toInt(settings.getRustDeskFps())
+                                       : settings.getRustDeskFps();
+        cfg.fps = qBound(1, fps, 60);
+        int gop = settings.getRustDeskGopSeconds();
+        if (args.contains("gop")) gop = args.value("gop").toInt(gop);
+        else if (args.contains("gopSeconds")) gop = args.value("gopSeconds").toInt(gop);
+        cfg.gopSeconds = qBound(1, gop, 10);
+        cfg.quality = args.contains("quality") ? args.value("quality").toString().trimmed().toLower()
+                                               : settings.getRustDeskQuality();
+        if (cfg.quality != QLatin1String("low") && cfg.quality != QLatin1String("balanced")
+            && cfg.quality != QLatin1String("best")) {
+            cfg.quality = QStringLiteral("balanced");
+        }
+        cfg.codec = args.contains("codec") ? args.value("codec").toString().trimmed().toLower()
+                                           : settings.getRustDeskCodec();
+        if (cfg.codec != QLatin1String("auto") && cfg.codec != QLatin1String("h264")
+            && cfg.codec != QLatin1String("h265") && cfg.codec != QLatin1String("vp8")) {
+            cfg.codec = QStringLiteral("auto");
+        }
+        cfg.hardwareH264 = args.contains("hardwareH264") ? args.value("hardwareH264").toBool()
+                                                         : settings.getRustDeskHardwareH264();
+        if (args.contains("width")) cfg.width = qMax(0, args.value("width").toInt(0));
+        if (args.contains("height")) cfg.height = qMax(0, args.value("height").toInt(0));
+        if ((cfg.width > 0) != (cfg.height > 0)) {
+            return errorResult("width and height must be given together (or omit both to auto-detect)");
+        }
+        cfg.relayEnabled = args.contains("relay") ? args.value("relay").toBool()
+                                                  : settings.getRustDeskRelayEnabled();
+        cfg.idServer = args.contains("id_server") ? args.value("id_server").toString()
+                                                  : settings.getRustDeskIdServer();
+        cfg.relayServer = args.contains("relay_server") ? args.value("relay_server").toString()
+                                                         : settings.getRustDeskRelayServer();
+        cfg.key = args.contains("key") ? args.value("key").toString() : settings.getRustDeskKey();
+        cfg.deviceId = args.contains("device_id") ? args.value("device_id").toString()
+                                                  : settings.getRustDeskDeviceId();
+        if (cfg.relayEnabled && cfg.idServer.trimmed().isEmpty()) {
+            return errorResult("RustDesk relay mode requires an ID server address (id_server)");
+        }
+
+        const bool wasRunning = m_rustDeskServer->isRunning();
+        if (wasRunning) {
+            m_rustDeskServer->stop();
+        }
+        if (!m_rustDeskServer->start(cfg)) {
+            return errorResult(QString("Failed to start RustDesk server on %1:%2")
+                                   .arg(cfg.bindAddress).arg(cfg.port));
+        }
+        out["status"] = wasRunning ? "restarted" : "started";
+        out["rustdesk"] = rustDeskStatusJson(m_rustDeskServer);
+    }
+
+    // The caller can request starting only one server and stopping the others.
+    if (args.value("stop_others").toBool(false)) {
+        if (!doVnc && m_vncServer && m_vncServer->isRunning()) m_vncServer->stop();
+        if (!doWebRtc && m_webRtcServer && m_webRtcServer->isRunning()) m_webRtcServer->stop();
+        if (!doRustDesk && m_rustDeskServer && m_rustDeskServer->isRunning()) m_rustDeskServer->stop();
+    }
+
+    if (server == QLatin1String("all")) {
+        out["vnc"] = vncStatusJson(m_vncServer);
+        out["webrtc"] = webrtcStatusJson(m_webRtcServer);
+        out["rustdesk"] = rustDeskStatusJson(m_rustDeskServer);
+    }
+
+    out["server"] = server;
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolServerStop(const QJsonObject& args)
+{
+    const QString server = args.value("server").toString().trimmed().toLower();
+    bool doVnc = false, doWebRtc = false, doRustDesk = false;
+    if (!parseServerArg(server, &doVnc, &doWebRtc, &doRustDesk)) {
+        return errorResult(QString("Unsupported server '%1' (use 'all', 'vnc', 'webrtc' or 'rustdesk')").arg(server));
+    }
+    if (doVnc && !m_vncServer) {
+        return errorResult("VNC server is not initialized");
+    }
+
+    bool anyWasRunning = false;
+    QJsonObject out;
+    if (doVnc) {
+        anyWasRunning = anyWasRunning || m_vncServer->isRunning();
+        m_vncServer->stop();
+        out["vnc"] = vncStatusJson(m_vncServer);
+    }
+    if (doWebRtc) {
+        if (m_webRtcServer) {
+            anyWasRunning = anyWasRunning || m_webRtcServer->isRunning();
+            m_webRtcServer->stop();
+        }
+        out["webrtc"] = webrtcStatusJson(m_webRtcServer);
+    }
+    if (doRustDesk) {
+        if (m_rustDeskServer) {
+            anyWasRunning = anyWasRunning || m_rustDeskServer->isRunning();
+            m_rustDeskServer->stop();
+        }
+        out["rustdesk"] = rustDeskStatusJson(m_rustDeskServer);
+    }
+    out["status"] = anyWasRunning ? "stopped" : "not_running";
+    out["server"] = server.isEmpty() ? QStringLiteral("all") : server;
+    return jsonResult(out);
+}
+
+// ==========================================================================
+// Remote client (viewer) tools: client_status / client_connect / client_disconnect
+// ==========================================================================
+
+QJsonObject McpToolHandler::toolClientStatus(const QJsonObject& args)
+{
+    Q_UNUSED(args);
+    QJsonObject out = RemoteClientManager::instance().statusJson();
+    out["status"] = RemoteClientManager::instance().isConnected() ? QStringLiteral("connected")
+                 : RemoteClientManager::instance().isConnecting() ? QStringLiteral("connecting")
+                 : QStringLiteral("disconnected");
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolClientConnect(const QJsonObject& args)
+{
+    QString type = args.value("type").toString().trimmed().toLower();
+    if (type.isEmpty()) {
+        type = QStringLiteral("vnc");
+    }
+    const QString host = args.value("host").toString().trimmed();
+    if (host.isEmpty()) {
+        return errorResult("Missing required argument: host");
+    }
+    if (type != QLatin1String("vnc") && type != QLatin1String("webrtc") && type != QLatin1String("rustdesk")) {
+        return errorResult(QString("Unsupported client type '%1' (use 'vnc', 'webrtc' or 'rustdesk')").arg(type));
+    }
+    int port = args.value("port").toInt(0);
+    if (port <= 0) {
+        port = RemoteClientManager::defaultPort(type);
+    }
+    if (port <= 0 || port > 65535) {
+        return errorResult(QString("Invalid port %1").arg(port));
+    }
+    QString password = args.value("password").toString();
+    // VNC VncAuth only uses the first 8 characters by protocol.
+    if (type == QLatin1String("vnc") && password.size() > 8) {
+        password = password.left(8);
+    }
+    const QString token = args.value("token").toString();
+
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    if (rc.isConnected() || rc.isConnecting()) {
+        rc.disconnectSession();
+    }
+
+    QJsonObject out;
+    out["type"] = type;
+    out["host"] = host;
+    out["port"] = port;
+    if (!rc.connectTo(type, host, static_cast<quint16>(port), password, token)) {
+        out["error"] = QString("Failed to start %1 client to %2:%3").arg(type, host).arg(port);
+        return jsonResult(out);
+    }
+    out["status"] = QStringLiteral("connecting");
+    out["message"] = QString("Connecting %1 client to %2:%3").arg(type, host).arg(port);
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolClientDisconnect(const QJsonObject& args)
+{
+    Q_UNUSED(args);
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    const bool wasActive = rc.isConnected() || rc.isConnecting();
+    rc.disconnectSession();
+    QJsonObject out;
+    out["status"] = QStringLiteral("disconnected");
+    out["wasActive"] = wasActive;
     return jsonResult(out);
 }
 

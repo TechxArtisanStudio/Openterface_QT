@@ -108,6 +108,9 @@ FFmpegBackendHandler::FFmpegBackendHandler(QObject *parent)
     // m_videoOutputConnection is default-constructed (invalid/disconnected)
     m_config = getDefaultConfig();
     m_preferredHwAccel = GlobalSetting::instance().getHardwareAcceleration();
+    if (m_frameProcessor) {
+        m_frameProcessor->SetMjpegDecoderMode(GlobalSetting::instance().getMjpegDecoder());
+    }
     
     // Create hotplug handler with device validator
     m_hotplugHandler = std::make_unique<FFmpegHotplugHandler>(m_deviceValidator.get(), this);
@@ -453,10 +456,18 @@ void FFmpegBackendHandler::updatePreferredHardwareAcceleration()
 {
     m_preferredHwAccel = GlobalSetting::instance().getHardwareAcceleration();
     qCDebug(log_ffmpeg_backend) << "Updated preferred hardware acceleration to:" << m_preferredHwAccel;
+    if (m_frameProcessor) {
+        m_frameProcessor->SetMjpegDecoderMode(GlobalSetting::instance().getMjpegDecoder());
+    }
     
     if (m_hardwareAccelerator) {
         m_hardwareAccelerator->UpdatePreferredAcceleration(m_preferredHwAccel);
     }
+}
+
+QString FFmpegBackendHandler::mjpegDecoderStatus() const
+{
+    return m_frameProcessor ? m_frameProcessor->mjpegDecoderStatus() : QString();
 }
 
 bool FFmpegBackendHandler::tryHardwareDecoder(const AVCodecParameters* codecpar, 
@@ -545,8 +556,10 @@ bool FFmpegBackendHandler::startDirectCapture(const QString& devicePath, const Q
     if (m_frameProcessor) {
         QString scalingQuality = GlobalSetting::instance().getScalingQuality();
         m_frameProcessor->SetScalingQuality(scalingQuality);
+        m_frameProcessor->SetMjpegDecoderMode(GlobalSetting::instance().getMjpegDecoder());
         m_frameProcessor->StartCapture();
-        qCDebug(log_ffmpeg_backend) << "Applied scaling quality:" << scalingQuality;
+        qCDebug(log_ffmpeg_backend) << "Applied scaling quality:" << scalingQuality
+                                    << "Mjpeg decoder mode:" << m_frameProcessor->mjpegDecoderMode();
     }
     
     // Delegate to capture manager

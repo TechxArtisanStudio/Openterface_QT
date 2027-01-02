@@ -51,7 +51,7 @@ private:
     QLabel *keyLabel;
     QLabel *tcpKeyLabel;
     QColor iconColor;
-    QLabel *statusMessageLabel;
+    ElidedLabel *statusMessageLabel;
     
     // Message throttling to prevent flooding during device switches
     QTimer *m_messageTimer;
