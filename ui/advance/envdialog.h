@@ -46,18 +46,21 @@ private:
     static bool checkHidPermission();
     static bool checkVideoPermission();
     static bool checkBrlttyRunning();
+    static bool checkInitramfsToolsHalfConfigured();
     static bool detectDevices(const std::vector<std::pair<uint16_t, uint16_t>>& devices);
     static bool checkPermissions(const std::vector<std::pair<uint16_t, uint16_t>>& devices, bool isSerial);
 
     static const QString groupCommands;
     static const QString udevCommands;
     static const QString brlttyCommands;
+    static const QString initramfsToolsCommands;
 
     static bool isInRightUserGroup;
     static bool isHidPermission;
     static bool isVideoPermission;
     static bool isSerialPermission;
     static bool isBrlttyRunning;
+    static bool isInitramfsToolsHalfConfigured;
 
     QString buildCommands();
 #endif

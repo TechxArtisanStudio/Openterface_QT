@@ -42,6 +42,7 @@
 #include "log/opflogging.h"
 #include "host/adaptive/AdaptiveStreamController.h"
 #include "../video/videohid.h"
+#include "../server/client/remoteclientmanager.h"
 
 OPF_LOGGING_CATEGORY(log_ui_camera, "opf.ui.camera")
 OPF_LOGGING_CATEGORY(log_backend, "opf.backend")
@@ -986,6 +987,19 @@ bool CameraManager::isMediaFoundationBackend() const
     return m_backendHandler && m_backendHandler->getBackendType() == MultimediaBackendType::MediaFoundation;
 }
 #endif
+
+QImage CameraManager::getLatestScreenFrame()
+{
+    // Remote client session active: the remote peer's screen takes over the
+    // display, so capture/MCP tools must see it instead of the local target.
+    if (RemoteClientManager::instance().isConnected()) {
+        QImage remoteFrame = RemoteClientManager::instance().latestFrame();
+        if (!remoteFrame.isNull()) {
+            return remoteFrame;
+        }
+    }
+    return getLatestOriginalFrame();
+}
 
 QImage CameraManager::getLatestOriginalFrame()
 {

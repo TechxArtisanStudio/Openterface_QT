@@ -72,6 +72,9 @@
 
 // Stdio MCP transport support (headless mode for Claude Code)
 #include "server/mcp/mcpServer.h"
+#include "server/vnc/vncServer.h"
+#include "server/webrtc/webRtcServer.h"
+#include "server/rustdesk/rustDeskServer.h"
 #include "device/DeviceManager.h"
 #include "serial/SerialPortManager.h"
 #include "host/cameramanager.h"
@@ -300,6 +303,12 @@ int main(int argc, char *argv[])
     // Parse command-line arguments early
     bool skipEnvironmentCheck = false;
     bool autoStartMcp = false;
+    bool autoStartVnc = false;
+    int vncPort = 0;
+    bool autoStartWebRtc = false;
+    int webRtcPort = 0;
+    bool autoStartRustDesk = false;
+    int rustDeskPort = 0;
     bool mcpStdioMode = false;
     int mcpSsePort = 0;  // 0 = disabled
     QString overrideBackend;
@@ -314,6 +323,48 @@ int main(int argc, char *argv[])
         } else if (strcmp(argv[i], "--mcp-start") == 0) {
             autoStartMcp = true;
             qWarning() << "Auto-start MCP Server flag detected";
+        } else if (strcmp(argv[i], "--vnc-start") == 0) {
+            autoStartVnc = true;
+            qWarning() << "Auto-start VNC Server flag detected";
+        } else if (strcmp(argv[i], "--vnc-port") == 0) {
+            if (i + 1 >= argc) {
+                qCritical() << "--vnc-port requires a port number argument";
+                return 1;
+            }
+            vncPort = atoi(argv[++i]);
+            if (vncPort <= 0 || vncPort > 65535) {
+                qCritical() << "Invalid --vnc-port value:" << argv[i];
+                return 1;
+            }
+            qWarning() << "VNC server on port" << vncPort;
+        } else if (strcmp(argv[i], "--webrtc-start") == 0) {
+            autoStartWebRtc = true;
+            qWarning() << "Auto-start WebRTC Server flag detected";
+        } else if (strcmp(argv[i], "--webrtc-port") == 0) {
+            if (i + 1 >= argc) {
+                qCritical() << "--webrtc-port requires a port number argument";
+                return 1;
+            }
+            webRtcPort = atoi(argv[++i]);
+            if (webRtcPort <= 0 || webRtcPort > 65535) {
+                qCritical() << "Invalid --webrtc-port value:" << argv[i];
+                return 1;
+            }
+            qWarning() << "WebRTC server on port" << webRtcPort;
+        } else if (strcmp(argv[i], "--rustdesk-start") == 0) {
+            autoStartRustDesk = true;
+            qWarning() << "Auto-start RustDesk Server flag detected";
+        } else if (strcmp(argv[i], "--rustdesk-port") == 0) {
+            if (i + 1 >= argc) {
+                qCritical() << "--rustdesk-port requires a port number argument";
+                return 1;
+            }
+            rustDeskPort = atoi(argv[++i]);
+            if (rustDeskPort <= 0 || rustDeskPort > 65535) {
+                qCritical() << "Invalid --rustdesk-port value:" << argv[i];
+                return 1;
+            }
+            qWarning() << "RustDesk server on port" << rustDeskPort;
         } else if (strcmp(argv[i], "--mcp-stdio") == 0) {
             mcpStdioMode = true;
             qWarning() << "MCP stdio transport mode detected";
@@ -565,6 +616,70 @@ int main(int argc, char *argv[])
         qCDebug(log_app_main) << "MCP server created";
         mcpServer->setCameraManager(cameraManager);
 
+        // Built-in VNC server (available to the MCP server_* tools; started on demand or --vnc-start)
+        VncServer* vncServer = new VncServer(&app);
+        vncServer->setCameraManager(cameraManager);
+        mcpServer->setVncServer(vncServer);
+        if (autoStartVnc) {
+            GlobalSetting& vncSettings = GlobalSetting::instance();
+            QHostAddress vncBind(vncSettings.getVncBindAddress());
+            if (vncBind.isNull()) vncBind = QHostAddress::Any;
+            const quint16 vncListenPort = static_cast<quint16>(vncPort > 0 ? vncPort : vncSettings.getVncPort());
+            if (!vncServer->start(vncListenPort, vncBind, vncSettings.getVncPassword(),
+                                  vncSettings.getVncFps(), vncSettings.getVncEncoding())) {
+                qWarning() << "Failed to auto-start VNC server on port" << vncListenPort;
+            }
+        }
+
+        // Built-in WebRTC server (server_* MCP tools; started on demand or --webrtc-start)
+        WebRtcServer* webRtcServer = new WebRtcServer(&app);
+        webRtcServer->setCameraManager(cameraManager);
+        mcpServer->setWebRtcServer(webRtcServer);
+        if (autoStartWebRtc) {
+            GlobalSetting& ws = GlobalSetting::instance();
+            WebRtcServerConfig wcfg;
+            wcfg.bindAddress = ws.getWebRtcBindAddress();
+            if (wcfg.bindAddress.isEmpty()) wcfg.bindAddress = QStringLiteral("0.0.0.0");
+            wcfg.port = static_cast<quint16>(webRtcPort > 0 ? webRtcPort : ws.getWebRtcPort());
+            wcfg.accessToken = ws.getWebRtcAccessToken();
+            wcfg.fps = ws.getWebRtcFps();
+            wcfg.width = ws.getWebRtcWidth();
+            wcfg.height = ws.getWebRtcHeight();
+            wcfg.bitrateKbps = ws.getWebRtcBitrateKbps();
+            wcfg.encoder = ws.getWebRtcEncoder();
+            wcfg.hardwareH264 = ws.getWebRtcHardwareH264();
+            wcfg.stunServer = ws.getWebRtcStunServer();
+            if (!webRtcServer->start(wcfg)) {
+                qWarning() << "Failed to auto-start WebRTC server on port" << wcfg.port;
+            }
+        }
+
+        // Built-in RustDesk server (server_* MCP tools; started on demand or --rustdesk-start)
+        RustDeskServer* rustDeskServer = new RustDeskServer(&app);
+        rustDeskServer->setCameraManager(cameraManager);
+        mcpServer->setRustDeskServer(rustDeskServer);
+        if (autoStartRustDesk) {
+            GlobalSetting& rs = GlobalSetting::instance();
+            RustDeskServerConfig rcfg;
+            rcfg.bindAddress = rs.getRustDeskBindAddress();
+            if (rcfg.bindAddress.trimmed().isEmpty()) rcfg.bindAddress = QStringLiteral("0.0.0.0");
+            rcfg.port = static_cast<quint16>(rustDeskPort > 0 ? rustDeskPort : rs.getRustDeskPort());
+            rcfg.password = rs.getRustDeskPassword();
+            rcfg.fps = rs.getRustDeskFps();
+            rcfg.gopSeconds = rs.getRustDeskGopSeconds();
+            rcfg.quality = rs.getRustDeskQuality();
+            rcfg.codec = rs.getRustDeskCodec();
+            rcfg.hardwareH264 = rs.getRustDeskHardwareH264();
+            rcfg.relayEnabled = rs.getRustDeskRelayEnabled();
+            rcfg.idServer = rs.getRustDeskIdServer();
+            rcfg.relayServer = rs.getRustDeskRelayServer();
+            rcfg.key = rs.getRustDeskKey();
+            rcfg.deviceId = rs.getRustDeskDeviceId();
+            if (!rustDeskServer->start(rcfg)) {
+                qWarning() << "Failed to auto-start RustDesk server on port" << rcfg.port;
+            }
+        }
+
         // Start stdio transport if requested
         if (mcpStdioMode) {
             qCDebug(log_app_main) << "Starting MCP stdio transport";
@@ -791,6 +906,55 @@ int main(int argc, char *argv[])
         });
     }
     
+    // Auto-start VNC Server if --vnc-start is given or Preferences -> VNC -> auto-start is enabled
+    if (autoStartVnc || GlobalSetting::instance().getVncEnabled()) {
+        const int capturedVncPort = vncPort;
+        QTimer::singleShot(1500, window, [window, capturedVncPort]() {
+            qInfo() << "Auto-starting VNC Server...";
+
+            const int maxWaitMs = 5000;
+            int waitedMs = 0;
+            while (waitedMs < maxWaitMs) {
+                if (window->getCameraManager() &&
+                    !window->getCameraManager()->getLatestOriginalFrame().isNull()) {
+                    break;
+                }
+                QThread::msleep(200);
+                waitedMs += 200;
+                QCoreApplication::processEvents();
+            }
+            if (waitedMs >= maxWaitMs) {
+                qWarning() << "Timeout waiting for camera frame before starting VNC server";
+            }
+
+            if (!window->startVncServer(static_cast<quint16>(capturedVncPort))) {
+                qWarning() << "Failed to auto-start VNC server";
+            }
+        });
+    }
+
+    // Auto-start WebRTC server if --webrtc-start is given or Preferences -> WebRTC -> auto-start is enabled
+    if (autoStartWebRtc || GlobalSetting::instance().getWebRtcEnabled()) {
+        const int capturedWebRtcPort = webRtcPort;
+        QTimer::singleShot(1500, window, [window, capturedWebRtcPort]() {
+            qInfo() << "Auto-starting WebRTC Server...";
+            if (!window->startWebRtcServer(static_cast<quint16>(capturedWebRtcPort))) {
+                qWarning() << "Failed to auto-start WebRTC server";
+            }
+        });
+    }
+
+    // Auto-start RustDesk server if --rustdesk-start is given or Preferences -> RustDesk -> auto-start is enabled
+    if (autoStartRustDesk || GlobalSetting::instance().getRustDeskEnabled()) {
+        const int capturedRustDeskPort = rustDeskPort;
+        QTimer::singleShot(1800, window, [window, capturedRustDeskPort]() {
+            qInfo() << "Auto-starting RustDesk Server...";
+            if (!window->startRustDeskServer(static_cast<quint16>(capturedRustDeskPort))) {
+                qWarning() << "Failed to auto-start RustDesk server";
+            }
+        });
+    }
+
     // Initialize GStreamer before Qt application
     #ifdef HAVE_GSTREAMER
     GError* gst_error = nullptr;

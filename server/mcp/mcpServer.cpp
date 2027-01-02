@@ -27,6 +27,9 @@
 #include "host/cameramanager.h"
 #include "scripts/scriptRunner.h"
 #include "scripts/scriptExecutor.h"
+#include "server/vnc/vncServer.h"
+#include "server/webrtc/webRtcServer.h"
+#include "server/rustdesk/rustDeskServer.h"
 
 #include <QDebug>
 #include <QLoggingCategory>
@@ -115,6 +118,30 @@ void McpServer::setDeviceCoordinator(DeviceCoordinator* coordinator)
     }
 }
 
+void McpServer::setVncServer(VncServer* vncServer)
+{
+    m_pendingVncServer = vncServer;
+    if (m_toolHandler) {
+        m_toolHandler->setVncServer(vncServer);
+    }
+}
+
+void McpServer::setWebRtcServer(WebRtcServer* webRtcServer)
+{
+    m_pendingWebRtcServer = webRtcServer;
+    if (m_toolHandler) {
+        m_toolHandler->setWebRtcServer(webRtcServer);
+    }
+}
+
+void McpServer::setRustDeskServer(RustDeskServer* rustDeskServer)
+{
+    m_pendingRustDeskServer = rustDeskServer;
+    if (m_toolHandler) {
+        m_toolHandler->setRustDeskServer(rustDeskServer);
+    }
+}
+
 void McpServer::setToolHandler(McpToolHandler* handler)
 {
     if (m_ownsToolHandler && m_toolHandler) {
@@ -132,6 +159,9 @@ void McpServer::applyPendingDependencies()
     if (m_pendingScriptRunner)  m_toolHandler->setScriptRunner(m_pendingScriptRunner);
     if (m_pendingScriptExecutor) m_toolHandler->setScriptExecutor(m_pendingScriptExecutor);
     if (m_pendingDeviceCoordinator) m_toolHandler->setDeviceCoordinator(m_pendingDeviceCoordinator);
+    if (m_pendingVncServer)        m_toolHandler->setVncServer(m_pendingVncServer);
+    if (m_pendingWebRtcServer)     m_toolHandler->setWebRtcServer(m_pendingWebRtcServer);
+    if (m_pendingRustDeskServer)   m_toolHandler->setRustDeskServer(m_pendingRustDeskServer);
 }
 
 McpToolHandler* McpServer::toolHandler() const

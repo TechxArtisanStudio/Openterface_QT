@@ -22,6 +22,7 @@
 
 #include "MouseManager.h"
 #include "log/opflogging.h"
+#include "../server/client/remoteclientmanager.h"
 #include <QThread>
 #include <algorithm>
 
@@ -177,6 +178,17 @@ void MouseManager::handleAbsoluteMouseAction(int x, int y, int mouse_event, int 
     m_lastModeAbsolute = true;
     lastX = x;
     lastY = y;
+    // Remote client session active: route the event to the remote peer instead
+    // of the local USB HID target.
+    if (RemoteClientManager::instance().forwardMouseAbsolute(x, y, mouse_event, wheelMovement)) {
+        QString remoteStr;
+        if (mouse_event == Qt::LeftButton) remoteStr = "L";
+        else if (mouse_event == Qt::RightButton) remoteStr = "R";
+        else if (mouse_event == Qt::MiddleButton) remoteStr = "M";
+        if (statusEventCallback) statusEventCallback->onLastMouseLocation(QPoint(x, y), remoteStr);
+        return;
+    }
+
     currentMouseButton = static_cast<int>(static_cast<uint8_t>(mouse_event & BTN_EXT_MASK));
     if (!mouseExt) {
         currentMouseButton &= BTN_LEGACY_MASK;
@@ -196,6 +208,10 @@ void MouseManager::handleRelativeMouseAction(int dx, int dy, int mouse_event, in
                                              int horizontalWheelMovement)
 {
     qCDebug(log_mouse_rel) << "handleRelativeMouseAction";
+    if (RemoteClientManager::instance().forwardMouseRelative(dx, dy, mouse_event, wheelMovement)) {
+        return;
+    }
+
     m_lastModeAbsolute = false;
     currentMouseButton = static_cast<int>(static_cast<uint8_t>(mouse_event & BTN_EXT_MASK));
     if (!mouseExt) {
@@ -241,6 +257,14 @@ void MouseManager::scrollWheel(int direction, int lines)
     if (lines < 1) lines = 1;
     qCDebug(log_mouse_scroll) << "Scroll wheel - direction:" << direction << "lines:" << lines;
 
+    if (RemoteClientManager::instance().isConnected()) {
+        for (int i = 0; i < lines; i++) {
+            RemoteClientManager::instance().forwardMouseWheelAtCurrent(direction * 100);
+            if (i < lines - 1) QThread::msleep(20);
+        }
+        return;
+    }
+
     // Reuse last known coordinates and current button state
     const int x = lastX;
     const int y = lastY;
@@ -272,6 +296,12 @@ void MouseManager::stopAutoMoveMouse() {
 }
 
 void MouseManager::releaseAllButtons() {
+    if (RemoteClientManager::instance().isConnected()) {
+        RemoteClientManager::instance().forwardReleaseAll();
+        currentMouseButton = 0;
+        isDragging = false;
+        return;
+    }
     if (currentMouseButton == 0 && !isDragging) {
         return;  // Nothing held — skip
     }

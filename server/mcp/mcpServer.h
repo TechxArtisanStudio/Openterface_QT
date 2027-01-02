@@ -36,6 +36,9 @@ class CameraManager;
 class ScriptRunner;
 class ScriptExecutor;
 class DeviceCoordinator;
+class VncServer;
+class WebRtcServer;
+class RustDeskServer;
 class ASTNode;
 
 class McpServer : public QObject {
@@ -65,6 +68,11 @@ public:
     void setScriptExecutor(ScriptExecutor* scriptExecutor);
     /** GUI mode: let device_select use the Control -> Device path. */
     void setDeviceCoordinator(DeviceCoordinator* coordinator);
+
+    /** Set the built-in VNC server (used by the server_status/start/stop tools). */
+    void setVncServer(VncServer* vncServer);
+    void setWebRtcServer(WebRtcServer* webRtcServer);
+    void setRustDeskServer(RustDeskServer* rustDeskServer);
 
     /** Inject a pre-built tool handler (optional — creates one internally if null). */
     void setToolHandler(McpToolHandler* handler);
@@ -140,6 +148,9 @@ private:
     ScriptRunner*   m_pendingScriptRunner = nullptr;
     ScriptExecutor* m_pendingScriptExecutor = nullptr;
     DeviceCoordinator* m_pendingDeviceCoordinator = nullptr;
+    VncServer*      m_pendingVncServer = nullptr;
+    WebRtcServer*   m_pendingWebRtcServer = nullptr;
+    RustDeskServer* m_pendingRustDeskServer = nullptr;
 
     void applyPendingDependencies();
 

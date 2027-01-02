@@ -32,6 +32,30 @@
 #include <QPalette>
 #include <QPushButton>
 
+// A QLabel that elides its text to the available width and reports zero
+// minimum width.  Status messages can be long (client connection details,
+// server state, ...); a plain QLabel would propagate the full text width as
+// the main window's minimum width and push the window off small screens.
+class ElidedLabel : public QLabel {
+public:
+    explicit ElidedLabel(QWidget *parent = nullptr);
+
+    void setFullText(const QString &text);
+    QString fullText() const { return m_fullText; }
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void changeEvent(QEvent *event) override;
+
+private:
+    void updateElidedText();
+
+    QString m_fullText;
+};
+
 class StatusWidget : public QWidget {
     Q_OBJECT
 
@@ -67,7 +91,7 @@ public slots:
     void setBaudrate(int baudrate);
 
 private:
-    QLabel *statusLabel;
+    ElidedLabel *statusLabel;
     QLabel *cpuUsageLabel;
     QLabel *fpsLabel;
     QLabel *keyboardIndicatorsLabel;

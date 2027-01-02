@@ -82,6 +82,13 @@ public:
     bool isDirectFFmpegModeEnabled() const { return m_directFFmpegMode; }
     void clearVideoFrame(); // Clear the current video frame display
 
+    // Remote client (VNC / WebRTC / RustDesk viewer) takeover: while enabled,
+    // remote frames are painted through updateRemoteFrame() and local camera
+    // frames / camera-inactive notifications are ignored.
+    void setRemoteClientMode(bool enable);
+    bool isRemoteClientMode() const { return m_remoteClientMode; }
+    void updateRemoteFrame(const QImage& image);
+
     // Mouse position transformation for InputHandler
     QPointF getTransformedMousePosition(const QPoint& viewportPos);
     void setOriginalVideoSize(const QSize& size) { m_originalVideoSize = size; }
@@ -178,12 +185,19 @@ private:
     
     // Direct FFmpeg mode support
     bool m_directFFmpegMode;
+    bool m_remoteClientMode = false;
+    // Latest frame received from a remote client session, painted directly in
+    // paintEvent (letterboxed fit into the viewport) instead of going through
+    // the QGraphicsScene pixmap pipeline.
+    QImage m_remoteFrame;
+    QRectF remoteFrameTargetRect() const;
     QSize m_lastViewportSize;
     bool m_frameIsViewportSized;
 
     // Measured active-content rect of the incoming frames (see
     // getActiveContentRectNormalized). Decided once per frame/input size.
     void updateActiveContentRectFromFrame(const QImage& image);
+    void paintVideoFrameImage(const QImage& image);
     QRectF m_activeContentRect;
     QSize m_activeContentFrameSize;
     QSize m_activeContentInputSize;

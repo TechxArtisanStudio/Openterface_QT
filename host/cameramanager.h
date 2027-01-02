@@ -88,6 +88,13 @@ public:
 
     // Returns the latest camera frame at native (unscaled) resolution.
     QImage getLatestOriginalFrame();
+
+    // Returns the frame that currently represents "the screen": while a remote
+    // client session is connected that is the remote peer's latest frame,
+    // otherwise the local target's latest camera frame. Server exporters
+    // (VNC/WebRTC/RustDesk/TCP) keep using getLatestOriginalFrame() so they
+    // always export the local KVM target.
+    QImage getLatestScreenFrame();
     
     // Video output management
     void setVideoOutput(QGraphicsVideoItem* videoOutput);

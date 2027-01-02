@@ -368,6 +368,18 @@ void VideoPane::captureCurrentFrame()
 
 void VideoPane::paintEvent(QPaintEvent *event)
 {
+    if (m_remoteClientMode) {
+        // Remote client takeover: paint the peer's frame ourselves, fitted and
+        // centered in the viewport. The local camera scene items are bypassed.
+        QPainter painter(viewport());
+        painter.fillRect(viewport()->rect(), Qt::black);
+        if (!m_remoteFrame.isNull()) {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, m_highQualityRendering);
+            painter.drawImage(remoteFrameTargetRect(), m_remoteFrame);
+        }
+        return;
+    }
+
     // PERFORMANCE: Reduce redundant visibility checks and updates
     if (m_isCameraSwitching && !m_lastFrame.isNull()) {
         // During camera switching, show preserved frame using pixmap item
@@ -557,6 +569,12 @@ void VideoPane::resizeEvent(QResizeEvent *event)
     }
     
     // If in FFmpeg direct mode and we have a pixmap, re-evaluate frame sizing so we can pre-scale to exact viewport
+    if (m_remoteClientMode) {
+        // Remote frames are painted directly from m_remoteFrame; just repaint
+        // with the new viewport size and leave the local scene untouched.
+        viewport()->update();
+        return;
+    }
     if (m_directFFmpegMode && m_pixmapItem && !m_pixmapItem->pixmap().isNull()) {
         // Re-run the update path with the currently displayed pixmap to keep 1:1 mapping on resize
         updateVideoFrame(m_pixmapItem->pixmap());
@@ -919,6 +937,14 @@ void VideoPane::updateActiveContentRectFromFrame(const QImage& image)
     const QRectF fullFrame(0.0, 0.0, 1.0, 1.0);
     const QSize inputSize(GlobalVar::instance().getInputWidth(),
                           GlobalVar::instance().getInputHeight());
+    if (m_remoteClientMode) {
+        // Remote desktop frames are full content: never trim them as padding bars.
+        m_activeContentRect = fullFrame;
+        m_activeContentDecided = true;
+        m_activeContentFrameSize = image.size();
+        m_activeContentInputSize = inputSize;
+        return;
+    }
     const QRectF expected = computeActiveContentRectNormalized(image.size(), inputSize);
 
     const bool sameInputs = (image.size() == m_activeContentFrameSize &&
@@ -1048,6 +1074,20 @@ QRectF VideoPane::getActiveContentRectNormalized() const
 
 QPointF VideoPane::getTransformedMousePosition(const QPoint& viewportPos)
 {
+    if (m_remoteClientMode) {
+        // Map against the same fitted rect used to paint m_remoteFrame.
+        if (m_remoteFrame.isNull()) {
+            return QPointF(0.0, 0.0);
+        }
+        const QRectF target = remoteFrameTargetRect();
+        if (target.width() <= 0.0 || target.height() <= 0.0) {
+            return QPointF(0.0, 0.0);
+        }
+        const double nx = qBound(0.0, (viewportPos.x() - target.left()) / target.width(), 1.0);
+        const double ny = qBound(0.0, (viewportPos.y() - target.top()) / target.height(), 1.0);
+        return QPointF(nx * m_remoteFrame.width(), ny * m_remoteFrame.height());
+    }
+
     // qCDebug(log_ui_video) << "      [getTransformed] Input viewportPos:" << viewportPos;
     
     // Handle different video display modes appropriately
@@ -1634,7 +1674,15 @@ void VideoPane::updateVideoFrameFromImage(const QImage& image)
     if (image.isNull()) {
         return;
     }
+    if (m_remoteClientMode) {
+        // Local camera frames must not overwrite the remote desktop view.
+        return;
+    }
+    paintVideoFrameImage(image);
+}
 
+void VideoPane::paintVideoFrameImage(const QImage& image)
+{
     // Decide from the delivered pixels whether the capture chip padded the
     // signal with black bars or stretched it. The absolute mouse mapping must
     // not compensate for bars that are not actually there.
@@ -1918,9 +1966,72 @@ void VideoPane::clearVideoFrame()
     }
 }
 
+void VideoPane::setRemoteClientMode(bool enable)
+{
+    if (m_remoteClientMode == enable) {
+        return;
+    }
+    qCInfo(log_ui_video) << "VideoPane: remote client mode" << enable;
+    m_remoteClientMode = enable;
+    if (enable) {
+        // Keep the direct FFmpeg flag on so local frames resume on disconnect.
+        if (!m_directFFmpegMode) {
+            enableDirectFFmpegMode(true);
+        }
+        m_remoteFrame = QImage();
+        m_activeContentRect = QRectF(0.0, 0.0, 1.0, 1.0);
+        m_activeContentDecided = true;
+        if (m_pixmapItem) {
+            m_pixmapItem->setVisible(false);
+        }
+        if (m_videoItem) {
+            m_videoItem->setVisible(false);
+        }
+    } else {
+        m_remoteFrame = QImage();
+    }
+    viewport()->update();
+}
+
+QRectF VideoPane::remoteFrameTargetRect() const
+{
+    const QRectF viewportRect(viewport()->rect());
+    if (m_remoteFrame.isNull() || viewportRect.isEmpty()) {
+        return viewportRect;
+    }
+    const QSizeF frameSize(m_remoteFrame.size());
+    const double scale = qMin(viewportRect.width() / frameSize.width(),
+                              viewportRect.height() / frameSize.height());
+    const QSizeF targetSize(frameSize.width() * scale, frameSize.height() * scale);
+    return QRectF(viewportRect.center().x() - targetSize.width() / 2.0,
+                  viewportRect.center().y() - targetSize.height() / 2.0,
+                  targetSize.width(), targetSize.height());
+}
+
+void VideoPane::updateRemoteFrame(const QImage& image)
+{
+    if (image.isNull() || !m_remoteClientMode) {
+        return;
+    }
+    m_remoteFrame = image;
+    m_originalVideoSize = image.size();
+    if (m_pixmapItem) {
+        m_pixmapItem->setVisible(false);
+    }
+    if (m_videoItem) {
+        m_videoItem->setVisible(false);
+    }
+    viewport()->update();
+}
+
 void VideoPane::onCameraActiveChanged(bool active)
 {
     qWarning() << "VideoPane: Camera active changed:" << active;
+
+    if (m_remoteClientMode) {
+        // Remote client owns the display; keep the last remote frame.
+        return;
+    }
     
     if (!active) {
         // Camera deactivated, clear the current frame

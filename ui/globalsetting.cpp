@@ -1000,6 +1000,323 @@ bool GlobalSetting::getMcpScreenToMarkdown() const {
 }
 
 // ============================================================================
+// VNC Server Settings
+// ============================================================================
+
+void GlobalSetting::setVncEnabled(bool enabled) {
+    m_settings.setValue("vnc/enabled", enabled);
+}
+
+bool GlobalSetting::getVncEnabled() const {
+    return m_settings.value("vnc/enabled", false).toBool();
+}
+
+void GlobalSetting::setVncPort(int port) {
+    m_settings.setValue("vnc/port", port);
+}
+
+int GlobalSetting::getVncPort() const {
+    return m_settings.value("vnc/port", 5900).toInt();
+}
+
+void GlobalSetting::setVncPassword(const QString& password) {
+    m_settings.setValue("vnc/password", password);
+}
+
+QString GlobalSetting::getVncPassword() const {
+    return m_settings.value("vnc/password", QString()).toString();
+}
+
+void GlobalSetting::setVncBindAddress(const QString& address) {
+    m_settings.setValue("vnc/bindAddress", address);
+}
+
+QString GlobalSetting::getVncBindAddress() const {
+    return m_settings.value("vnc/bindAddress", QStringLiteral("0.0.0.0")).toString();
+}
+
+void GlobalSetting::setVncFps(int fps) {
+    m_settings.setValue("vnc/fps", fps);
+}
+
+int GlobalSetting::getVncFps() const {
+    return m_settings.value("vnc/fps", 20).toInt();
+}
+
+void GlobalSetting::setVncEncoding(const QString& encoding) {
+    m_settings.setValue("vnc/encoding", encoding);
+}
+
+QString GlobalSetting::getVncEncoding() const {
+    return m_settings.value("vnc/encoding", QStringLiteral("auto")).toString();
+}
+
+void GlobalSetting::setVncHardwareJpeg(bool enabled) {
+    m_settings.setValue("vnc/hardwareJpeg", enabled);
+}
+
+bool GlobalSetting::getVncHardwareJpeg() const {
+    return m_settings.value("vnc/hardwareJpeg", true).toBool();
+}
+
+void GlobalSetting::setVncJpegQuality(int quality) {
+    m_settings.setValue("vnc/jpegQuality", qBound(1, quality, 95));
+}
+
+int GlobalSetting::getVncJpegQuality() const {
+    return m_settings.value("vnc/jpegQuality", 75).toInt();
+}
+
+// ============================================================================
+// WebRTC Server Settings
+// ============================================================================
+
+void GlobalSetting::setWebRtcEnabled(bool enabled) {
+    m_settings.setValue("webrtc/enabled", enabled);
+}
+
+bool GlobalSetting::getWebRtcEnabled() const {
+    return m_settings.value("webrtc/enabled", false).toBool();
+}
+
+void GlobalSetting::setWebRtcPort(int port) {
+    m_settings.setValue("webrtc/port", port);
+}
+
+int GlobalSetting::getWebRtcPort() const {
+    return m_settings.value("webrtc/port", 8090).toInt();
+}
+
+void GlobalSetting::setWebRtcBindAddress(const QString& address) {
+    m_settings.setValue("webrtc/bindAddress", address);
+}
+
+QString GlobalSetting::getWebRtcBindAddress() const {
+    return m_settings.value("webrtc/bindAddress", QStringLiteral("0.0.0.0")).toString();
+}
+
+void GlobalSetting::setWebRtcAccessToken(const QString& token) {
+    // Persisted so the browser URL stays valid across restarts (same as the
+    // Android app's SharedPreferences-backed token).
+    m_settings.setValue("webrtc/accessToken", token.trimmed());
+}
+
+QString GlobalSetting::getWebRtcAccessToken() const {
+    return m_settings.value("webrtc/accessToken", QString()).toString();
+}
+
+void GlobalSetting::setWebRtcFps(int fps) {
+    m_settings.setValue("webrtc/fps", qBound(1, fps, 60));
+}
+
+int GlobalSetting::getWebRtcFps() const {
+    return m_settings.value("webrtc/fps", 25).toInt();
+}
+
+void GlobalSetting::setWebRtcWidth(int width) {
+    m_settings.setValue("webrtc/width", qBound(160, width, 3840));
+}
+
+int GlobalSetting::getWebRtcWidth() const {
+    return m_settings.value("webrtc/width", 1280).toInt();
+}
+
+void GlobalSetting::setWebRtcHeight(int height) {
+    m_settings.setValue("webrtc/height", qBound(120, height, 2160));
+}
+
+int GlobalSetting::getWebRtcHeight() const {
+    return m_settings.value("webrtc/height", 720).toInt();
+}
+
+void GlobalSetting::setWebRtcBitrateKbps(int kbps) {
+    m_settings.setValue("webrtc/bitrateKbps", qBound(100, kbps, 50000));
+}
+
+int GlobalSetting::getWebRtcBitrateKbps() const {
+    return m_settings.value("webrtc/bitrateKbps", 4000).toInt();
+}
+
+void GlobalSetting::setWebRtcEncoder(const QString& encoder) {
+    const QString e = encoder.trimmed().toLower();
+    m_settings.setValue("webrtc/encoder",
+                        (e == QLatin1String("vp8") || e == QLatin1String("h264"))
+                            ? e : QStringLiteral("auto"));
+}
+
+QString GlobalSetting::getWebRtcEncoder() const {
+    return m_settings.value("webrtc/encoder", QStringLiteral("auto")).toString();
+}
+
+void GlobalSetting::setWebRtcHardwareH264(bool enabled) {
+    m_settings.setValue("webrtc/hardwareH264", enabled);
+}
+
+bool GlobalSetting::getWebRtcHardwareH264() const {
+    return m_settings.value("webrtc/hardwareH264", true).toBool();
+}
+
+void GlobalSetting::setWebRtcStunServer(const QString& server) {
+    m_settings.setValue("webrtc/stunServer", server.trimmed());
+}
+
+QString GlobalSetting::getWebRtcStunServer() const {
+    return m_settings.value("webrtc/stunServer",
+                            QStringLiteral("stun:stun.l.google.com:19302")).toString();
+}
+
+// ============================================================================
+// RustDesk Server Settings
+// ============================================================================
+
+void GlobalSetting::setRustDeskEnabled(bool enabled) {
+    m_settings.setValue("rustdesk/enabled", enabled);
+}
+
+bool GlobalSetting::getRustDeskEnabled() const {
+    return m_settings.value("rustdesk/enabled", false).toBool();
+}
+
+void GlobalSetting::setRustDeskPort(int port) {
+    m_settings.setValue("rustdesk/port", port);
+}
+
+int GlobalSetting::getRustDeskPort() const {
+    return m_settings.value("rustdesk/port", 21118).toInt();
+}
+
+void GlobalSetting::setRustDeskBindAddress(const QString& address) {
+    m_settings.setValue("rustdesk/bindAddress", address);
+}
+
+QString GlobalSetting::getRustDeskBindAddress() const {
+    return m_settings.value("rustdesk/bindAddress", QStringLiteral("0.0.0.0")).toString();
+}
+
+void GlobalSetting::setRustDeskPassword(const QString& password) {
+    m_settings.setValue("rustdesk/password", password);
+}
+
+QString GlobalSetting::getRustDeskPassword() const {
+    return m_settings.value("rustdesk/password", QString()).toString();
+}
+
+void GlobalSetting::setRustDeskFps(int fps) {
+    m_settings.setValue("rustdesk/fps", qBound(1, fps, 60));
+}
+
+int GlobalSetting::getRustDeskFps() const {
+    return m_settings.value("rustdesk/fps", 20).toInt();
+}
+
+void GlobalSetting::setRustDeskGopSeconds(int seconds) {
+    m_settings.setValue("rustdesk/gopSeconds", qBound(1, seconds, 10));
+}
+
+int GlobalSetting::getRustDeskGopSeconds() const {
+    return m_settings.value("rustdesk/gopSeconds", 3).toInt();
+}
+
+void GlobalSetting::setRustDeskQuality(const QString& quality) {
+    const QString q = quality.trimmed().toLower();
+    m_settings.setValue("rustdesk/quality",
+                        (q == QLatin1String("low") || q == QLatin1String("best"))
+                            ? q : QStringLiteral("balanced"));
+}
+
+QString GlobalSetting::getRustDeskQuality() const {
+    return m_settings.value("rustdesk/quality", QStringLiteral("balanced")).toString();
+}
+
+void GlobalSetting::setRustDeskCodec(const QString& codec) {
+    const QString c = codec.trimmed().toLower();
+    m_settings.setValue("rustdesk/codec",
+                        (c == QLatin1String("h264") || c == QLatin1String("vp8") || c == QLatin1String("h265"))
+                            ? c : QStringLiteral("auto"));
+}
+
+QString GlobalSetting::getRustDeskCodec() const {
+    return m_settings.value("rustdesk/codec", QStringLiteral("auto")).toString();
+}
+
+void GlobalSetting::setRustDeskHardwareH264(bool enabled) {
+    m_settings.setValue("rustdesk/hardwareH264", enabled);
+}
+
+bool GlobalSetting::getRustDeskHardwareH264() const {
+    return m_settings.value("rustdesk/hardwareH264", true).toBool();
+}
+
+void GlobalSetting::setRustDeskRelayEnabled(bool enabled) {
+    m_settings.setValue("rustdesk/relayEnabled", enabled);
+}
+
+bool GlobalSetting::getRustDeskRelayEnabled() const {
+    return m_settings.value("rustdesk/relayEnabled", false).toBool();
+}
+
+void GlobalSetting::setRustDeskIdServer(const QString& server) {
+    m_settings.setValue("rustdesk/idServer", server.trimmed());
+}
+
+QString GlobalSetting::getRustDeskIdServer() const {
+    return m_settings.value("rustdesk/idServer", QString()).toString();
+}
+
+void GlobalSetting::setRustDeskRelayServer(const QString& server) {
+    m_settings.setValue("rustdesk/relayServer", server.trimmed());
+}
+
+QString GlobalSetting::getRustDeskRelayServer() const {
+    return m_settings.value("rustdesk/relayServer", QString()).toString();
+}
+
+void GlobalSetting::setRustDeskKey(const QString& key) {
+    m_settings.setValue("rustdesk/key", key.trimmed());
+}
+
+QString GlobalSetting::getRustDeskKey() const {
+    return m_settings.value("rustdesk/key", QString()).toString();
+}
+
+void GlobalSetting::setRustDeskDeviceId(const QString& id) {
+    m_settings.setValue("rustdesk/deviceId", id.trimmed());
+}
+
+QString GlobalSetting::getRustDeskDeviceId() const {
+    return m_settings.value("rustdesk/deviceId", QString()).toString();
+}
+
+void GlobalSetting::setRustDeskUuidHex(const QString& uuid) {
+    m_settings.setValue("rustdesk/uuidHex", uuid.trimmed());
+}
+
+QString GlobalSetting::getRustDeskUuidHex() const {
+    return m_settings.value("rustdesk/uuidHex", QString()).toString();
+}
+
+void GlobalSetting::setRustDeskSignSeedHex(const QString& seed) {
+    m_settings.setValue("rustdesk/signSeedHex", seed.trimmed());
+}
+
+QString GlobalSetting::getRustDeskSignSeedHex() const {
+    return m_settings.value("rustdesk/signSeedHex", QString()).toString();
+}
+
+void GlobalSetting::setMjpegDecoder(const QString& mode) {
+    const QString m = mode.trimmed().toLower();
+    m_settings.setValue("video/mjpegDecoder",
+                        (m == QLatin1String("v4l2m2m") || m == QLatin1String("hardware"))
+                            ? QStringLiteral("v4l2m2m")
+                            : (m == QLatin1String("software") ? QStringLiteral("software")
+                                                             : QStringLiteral("auto")));
+}
+
+QString GlobalSetting::getMjpegDecoder() const {
+    return m_settings.value("video/mjpegDecoder", QStringLiteral("auto")).toString();
+}
+
+// ============================================================================
 // AI Chat Settings
 // ============================================================================
 

@@ -797,9 +797,10 @@ void MainWindowInitializer::setupKeyboardShortcuts()
     // QKeySequence findSeq(Qt::CTRL | Qt::Key_F);
     // QShortcut *findShortcut = new QShortcut(findSeq, m_mainWindow);
 
-    // Ctrl+P: Open preferences/settings dialog (explicit shortcut — .ui file has this via auto-connect but add QShortcut for reliability)
-    QShortcut *preferencesShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_P), m_mainWindow);
-    shortcutMgr.registerShortcut(preferencesShortcut);
+    // Ctrl+P (Preferences) is handled by the actionPreferences QAction shortcut
+    // registered through ShortcutManager::registerAction(); creating a second
+    // QShortcut here would make Qt treat Ctrl+P as an ambiguous shortcut and
+    // fire neither.
 
     // CRITICAL FIX: Capture specific pointers instead of 'this' to avoid dangling reference
     // MainWindowInitializer is destroyed after constructor completes, so capturing 'this' causes crash
@@ -820,8 +821,6 @@ void MainWindowInitializer::setupKeyboardShortcuts()
         qCDebug(log_ui_mainwindowinitializer) << "Window isVisible BEFORE fullScreen() call:" << mainWindow->isVisible();
         coordinator->fullScreen();
     });
-
-    QObject::connect(preferencesShortcut, &QShortcut::activated, mainWindow, &MainWindow::configureSettings);
 
     // Connect Ctrl+Shift+A shortcut to open screen aspect ratio dialog
     QObject::connect(aspectRatioShortcut, &QShortcut::activated, mainWindow, &MainWindow::configScreenScale);
@@ -855,7 +854,6 @@ void MainWindowInitializer::setupKeyboardShortcuts()
     qCDebug(log_ui_mainwindowinitializer) << "Registered Alt+F11 shortcut for fullscreen toggle";
     qCDebug(log_ui_mainwindowinitializer) << "Registered Ctrl+Shift+A shortcut for screen aspect ratio";
     // qCDebug(log_ui_mainwindowinitializer) << "Registered Ctrl+F shortcut for find/search";
-    qCDebug(log_ui_mainwindowinitializer) << "Registered Ctrl+P shortcut for preferences (QShortcut created)";
     qCDebug(log_ui_mainwindowinitializer) << "Fullscreen shortcut context:" << fullscreenShortcut->context();
     qCDebug(log_ui_mainwindowinitializer) << "Fullscreen shortcut enabled:" << fullscreenShortcut->isEnabled();
     qCDebug(log_ui_mainwindowinitializer) << "Registered Ctrl+Shift+F10 shortcut for mouse dance toggle";

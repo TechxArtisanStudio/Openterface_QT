@@ -30,6 +30,7 @@
 #include "ui/statusbar/statusbarmanager.h"
 #include "host/HostManager.h"
 #include "host/cameramanager.h"
+#include "host/backend/ffmpegbackendhandler.h"
 #include "chat/ChatWindow.h"
 #include "ai/ChatManager.h"
 #include "ai/ChatTaskScheduler.h"
@@ -169,6 +170,9 @@ MainWindow::MainWindow(LanguageManager *languageManager, QWidget *parent)
     m_initializer = new MainWindowInitializer(this);
     m_initializer->initialize();
 
+    // Remote client (VNC / WebRTC / RustDesk viewer) menu + signal wiring
+    initRemoteClient();
+
     // Restore window position from settings
     QSettings settings;
     QPoint savedPos = settings.value("MainWindow/pos").toPoint();
@@ -255,8 +259,13 @@ void MainWindow::initMcpServer()
     m_mcpServer->setScriptExecutor(scriptExecutor.get());
     m_mcpServer->setDeviceCoordinator(m_deviceCoordinator);
 
-    // Also set CameraManager on SharedToolExecutor so detect_cursor works via MCP
-    SharedToolExecutor::instance().setCameraManager(m_cameraManager);
+    // Make the built-in VNC server reachable from MCP (server_status/start/stop)
+    initVncServer();
+    m_mcpServer->setVncServer(m_vncServer);
+    initWebRtcServer();
+    m_mcpServer->setWebRtcServer(m_webRtcServer);
+    initRustDeskServer();
+    m_mcpServer->setRustDeskServer(m_rustDeskServer);
 
     // Also set CameraManager on SharedToolExecutor so detect_cursor works via MCP
     SharedToolExecutor::instance().setCameraManager(m_cameraManager);
@@ -266,6 +275,401 @@ void MainWindow::initMcpServer()
     });
 
     qCDebug(log_ui_mainwindow) << "MCP Server initialized";
+}
+
+void MainWindow::initVncServer()
+{
+    if (m_vncServer) return;
+
+    m_vncServer = new VncServer(this);
+    m_vncServer->setCameraManager(m_cameraManager);
+
+    connect(m_vncServer, &VncServer::logMessage, this, [this](const QString& msg) {
+        qCInfo(log_ui_mainwindow) << "[VNC]" << msg;
+    });
+    connect(m_vncServer, &VncServer::clientConnected, this, [this](const QString& ip) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QString("VNC client connected: %1").arg(ip));
+        }
+    });
+    connect(m_vncServer, &VncServer::clientDisconnected, this, [this](const QString& ip) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QString("VNC client disconnected: %1").arg(ip));
+        }
+    });
+
+    if (m_mcpServer) {
+        m_mcpServer->setVncServer(m_vncServer);
+    }
+
+    qCDebug(log_ui_mainwindow) << "VNC Server initialized";
+}
+
+bool MainWindow::startVncServer(quint16 portOverride)
+{
+    initVncServer();
+    if (!m_vncServer) return false;
+
+    GlobalSetting& s = GlobalSetting::instance();
+    const int port = portOverride > 0 ? static_cast<int>(portOverride) : s.getVncPort();
+    QHostAddress bind(s.getVncBindAddress());
+    if (bind.isNull()) {
+        bind = QHostAddress::Any;
+    }
+
+    m_vncServer->setHardwareJpeg(s.getVncHardwareJpeg(), s.getVncJpegQuality());
+    const bool ok = m_vncServer->start(static_cast<quint16>(port), bind,
+                                       s.getVncPassword(), s.getVncFps(), s.getVncEncoding());
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(
+            ok ? QString("VNC server listening on port %1").arg(m_vncServer->port())
+               : QStringLiteral("VNC server failed to start"));
+    }
+    return ok;
+}
+
+void MainWindow::stopVncServer()
+{
+    if (!m_vncServer) return;
+    m_vncServer->stop();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("VNC server stopped"));
+    }
+}
+
+void MainWindow::initRemoteClient()
+{
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    m_remoteClient = &rc;
+
+    if (!m_remoteMenu) {
+        m_remoteMenu = menuBar()->addMenu(tr("Remote"));
+        QAction *actConnect = m_remoteMenu->addAction(tr("Connect to Remote Client..."));
+        connect(actConnect, &QAction::triggered, this, &MainWindow::showRemoteClientDialog);
+        m_actionRemoteDisconnect = m_remoteMenu->addAction(tr("Disconnect Remote Client"));
+        m_actionRemoteDisconnect->setEnabled(false);
+        connect(m_actionRemoteDisconnect, &QAction::triggered, this, &MainWindow::disconnectRemoteClient);
+    }
+
+    connect(&rc, &RemoteClientManager::frameReady, this, [this](const QImage &frame) {
+        if (videoPane && videoPane->isRemoteClientMode()) {
+            videoPane->updateRemoteFrame(frame);
+        }
+    });
+    connect(&rc, &RemoteClientManager::stateChanged, this, [this](int) {
+        onRemoteClientStateChanged();
+    });
+    connect(&rc, &RemoteClientManager::statusTextChanged, this, [this](const QString &text) {
+        if (!text.isEmpty() && m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(text);
+        }
+    });
+    connect(&rc, &RemoteClientManager::errorOccurred, this, [this](const QString &err) {
+        qCWarning(log_ui_mainwindow) << "[RemoteClient]" << err;
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(err);
+        }
+    });
+}
+
+void MainWindow::onRemoteClientStateChanged()
+{
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    const bool active = rc.isConnected() || rc.isConnecting();
+    if (m_actionRemoteDisconnect) {
+        m_actionRemoteDisconnect->setEnabled(active);
+    }
+
+    if (rc.isConnected()) {
+        if (videoPane && !videoPane->isRemoteClientMode()) {
+            videoPane->setRemoteClientMode(true);
+        }
+    } else if (videoPane && videoPane->isRemoteClientMode()) {
+        // Back to the local USB KVM preview (camera keeps running throughout).
+        videoPane->clearVideoFrame();
+        videoPane->setRemoteClientMode(false);
+    }
+
+    if (m_statusBarManager && rc.session() && !rc.session()->statusText().isEmpty()) {
+        m_statusBarManager->setStatusUpdate(rc.session()->statusText());
+    }
+}
+
+void MainWindow::showRemoteClientDialog()
+{
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    if (rc.isActive() || rc.isConnecting()) {
+        QMessageBox::information(this, tr("Remote Client"),
+                                 tr("A remote client session is already active. Disconnect it first."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Connect to Remote Client"));
+    QFormLayout *form = new QFormLayout(&dialog);
+
+    QComboBox *typeBox = new QComboBox(&dialog);
+    typeBox->addItem(tr("VNC (RFB, standard servers)"), QStringLiteral("vnc"));
+    typeBox->addItem(tr("WebRTC (Openterface signaling)"), QStringLiteral("webrtc"));
+    typeBox->addItem(tr("RustDesk (direct IP:port)"), QStringLiteral("rustdesk"));
+    form->addRow(tr("Protocol:"), typeBox);
+
+    QLineEdit *hostEdit = new QLineEdit(QStringLiteral("127.0.0.1"), &dialog);
+    form->addRow(tr("Host:"), hostEdit);
+
+    QSpinBox *portBox = new QSpinBox(&dialog);
+    portBox->setRange(1, 65535);
+    portBox->setValue(RemoteClientManager::defaultPort(QStringLiteral("vnc")));
+    form->addRow(tr("Port:"), portBox);
+
+    QLineEdit *passwordEdit = new QLineEdit(&dialog);
+    passwordEdit->setEchoMode(QLineEdit::Password);
+    form->addRow(tr("Password:"), passwordEdit);
+
+    QLineEdit *tokenEdit = new QLineEdit(&dialog);
+    tokenEdit->setPlaceholderText(tr("WebRTC access token (optional)"));
+    form->addRow(tr("Token:"), tokenEdit);
+
+    connect(typeBox, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+            [typeBox, portBox](int) {
+                portBox->setValue(RemoteClientManager::defaultPort(typeBox->currentData().toString()));
+            });
+
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const QString type = typeBox->currentData().toString();
+    const QString host = hostEdit->text().trimmed();
+    if (host.isEmpty()) {
+        QMessageBox::warning(this, tr("Remote Client"), tr("Host must not be empty."));
+        return;
+    }
+    const quint16 port = static_cast<quint16>(portBox->value());
+    const QString password = passwordEdit->text();
+    const QString token = tokenEdit->text();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(tr("Connecting to %1:%2 (%3)...").arg(host).arg(port).arg(type));
+    }
+    if (!rc.connectTo(type, host, port, password, token)) {
+        QMessageBox::warning(this, tr("Remote Client"),
+                             tr("Failed to start the %1 client to %2:%3. See the status bar for details.")
+                                 .arg(type, host).arg(port));
+    }
+}
+
+void MainWindow::disconnectRemoteClient()
+{
+    RemoteClientManager::instance().disconnectSession();
+}
+
+void MainWindow::onVncSettingsApplied()
+{
+    GlobalSetting& s = GlobalSetting::instance();
+    // The MJPEG hardware decoder setting lives on the VNC page together with
+    // the hardware JPEG encoder; push it to the running FFmpeg backend.
+    if (m_cameraManager) {
+        if (FFmpegBackendHandler* ff = m_cameraManager->getFFmpegBackend()) {
+            ff->updatePreferredHardwareAcceleration();
+        }
+    }
+    initVncServer();
+    if (!m_vncServer) return;
+
+    if (m_vncServer->isRunning()) {
+        m_vncServer->stop();
+    }
+    if (s.getVncEnabled()) {
+        startVncServer();
+    } else if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("VNC server disabled"));
+    }
+}
+
+void MainWindow::initWebRtcServer()
+{
+    if (m_webRtcServer) return;
+
+    m_webRtcServer = new WebRtcServer(this);
+    m_webRtcServer->setCameraManager(m_cameraManager);
+
+    connect(m_webRtcServer, &WebRtcServer::logMessage, this, [this](const QString& msg) {
+        qCInfo(log_ui_mainwindow) << "[WebRTC]" << msg;
+    });
+    connect(m_webRtcServer, &WebRtcServer::clientConnected, this, [this]() {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC client connected"));
+        }
+    });
+    connect(m_webRtcServer, &WebRtcServer::clientDisconnected, this, [this]() {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC client disconnected"));
+        }
+    });
+
+    if (m_mcpServer) {
+        m_mcpServer->setWebRtcServer(m_webRtcServer);
+    }
+
+    qCDebug(log_ui_mainwindow) << "WebRTC Server initialized";
+}
+
+bool MainWindow::startWebRtcServer(quint16 portOverride)
+{
+    initWebRtcServer();
+    if (!m_webRtcServer) return false;
+
+    GlobalSetting& s = GlobalSetting::instance();
+    WebRtcServerConfig cfg;
+    cfg.bindAddress = s.getWebRtcBindAddress();
+    if (cfg.bindAddress.isEmpty()) cfg.bindAddress = QStringLiteral("0.0.0.0");
+    cfg.port = static_cast<quint16>(portOverride > 0 ? portOverride : s.getWebRtcPort());
+    cfg.accessToken = s.getWebRtcAccessToken();
+    cfg.fps = s.getWebRtcFps();
+    cfg.width = s.getWebRtcWidth();
+    cfg.height = s.getWebRtcHeight();
+    cfg.bitrateKbps = s.getWebRtcBitrateKbps();
+    cfg.encoder = s.getWebRtcEncoder();
+    cfg.hardwareH264 = s.getWebRtcHardwareH264();
+    cfg.stunServer = s.getWebRtcStunServer();
+
+    const bool ok = m_webRtcServer->start(cfg);
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(
+            ok ? QString("WebRTC server listening on port %1").arg(m_webRtcServer->port())
+               : QStringLiteral("WebRTC server failed to start"));
+    }
+    return ok;
+}
+
+void MainWindow::stopWebRtcServer()
+{
+    if (!m_webRtcServer) return;
+    m_webRtcServer->stop();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC server stopped"));
+    }
+}
+
+void MainWindow::onWebRtcSettingsApplied()
+{
+    initWebRtcServer();
+    if (!m_webRtcServer) return;
+
+    if (m_webRtcServer->isRunning()) {
+        m_webRtcServer->stop();
+    }
+    if (GlobalSetting::instance().getWebRtcEnabled()) {
+        startWebRtcServer();
+    } else if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("WebRTC server disabled"));
+    }
+}
+
+void MainWindow::initRustDeskServer()
+{
+    if (m_rustDeskServer) return;
+
+    m_rustDeskServer = new RustDeskServer(this);
+    m_rustDeskServer->setCameraManager(m_cameraManager);
+
+    connect(m_rustDeskServer, &RustDeskServer::logMessage, this, [this](const QString& msg) {
+        qCInfo(log_ui_mainwindow) << "[RustDesk]" << msg;
+    });
+    connect(m_rustDeskServer, &RustDeskServer::clientConnected, this, [this](const QString& info) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk client connected: %1").arg(info));
+        }
+    });
+    connect(m_rustDeskServer, &RustDeskServer::clientDisconnected, this, [this](const QString& info) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk client disconnected: %1").arg(info));
+        }
+    });
+    connect(m_rustDeskServer, &RustDeskServer::relayStateChanged, this, [this](bool registered, const QString& detail) {
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(
+                registered ? QStringLiteral("RustDesk relay online (ID %1)").arg(m_rustDeskServer->relayDeviceId())
+                           : QStringLiteral("RustDesk relay: %1").arg(detail));
+        }
+    });
+    connect(m_rustDeskServer, &RustDeskServer::errorOccurred, this, [this](const QString& msg) {
+        qCWarning(log_ui_mainwindow) << "[RustDesk]" << msg;
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(msg);
+        }
+    });
+
+    if (m_mcpServer) {
+        m_mcpServer->setRustDeskServer(m_rustDeskServer);
+    }
+
+    qCDebug(log_ui_mainwindow) << "RustDesk Server initialized";
+}
+
+bool MainWindow::startRustDeskServer(quint16 portOverride)
+{
+    initRustDeskServer();
+    if (!m_rustDeskServer) return false;
+
+    GlobalSetting& s = GlobalSetting::instance();
+    RustDeskServerConfig cfg;
+    cfg.bindAddress = s.getRustDeskBindAddress();
+    if (cfg.bindAddress.trimmed().isEmpty()) cfg.bindAddress = QStringLiteral("0.0.0.0");
+    cfg.port = static_cast<quint16>(portOverride > 0 ? portOverride : s.getRustDeskPort());
+    cfg.password = s.getRustDeskPassword();
+    cfg.fps = s.getRustDeskFps();
+    cfg.gopSeconds = s.getRustDeskGopSeconds();
+    cfg.quality = s.getRustDeskQuality();
+    cfg.codec = s.getRustDeskCodec();
+    cfg.hardwareH264 = s.getRustDeskHardwareH264();
+    cfg.relayEnabled = s.getRustDeskRelayEnabled();
+    cfg.idServer = s.getRustDeskIdServer();
+    cfg.relayServer = s.getRustDeskRelayServer();
+    cfg.key = s.getRustDeskKey();
+    cfg.deviceId = s.getRustDeskDeviceId();
+
+    const bool ok = m_rustDeskServer->start(cfg);
+    if (ok) {
+        qCInfo(log_ui_mainwindow) << "[RustDesk] listening on" << cfg.bindAddress << cfg.port
+                                  << "one-time password:" << m_rustDeskServer->temporaryPassword()
+                                  << "permanent:" << (m_rustDeskServer->hasPermanentPassword() ? "yes" : "no");
+    }
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(
+            ok ? QString("RustDesk server listening on port %1").arg(m_rustDeskServer->port())
+               : QStringLiteral("RustDesk server failed to start"));
+    }
+    return ok;
+}
+
+void MainWindow::stopRustDeskServer()
+{
+    if (!m_rustDeskServer) return;
+    m_rustDeskServer->stop();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk server stopped"));
+    }
+}
+
+void MainWindow::onRustDeskSettingsApplied()
+{
+    initRustDeskServer();
+    if (!m_rustDeskServer) return;
+
+    if (m_rustDeskServer->isRunning()) {
+        m_rustDeskServer->stop();
+    }
+    if (GlobalSetting::instance().getRustDeskEnabled()) {
+        startRustDeskServer();
+    } else if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(QStringLiteral("RustDesk server disabled"));
+    }
 }
 
 void MainWindow::toggleMcpServer(bool enabled)
@@ -1029,6 +1433,15 @@ void MainWindow::configureSettings() {
         McpPage* mcpPage = settingDialog->getMcpPage();
         connect(mcpPage, &McpPage::mcpSettingsChanged, this, &MainWindow::onMcpSettingsApplied);
 
+        VncPage* vncPage = settingDialog->getVncPage();
+        connect(vncPage, &VncPage::vncSettingsChanged, this, &MainWindow::onVncSettingsApplied);
+
+        WebRtcPage* webRtcPage = settingDialog->getWebRtcPage();
+        connect(webRtcPage, &WebRtcPage::webRtcSettingsChanged, this, &MainWindow::onWebRtcSettingsApplied);
+
+        RustDeskPage* rustDeskPage = settingDialog->getRustDeskPage();
+        connect(rustDeskPage, &RustDeskPage::rustDeskSettingsChanged, this, &MainWindow::onRustDeskSettingsApplied);
+
         FirmwarePage* firmwarePage = settingDialog->getFirmwarePage();
         connect(firmwarePage, &FirmwarePage::firmwareUpdateCompleted,
                 this, []() { QApplication::quit(); });
@@ -1520,6 +1933,9 @@ void MainWindow::stop(){
     // when trying to disconnect from destroyed signals on partially-destroyed objects.
     // Qt will handle signal disconnections automatically when objects are destroyed.
 
+    // Tear down any active remote client session before stopping the camera.
+    RemoteClientManager::instance().disconnectSession();
+
     m_cameraManager->stopCamera();
 
     // Don't call closePort() here because SerialPortManager::stop() will handle it
@@ -1907,11 +2323,23 @@ void MainWindow::onVideoSettingsChanged() {
         newWidth = static_cast<int>(newWidth / 1.2);
         newHeight = static_cast<int>(newHeight / 1.2);
     }
+
+    // Never request a window larger than the usable screen area. Without this
+    // clamp Qt keeps the (possibly larger) minimum size hint and the window can
+    // extend past the screen edge, pushing the centered video and its left
+    // letterbox bar into the visible area.
+    const int maxWidth = qMax(1, availableGeometry.width());
+    const int maxHeight = qMax(1, availableGeometry.height());
+    newWidth = qBound(1, newWidth, maxWidth);
+    newHeight = qBound(1, newHeight, maxHeight);
     resize(newWidth, newHeight);
 
-    // Optionally, you might want to center the window on the screen
-    int x = (availableGeometry.width() - this->width()) / 2;
-    int y = (availableGeometry.height() - this->height()) / 2;
+    // Center within the usable screen area, but keep the visible part on screen
+    // if the minimum size still exceeds the requested size.
+    const int actualWidth = qMin(this->width(), maxWidth);
+    const int actualHeight = qMin(this->height(), maxHeight);
+    int x = availableGeometry.x() + qMax(0, (availableGeometry.width() - actualWidth) / 2);
+    int y = availableGeometry.y() + qMax(0, (availableGeometry.height() - actualHeight) / 2);
     move(x, y);
     double screenRatio =  GlobalSetting::instance().getScreenRatio();
     if (captureAspectRatio != screenRatio) configScreenScale();

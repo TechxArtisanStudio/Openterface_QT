@@ -31,6 +31,8 @@ mkdir -p "${PKG_ROOT}/usr/share/openterfaceQT/translations"
 VERSION="${VERSION:-0.0.1}"
 ARCH="${ARCH:-amd64}"
 UNAME_M=$(uname -m)
+GST_EXTRA_PLUGIN_DIR="$(bash "$(dirname "${BASH_SOURCE[0]}")/provision-gst-nice-plugin.sh" "${UNAME_M}" || true)"
+[ -d "${GST_EXTRA_PLUGIN_DIR}" ] || GST_EXTRA_PLUGIN_DIR="/nonexistent-gst-nice"
 if [ -z "${ARCH}" ]; then
   ARCH=$(dpkg --print-architecture 2>/dev/null || true)
   if [ -z "${ARCH}" ]; then
@@ -314,6 +316,35 @@ declare -a UNIFIED_LIBRARY_CONFIGS=(
     "GSTPLUGIN_AUDIOPARSERS|GStreamer audio parsers|libgstaudioparsers.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_AUDIOCONVERT|GStreamer audio conversion|libgstaudioconvert.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
     "GSTPLUGIN_AUDIORESAMPLE|GStreamer audio resampling|libgstaudioresample.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    # GStreamer codec plugins (RustDesk / WebRTC video encoding)
+    "GSTPLUGIN_VPX|GStreamer VP8/VP9 codec|libgstvpx.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_OPENH264|GStreamer OpenH264 codec|libgstopenh264.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_X265|GStreamer x265 codec|libgstx265.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_VIDEOPARSERSBAD|GStreamer video parsers (h264parse/h265parse)|libgstvideoparsersbad.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    # GStreamer WebRTC plugins (webrtcbin, ICE/DTLS/SRTP/RTP)
+    # GStreamer 1.20 webrtcbin requires nicesrc/nicesink from libgstnice.so.
+    "GSTPLUGIN_NICE|GStreamer ICE (libnice)|libgstnice.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR} /usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_WEBRTC|GStreamer WebRTC|libgstwebrtc.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_DTLS|GStreamer DTLS|libgstdtls.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    # GStreamer 1.20 webrtcbin uses sctpenc/sctpdec for WebRTC data channels.
+    "GSTPLUGIN_SCTP|GStreamer SCTP (data channel)|libgstsctp.so|WARNING|gstreamer/gstreamer-1.0|${GST_EXTRA_PLUGIN_DIR} /usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_SRTP|GStreamer SRTP|libgstsrtp.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_RTP|GStreamer RTP payloaders|libgstrtp.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_RTPMANAGER|GStreamer RTP session manager|libgstrtpmanager.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_RTPMANAGERBAD|GStreamer RTP manager extras|libgstrtpmanagerbad.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    "GSTPLUGIN_SDPELEM|GStreamer SDP elements|libgstsdpelem.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu/gstreamer-1.0 /usr/lib/gstreamer-1.0 /opt/gstreamer/lib/${UNAME_M}-linux-gnu/gstreamer-1.0"
+    # GStreamer codec/WebRTC runtime libraries -> ${PKG_ROOT}/usr/lib/openterfaceqt/gstreamer
+    "GSTVPX|libvpx|libvpx.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTOPENH264|libopenh264|libopenh264.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTX265|libx265|libx265.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTNICE|libnice|libnice.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTSRTP|libsrtp2|libsrtp2.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTWEBRTCLIB|GStreamer WebRTC library|libgstwebrtc-1.0.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTSCTP|GStreamer SCTP library|libgstsctp-1.0.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTGUPNPIGD|UPnP IGD library (libnice)|libgupnp-igd-1.0.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTGUPNP|UPnP library (libnice)|libgupnp-1.2.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTGSSDP|SSDP library (libnice)|libgssdp-1.2.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
+    "GSTNUMA|x265 NUMA library|libnuma.so|WARNING|gstreamer|/usr/lib/${UNAME_M}-linux-gnu /lib/${UNAME_M}-linux-gnu /usr/lib /lib"
     "LIBDW|DW support library|libdw.so|WARNING|gstreamer/gstreamer-1.0|/usr/lib/${UNAME_M}-linux-gnu /usr/lib"
     
     # X11/XCB support libraries (CRITICAL for libqxcb.so platform plugin)

@@ -170,6 +170,8 @@ public:
 
     // Update preferred hardware acceleration from settings
     void updatePreferredHardwareAcceleration();
+    // Status of the MJPEG decoder path (hardware V4L2 M2M vs TurboJPEG/software)
+    QString mjpegDecoderStatus() const override;
 
     // Device availability and hotplug support
     bool checkCameraAvailable(const QString& devicePath = "");

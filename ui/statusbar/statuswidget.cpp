@@ -34,6 +34,8 @@
 #include <QMessageBox>
 #include <QApplication>
 #include <QRegularExpression>
+#include <QResizeEvent>
+#include <QFontMetrics>
 #include "serial/SerialPortManager.h"
 
 #ifdef Q_OS_WIN
@@ -48,9 +50,72 @@
 #include "log/opflogging.h"
 OPF_LOGGING_CATEGORY(log_ui_statuswidget, "opf.ui.statuswidget")
 
+ElidedLabel::ElidedLabel(QWidget *parent)
+    : QLabel(parent)
+{
+    // Ignored horizontal policy keeps the full-text sizeHint out of the
+    // layout's minimum size, so long status text never forces the window to
+    // grow beyond the available screen width.
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    setMinimumWidth(0);
+}
+
+void ElidedLabel::setFullText(const QString &text)
+{
+    m_fullText = text;
+    setToolTip(text);
+    updateElidedText();
+}
+
+QSize ElidedLabel::sizeHint() const
+{
+    if (m_fullText.isEmpty()) {
+        return QLabel::sizeHint();
+    }
+    const QFontMetrics metrics(font());
+    const int width = metrics.horizontalAdvance(m_fullText)
+                    + contentsMargins().left() + contentsMargins().right();
+    return QSize(width, QLabel::sizeHint().height());
+}
+
+QSize ElidedLabel::minimumSizeHint() const
+{
+    const QSize base = QLabel::minimumSizeHint();
+    return QSize(0, base.height());
+}
+
+void ElidedLabel::resizeEvent(QResizeEvent *event)
+{
+    QLabel::resizeEvent(event);
+    updateElidedText();
+}
+
+void ElidedLabel::changeEvent(QEvent *event)
+{
+    QLabel::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+        updateElidedText();
+    }
+}
+
+void ElidedLabel::updateElidedText()
+{
+    if (m_fullText.isEmpty()) {
+        QLabel::clear();
+        return;
+    }
+
+    const int available = contentsRect().width();
+    const QFontMetrics metrics(font());
+    const QString elided = metrics.elidedText(m_fullText, Qt::ElideRight, qMax(0, available));
+    if (QLabel::text() != elided) {
+        QLabel::setText(elided);
+    }
+}
+
 StatusWidget::StatusWidget(QWidget *parent) : QWidget(parent), m_captureWidth(0), m_captureHeight(0), m_captureFramerate(0.0) {
     keyboardIndicatorsLabel = new QLabel("", this);
-    statusLabel = new QLabel("", this);
+    statusLabel = new ElidedLabel(this);
     
     // Create Lock state buttons instead of label
     numLockBtn = new QPushButton("NUM", this);
@@ -170,7 +235,7 @@ StatusWidget::StatusWidget(QWidget *parent) : QWidget(parent), m_captureWidth(0)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(1);
 
-    layout->addWidget(statusLabel);
+    layout->addWidget(statusLabel, 1);
     layout->addWidget(new QLabel("| ", this));
     layout->addWidget(cpuUsageLabel);
     layout->addWidget(new QLabel("| ", this));
@@ -313,7 +378,7 @@ void StatusWidget::setConnectedPort(const QString &port, const int &baudrate) {
 }
 
 void StatusWidget::setStatusUpdate(const QString &status){
-    statusLabel->setText(status);
+    statusLabel->setFullText(status);
     update();
 }
 

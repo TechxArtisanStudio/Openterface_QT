@@ -231,6 +231,86 @@ public:
     void setMcpScreenToMarkdown(bool enabled);
     bool getMcpScreenToMarkdown() const;
 
+    // ---- VNC Server ----
+    void setVncEnabled(bool enabled);
+    bool getVncEnabled() const;
+    void setVncPort(int port);
+    int getVncPort() const;
+    void setVncPassword(const QString& password);
+    QString getVncPassword() const;
+    void setVncBindAddress(const QString& address);
+    QString getVncBindAddress() const;
+    void setVncFps(int fps);
+    int getVncFps() const;
+    void setVncEncoding(const QString& encoding);
+    QString getVncEncoding() const;
+    void setVncHardwareJpeg(bool enabled);
+    bool getVncHardwareJpeg() const;
+    void setVncJpegQuality(int quality);
+    int getVncJpegQuality() const;
+
+    // ---- WebRTC Server ----
+    void setWebRtcEnabled(bool enabled);
+    bool getWebRtcEnabled() const;
+    void setWebRtcPort(int port);
+    int getWebRtcPort() const;
+    void setWebRtcBindAddress(const QString& address);
+    QString getWebRtcBindAddress() const;
+    void setWebRtcAccessToken(const QString& token);
+    QString getWebRtcAccessToken() const;
+    void setWebRtcFps(int fps);
+    int getWebRtcFps() const;
+    void setWebRtcWidth(int width);
+    int getWebRtcWidth() const;
+    void setWebRtcHeight(int height);
+    int getWebRtcHeight() const;
+    void setWebRtcBitrateKbps(int kbps);
+    int getWebRtcBitrateKbps() const;
+    void setWebRtcEncoder(const QString& encoder);
+    QString getWebRtcEncoder() const;
+    void setWebRtcHardwareH264(bool enabled);
+    bool getWebRtcHardwareH264() const;
+    void setWebRtcStunServer(const QString& server);
+    QString getWebRtcStunServer() const;
+
+    // ---- RustDesk Server ----
+    void setRustDeskEnabled(bool enabled);
+    bool getRustDeskEnabled() const;
+    void setRustDeskPort(int port);
+    int getRustDeskPort() const;
+    void setRustDeskBindAddress(const QString& address);
+    QString getRustDeskBindAddress() const;
+    void setRustDeskPassword(const QString& password);
+    QString getRustDeskPassword() const;
+    void setRustDeskFps(int fps);
+    int getRustDeskFps() const;
+    void setRustDeskGopSeconds(int seconds);
+    int getRustDeskGopSeconds() const;
+    void setRustDeskQuality(const QString& quality);
+    QString getRustDeskQuality() const;
+    void setRustDeskCodec(const QString& codec);
+    QString getRustDeskCodec() const;
+    void setRustDeskHardwareH264(bool enabled);
+    bool getRustDeskHardwareH264() const;
+    void setRustDeskRelayEnabled(bool enabled);
+    bool getRustDeskRelayEnabled() const;
+    void setRustDeskIdServer(const QString& server);
+    QString getRustDeskIdServer() const;
+    void setRustDeskRelayServer(const QString& server);
+    QString getRustDeskRelayServer() const;
+    void setRustDeskKey(const QString& key);
+    QString getRustDeskKey() const;
+    void setRustDeskDeviceId(const QString& id);
+    QString getRustDeskDeviceId() const;
+    void setRustDeskUuidHex(const QString& uuid);
+    QString getRustDeskUuidHex() const;
+    void setRustDeskSignSeedHex(const QString& seed);
+    QString getRustDeskSignSeedHex() const;
+
+    // Pi hardware MJPEG decoder (V4L2 M2M /dev/video10): "auto", "v4l2m2m" or "software"
+    void setMjpegDecoder(const QString& mode);
+    QString getMjpegDecoder() const;
+
     // ---- AI Chat ----
     void setChatApiBaseURL(const QString &url);
     QString getChatApiBaseURL() const;
