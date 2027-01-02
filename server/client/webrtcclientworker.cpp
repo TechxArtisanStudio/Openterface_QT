@@ -559,16 +559,6 @@ void WebRtcClientWorker::start()
                               videoCaps, &transceiver);
         gst_caps_unref(videoCaps);
 
-        // Ordered "hid" data channel (created before the offer so it is negotiated).
-        gpointer channel = nullptr;
-        g_signal_emit_by_name(d->webrtc, "create-data-channel", "hid", nullptr, &channel);
-        if (!channel) {
-            d->fail(QStringLiteral("WebRTC client: failed to create hid data channel"));
-        } else {
-            d->datachannel = channel;
-            g_signal_connect(d->datachannel, "on-open", G_CALLBACK(Impl::onDataChannelOpen), d.get());
-            g_signal_connect(d->datachannel, "on-close", G_CALLBACK(Impl::onDataChannelClose), d.get());
-        }
     }
 
     if (d->phase != Impl::Phase::Failed) {
@@ -576,8 +566,19 @@ void WebRtcClientWorker::start()
         if (ret == GST_STATE_CHANGE_FAILURE) {
             d->fail(QStringLiteral("WebRTC client: failed to start GStreamer pipeline"));
         } else {
-            d->phase = Impl::Phase::NeedOffer;
-            d->phaseStartMs = nowMs();
+            // Ordered "hid" data channel, created after the pipeline is PLAYING
+            // and before the offer so it is negotiated in the SDP.
+            gpointer channel = nullptr;
+            g_signal_emit_by_name(d->webrtc, "create-data-channel", "hid", nullptr, &channel);
+            if (!channel) {
+                d->fail(QStringLiteral("WebRTC client: failed to create hid data channel"));
+            } else {
+                d->datachannel = channel;
+                g_signal_connect(d->datachannel, "on-open", G_CALLBACK(Impl::onDataChannelOpen), d.get());
+                g_signal_connect(d->datachannel, "on-close", G_CALLBACK(Impl::onDataChannelClose), d.get());
+                d->phase = Impl::Phase::NeedOffer;
+                d->phaseStartMs = nowMs();
+            }
         }
     }
 
