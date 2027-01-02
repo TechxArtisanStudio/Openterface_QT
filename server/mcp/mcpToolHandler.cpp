@@ -49,6 +49,7 @@
 #include "device/DeviceManager.h"
 #include "device/DeviceInfo.h"
 #include "server/vnc/vncServer.h"
+#include "server/client/remoteclientmanager.h"
 
 #include <QBuffer>
 #include <QJsonDocument>
@@ -749,6 +750,52 @@ QJsonArray McpToolHandler::listTools() const
         tools.append(tool);
     }
 
+    // ---- Remote client (viewer) tools: connect the host app to a remote desktop ----
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_CLIENT_STATUS;
+        tool["description"] = "Report the status of the remote client (viewer) session: whether the app is connected to a remote VNC / WebRTC / RustDesk peer, its state, host, port, remote desktop name, frame size, update/frame counters and last error. While connected, remote frames are shown in the main window, capture_screen returns the remote screen, and mouse_*/keyboard_* tools are routed to the remote peer.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        schema["properties"] = QJsonObject();
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_CLIENT_CONNECT;
+        tool["description"] = "Connect the app as a client (viewer) to a remote desktop and take over the main window display and input routing. \"vnc\": standard RFB 3.8 servers (Tight/JPEG, ZRLE, Zlib, Hextile, Raw, CopyRect) with optional VncAuth password. While connected, local mouse/keyboard and the mouse_*/keyboard_* MCP tools are forwarded to the remote server instead of the local USB KVM target, and capture_screen shows the remote screen. Use client_disconnect to return to the local KVM preview and HID control.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        QJsonObject props;
+        props["type"] = QJsonObject{{"type", "string"},
+            {"description", "Client protocol: \"vnc\" (default), \"webrtc\" or \"rustdesk\""}};
+        props["host"] = QJsonObject{{"type", "string"},
+            {"description", "Remote server host name or IP address"}};
+        props["port"] = QJsonObject{{"type", "integer"},
+            {"description", "Remote server TCP port (defaults: vnc 5900, webrtc 8090, rustdesk 21118)"}};
+        props["password"] = QJsonObject{{"type", "string"},
+            {"description", "VNC password for VncAuth (max 8 characters used); RustDesk permanent password; empty for none"}};
+        props["token"] = QJsonObject{{"type", "string"},
+            {"description", "WebRTC access token (optional)"}};
+        schema["properties"] = props;
+        schema["required"] = QJsonArray{"host"};
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+    {
+        QJsonObject tool;
+        tool["name"] = MCP_TOOL_CLIENT_DISCONNECT;
+        tool["description"] = "Disconnect the active remote client (viewer) session and restore the local USB KVM preview, capture_screen and HID input routing. Any held remote keys/buttons are released.";
+        QJsonObject schema;
+        schema["type"] = "object";
+        schema["properties"] = QJsonObject();
+        schema["required"] = QJsonArray();
+        tool["inputSchema"] = schema;
+        tools.append(tool);
+    }
+
     return tools;
 }
 
@@ -791,6 +838,9 @@ QJsonObject McpToolHandler::callTool(const QString& name, const QJsonObject& arg
     if (name == MCP_TOOL_SERVER_STATUS)              return toolServerStatus(arguments);
     if (name == MCP_TOOL_SERVER_START)               return toolServerStart(arguments);
     if (name == MCP_TOOL_SERVER_STOP)                return toolServerStop(arguments);
+    if (name == MCP_TOOL_CLIENT_STATUS)              return toolClientStatus(arguments);
+    if (name == MCP_TOOL_CLIENT_CONNECT)             return toolClientConnect(arguments);
+    if (name == MCP_TOOL_CLIENT_DISCONNECT)          return toolClientDisconnect(arguments);
 
     return errorResult("Unknown tool: " + name);
 }
@@ -2400,6 +2450,77 @@ QJsonObject McpToolHandler::toolServerStop(const QJsonObject& args)
     }
     out["status"] = anyWasRunning ? "stopped" : "not_running";
     out["server"] = server.isEmpty() ? QStringLiteral("all") : server;
+    return jsonResult(out);
+}
+
+// ==========================================================================
+// Remote client (viewer) tools: client_status / client_connect / client_disconnect
+// ==========================================================================
+
+QJsonObject McpToolHandler::toolClientStatus(const QJsonObject& args)
+{
+    Q_UNUSED(args);
+    QJsonObject out = RemoteClientManager::instance().statusJson();
+    out["status"] = RemoteClientManager::instance().isConnected() ? QStringLiteral("connected")
+                 : RemoteClientManager::instance().isConnecting() ? QStringLiteral("connecting")
+                 : QStringLiteral("disconnected");
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolClientConnect(const QJsonObject& args)
+{
+    QString type = args.value("type").toString().trimmed().toLower();
+    if (type.isEmpty()) {
+        type = QStringLiteral("vnc");
+    }
+    const QString host = args.value("host").toString().trimmed();
+    if (host.isEmpty()) {
+        return errorResult("Missing required argument: host");
+    }
+    if (type != QLatin1String("vnc") && type != QLatin1String("webrtc") && type != QLatin1String("rustdesk")) {
+        return errorResult(QString("Unsupported client type '%1' (use 'vnc', 'webrtc' or 'rustdesk')").arg(type));
+    }
+    int port = args.value("port").toInt(0);
+    if (port <= 0) {
+        port = RemoteClientManager::defaultPort(type);
+    }
+    if (port <= 0 || port > 65535) {
+        return errorResult(QString("Invalid port %1").arg(port));
+    }
+    QString password = args.value("password").toString();
+    // VNC VncAuth only uses the first 8 characters by protocol.
+    if (type == QLatin1String("vnc") && password.size() > 8) {
+        password = password.left(8);
+    }
+    const QString token = args.value("token").toString();
+
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    if (rc.isConnected() || rc.isConnecting()) {
+        rc.disconnectSession();
+    }
+
+    QJsonObject out;
+    out["type"] = type;
+    out["host"] = host;
+    out["port"] = port;
+    if (!rc.connectTo(type, host, static_cast<quint16>(port), password, token)) {
+        out["error"] = QString("Failed to start %1 client to %2:%3").arg(type, host).arg(port);
+        return jsonResult(out);
+    }
+    out["status"] = QStringLiteral("connecting");
+    out["message"] = QString("Connecting %1 client to %2:%3").arg(type, host).arg(port);
+    return jsonResult(out);
+}
+
+QJsonObject McpToolHandler::toolClientDisconnect(const QJsonObject& args)
+{
+    Q_UNUSED(args);
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    const bool wasActive = rc.isConnected() || rc.isConnecting();
+    rc.disconnectSession();
+    QJsonObject out;
+    out["status"] = QStringLiteral("disconnected");
+    out["wasActive"] = wasActive;
     return jsonResult(out);
 }
 

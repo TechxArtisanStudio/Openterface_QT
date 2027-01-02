@@ -197,6 +197,10 @@ set(SERVER_SOURCES
     server/rustdesk/rdRendezvousClient.cpp server/rustdesk/rdRendezvousClient.h
     server/rustdesk/rdTransport.cpp server/rustdesk/rdTransport.h
     server/rustdesk/rdVideoEncoder.cpp server/rustdesk/rdVideoEncoder.h
+    server/client/remoteclientsession.cpp server/client/remoteclientsession.h
+    server/client/remoteclientmanager.cpp server/client/remoteclientmanager.h
+    server/client/vncclientworker.cpp server/client/vncclientworker.h
+    server/client/vncclientsession.cpp server/client/vncclientsession.h
 )
 
 # Target sources

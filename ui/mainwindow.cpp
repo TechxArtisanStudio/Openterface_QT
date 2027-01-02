@@ -170,6 +170,9 @@ MainWindow::MainWindow(LanguageManager *languageManager, QWidget *parent)
     m_initializer = new MainWindowInitializer(this);
     m_initializer->initialize();
 
+    // Remote client (VNC / WebRTC / RustDesk viewer) menu + signal wiring
+    initRemoteClient();
+
     // Restore window position from settings
     QSettings settings;
     QPoint savedPos = settings.value("MainWindow/pos").toPoint();
@@ -332,6 +335,137 @@ void MainWindow::stopVncServer()
     if (m_statusBarManager) {
         m_statusBarManager->setStatusUpdate(QStringLiteral("VNC server stopped"));
     }
+}
+
+void MainWindow::initRemoteClient()
+{
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    m_remoteClient = &rc;
+
+    if (!m_remoteMenu) {
+        m_remoteMenu = menuBar()->addMenu(tr("Remote"));
+        QAction *actConnect = m_remoteMenu->addAction(tr("Connect to Remote Client..."));
+        connect(actConnect, &QAction::triggered, this, &MainWindow::showRemoteClientDialog);
+        m_actionRemoteDisconnect = m_remoteMenu->addAction(tr("Disconnect Remote Client"));
+        m_actionRemoteDisconnect->setEnabled(false);
+        connect(m_actionRemoteDisconnect, &QAction::triggered, this, &MainWindow::disconnectRemoteClient);
+    }
+
+    connect(&rc, &RemoteClientManager::frameReady, this, [this](const QImage &frame) {
+        if (videoPane && videoPane->isRemoteClientMode()) {
+            videoPane->updateRemoteFrame(frame);
+        }
+    });
+    connect(&rc, &RemoteClientManager::stateChanged, this, [this](int) {
+        onRemoteClientStateChanged();
+    });
+    connect(&rc, &RemoteClientManager::statusTextChanged, this, [this](const QString &text) {
+        if (!text.isEmpty() && m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(text);
+        }
+    });
+    connect(&rc, &RemoteClientManager::errorOccurred, this, [this](const QString &err) {
+        qCWarning(log_ui_mainwindow) << "[RemoteClient]" << err;
+        if (m_statusBarManager) {
+            m_statusBarManager->setStatusUpdate(err);
+        }
+    });
+}
+
+void MainWindow::onRemoteClientStateChanged()
+{
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    const bool active = rc.isConnected() || rc.isConnecting();
+    if (m_actionRemoteDisconnect) {
+        m_actionRemoteDisconnect->setEnabled(active);
+    }
+
+    if (rc.isConnected()) {
+        if (videoPane && !videoPane->isRemoteClientMode()) {
+            videoPane->setRemoteClientMode(true);
+        }
+    } else if (videoPane && videoPane->isRemoteClientMode()) {
+        // Back to the local USB KVM preview (camera keeps running throughout).
+        videoPane->clearVideoFrame();
+        videoPane->setRemoteClientMode(false);
+    }
+
+    if (m_statusBarManager && rc.session() && !rc.session()->statusText().isEmpty()) {
+        m_statusBarManager->setStatusUpdate(rc.session()->statusText());
+    }
+}
+
+void MainWindow::showRemoteClientDialog()
+{
+    RemoteClientManager &rc = RemoteClientManager::instance();
+    if (rc.isActive() || rc.isConnecting()) {
+        QMessageBox::information(this, tr("Remote Client"),
+                                 tr("A remote client session is already active. Disconnect it first."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Connect to Remote Client"));
+    QFormLayout *form = new QFormLayout(&dialog);
+
+    QComboBox *typeBox = new QComboBox(&dialog);
+    typeBox->addItem(tr("VNC (RFB, standard servers)"), QStringLiteral("vnc"));
+    typeBox->addItem(tr("WebRTC (Openterface signaling)"), QStringLiteral("webrtc"));
+    typeBox->addItem(tr("RustDesk (direct IP:port)"), QStringLiteral("rustdesk"));
+    form->addRow(tr("Protocol:"), typeBox);
+
+    QLineEdit *hostEdit = new QLineEdit(QStringLiteral("127.0.0.1"), &dialog);
+    form->addRow(tr("Host:"), hostEdit);
+
+    QSpinBox *portBox = new QSpinBox(&dialog);
+    portBox->setRange(1, 65535);
+    portBox->setValue(RemoteClientManager::defaultPort(QStringLiteral("vnc")));
+    form->addRow(tr("Port:"), portBox);
+
+    QLineEdit *passwordEdit = new QLineEdit(&dialog);
+    passwordEdit->setEchoMode(QLineEdit::Password);
+    form->addRow(tr("Password:"), passwordEdit);
+
+    QLineEdit *tokenEdit = new QLineEdit(&dialog);
+    tokenEdit->setPlaceholderText(tr("WebRTC access token (optional)"));
+    form->addRow(tr("Token:"), tokenEdit);
+
+    connect(typeBox, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+            [typeBox, portBox](int) {
+                portBox->setValue(RemoteClientManager::defaultPort(typeBox->currentData().toString()));
+            });
+
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const QString type = typeBox->currentData().toString();
+    const QString host = hostEdit->text().trimmed();
+    if (host.isEmpty()) {
+        QMessageBox::warning(this, tr("Remote Client"), tr("Host must not be empty."));
+        return;
+    }
+    const quint16 port = static_cast<quint16>(portBox->value());
+    const QString password = passwordEdit->text();
+    const QString token = tokenEdit->text();
+    if (m_statusBarManager) {
+        m_statusBarManager->setStatusUpdate(tr("Connecting to %1:%2 (%3)...").arg(host).arg(port).arg(type));
+    }
+    if (!rc.connectTo(type, host, port, password, token)) {
+        QMessageBox::warning(this, tr("Remote Client"),
+                             tr("Failed to start the %1 client to %2:%3. See the status bar for details.")
+                                 .arg(type, host).arg(port));
+    }
+}
+
+void MainWindow::disconnectRemoteClient()
+{
+    RemoteClientManager::instance().disconnectSession();
 }
 
 void MainWindow::onVncSettingsApplied()
@@ -1784,6 +1918,9 @@ void MainWindow::stop(){
     // Note: Do NOT use wildcard disconnect() calls as they cause crashes during shutdown
     // when trying to disconnect from destroyed signals on partially-destroyed objects.
     // Qt will handle signal disconnections automatically when objects are destroyed.
+
+    // Tear down any active remote client session before stopping the camera.
+    RemoteClientManager::instance().disconnectSession();
 
     m_cameraManager->stopCamera();
 

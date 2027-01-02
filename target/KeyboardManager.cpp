@@ -25,6 +25,7 @@
 #include "../serial/ch9329.h"
 #include "log/opflogging.h"
 #include "../ui/globalsetting.h"
+#include "../server/client/remoteclientmanager.h"
 
 #include <QList>
 #include <QtConcurrent/QtConcurrent>
@@ -119,6 +120,12 @@ QString KeyboardManager::mapModifierKeysToNames(int modifiers) {
 }
 
 void KeyboardManager::handleKeyboardAction(int keyCode, int modifiers, bool isKeyDown, unsigned int nativeVirtualKey) {
+    // Remote client session active: route the key event to the remote peer
+    // instead of the local USB HID target.
+    if (RemoteClientManager::instance().forwardKey(keyCode, modifiers, isKeyDown, nativeVirtualKey)) {
+        return;
+    }
+
     QByteArray keyData = CMD_SEND_KB_GENERAL_DATA;
     unsigned int combinedModifiers = 0;
 
@@ -938,6 +945,9 @@ void KeyboardManager::handlePastingCharacters(const QString& text) {
 }
 
 void KeyboardManager::pasteTextToTarget(const QString &text) {
+    if (RemoteClientManager::instance().forwardText(text)) {
+        return;
+    }
     handlePastingCharacters(text);
 }
 
@@ -950,6 +960,12 @@ bool KeyboardManager::needAltGrWhenPaste(const QChar character) {
 }
 
 void KeyboardManager::sendFunctionKey(int functionKeyCode) {
+    if (RemoteClientManager::instance().isConnected()) {
+        RemoteClientManager::instance().forwardKey(functionKeyCode, 0, true, 0);
+        QThread::msleep(1);
+        RemoteClientManager::instance().forwardKey(functionKeyCode, 0, false, 0);
+        return;
+    }
     uint8_t keyCode = functionKeyMap.value(functionKeyCode, 0);
     if (keyCode != 0) {
         sendKeyToTarget(keyCode, true);  // Key press
@@ -970,6 +986,9 @@ void KeyboardManager::sendKeyToTarget(uint8_t keyCode, bool isPressed) {
 }
 
 void KeyboardManager::sendCtrlAltDel() {
+    if (RemoteClientManager::instance().forwardCtrlAltDel()) {
+        return;
+    }
     QByteArray keyData = CMD_SEND_KB_GENERAL_DATA;
 
     // Press Ctrl+Alt
@@ -1001,6 +1020,12 @@ void KeyboardManager::sendKey(int keyCode, int modifiers, bool isKeyDown) {
 }
 
 void KeyboardManager::releaseAllKeys() {
+    if (RemoteClientManager::instance().isConnected()) {
+        RemoteClientManager::instance().forwardReleaseAll();
+        currentMappedKeyCodes.clear();
+        currentModifiers = 0;
+        return;
+    }
     if (currentMappedKeyCodes.isEmpty() && currentModifiers == 0) {
         return;  // Nothing held — skip
     }

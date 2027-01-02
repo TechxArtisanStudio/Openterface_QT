@@ -115,6 +115,9 @@ private:
     QJsonObject toolServerStatus(const QJsonObject& args);
     QJsonObject toolServerStart(const QJsonObject& args);
     QJsonObject toolServerStop(const QJsonObject& args);
+    QJsonObject toolClientStatus(const QJsonObject& args);
+    QJsonObject toolClientConnect(const QJsonObject& args);
+    QJsonObject toolClientDisconnect(const QJsonObject& args);
 
     // --- Helpers ---
     static QJsonObject textResult(const QString& text);

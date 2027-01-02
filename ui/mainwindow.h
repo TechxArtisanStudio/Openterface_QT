@@ -70,6 +70,7 @@
 #include "server/vnc/vncServer.h"
 #include "server/webrtc/webRtcServer.h"
 #include "server/rustdesk/rustDeskServer.h"
+#include "server/client/remoteclientmanager.h"
 
 #include <QAudioInput>
 #include <QAudioOutput>
@@ -398,6 +399,11 @@ private:
     // --- RustDesk Server ---
     RustDeskServer *m_rustDeskServer = nullptr;
 
+    // --- Remote client (VNC / WebRTC / RustDesk viewer) ---
+    class RemoteClientManager *m_remoteClient = nullptr;
+    QMenu *m_remoteMenu = nullptr;
+    QAction *m_actionRemoteDisconnect = nullptr;
+
     // --- AI Chat Window ---
     class ChatWindow *m_chatWindow = nullptr;
     bool m_chatWindowWasVisibleBeforeMaximize = false;
@@ -430,6 +436,12 @@ public:
     void initRustDeskServer();
     bool startRustDeskServer(quint16 portOverride = 0);
     void stopRustDeskServer();
+
+    // Remote client (viewer) mode: takes over the VideoPane and input routing.
+    void initRemoteClient();
+    void showRemoteClientDialog();
+    void disconnectRemoteClient();
+    void onRemoteClientStateChanged();
 
 public slots:
     void toggleMcpServer(bool enabled);

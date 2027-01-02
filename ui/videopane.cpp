@@ -919,6 +919,14 @@ void VideoPane::updateActiveContentRectFromFrame(const QImage& image)
     const QRectF fullFrame(0.0, 0.0, 1.0, 1.0);
     const QSize inputSize(GlobalVar::instance().getInputWidth(),
                           GlobalVar::instance().getInputHeight());
+    if (m_remoteClientMode) {
+        // Remote desktop frames are full content: never trim them as padding bars.
+        m_activeContentRect = fullFrame;
+        m_activeContentDecided = true;
+        m_activeContentFrameSize = image.size();
+        m_activeContentInputSize = inputSize;
+        return;
+    }
     const QRectF expected = computeActiveContentRectNormalized(image.size(), inputSize);
 
     const bool sameInputs = (image.size() == m_activeContentFrameSize &&
@@ -1625,7 +1633,15 @@ void VideoPane::updateVideoFrameFromImage(const QImage& image)
     if (image.isNull()) {
         return;
     }
+    if (m_remoteClientMode) {
+        // Local camera frames must not overwrite the remote desktop view.
+        return;
+    }
+    paintVideoFrameImage(image);
+}
 
+void VideoPane::paintVideoFrameImage(const QImage& image)
+{
     // Decide from the delivered pixels whether the capture chip padded the
     // signal with black bars or stretched it. The absolute mouse mapping must
     // not compensate for bars that are not actually there.
@@ -1891,9 +1907,42 @@ void VideoPane::clearVideoFrame()
     }
 }
 
+void VideoPane::setRemoteClientMode(bool enable)
+{
+    if (m_remoteClientMode == enable) {
+        return;
+    }
+    qCInfo(log_ui_video) << "VideoPane: remote client mode" << enable;
+    m_remoteClientMode = enable;
+    if (enable) {
+        // Use the pixmap path so remote frames are painted directly.
+        if (!m_directFFmpegMode) {
+            enableDirectFFmpegMode(true);
+        }
+        m_activeContentRect = QRectF(0.0, 0.0, 1.0, 1.0);
+        m_activeContentDecided = true;
+    }
+}
+
+void VideoPane::updateRemoteFrame(const QImage& image)
+{
+    if (image.isNull() || !m_remoteClientMode) {
+        return;
+    }
+    if (!m_directFFmpegMode) {
+        enableDirectFFmpegMode(true);
+    }
+    paintVideoFrameImage(image);
+}
+
 void VideoPane::onCameraActiveChanged(bool active)
 {
     qWarning() << "VideoPane: Camera active changed:" << active;
+
+    if (m_remoteClientMode) {
+        // Remote client owns the display; keep the last remote frame.
+        return;
+    }
     
     if (!active) {
         // Camera deactivated, clear the current frame
