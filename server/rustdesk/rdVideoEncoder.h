@@ -45,11 +45,13 @@ public:
     using FrameListener = std::function<void(const QByteArray& data, bool keyFrame, qint64 ptsMs)>;
 
     VideoEncoder(int codec, int srcWidth, int srcHeight, int maxWidth, int maxHeight,
-                 int fps, int bitrate, int gopSeconds, FrameListener listener);
+                 int fps, int bitrate, int gopSeconds, bool preferHardware, FrameListener listener);
     ~VideoEncoder();
 
     // True when a GStreamer encoder element for the codec is installed.
-    static bool isEncoderAvailable(int codec);
+    // allowHardware=false ignores the V4L2 hardware H.264 encoder, matching
+    // the "hardware H.264" option of the server.
+    static bool isEncoderAvailable(int codec, bool allowHardware = true);
 
     // Build the pipeline and start encoding. Returns false with a message in
     // `error` when no encoder candidate could be started.
@@ -79,6 +81,7 @@ private:
     int m_fps = 15;
     int m_bitrate = 0;
     int m_gopSeconds = 3;
+    bool m_preferHardware = true;
     FrameListener m_listener;
 };
 

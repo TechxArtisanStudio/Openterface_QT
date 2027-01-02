@@ -1229,6 +1229,14 @@ QString GlobalSetting::getRustDeskCodec() const {
     return m_settings.value("rustdesk/codec", QStringLiteral("auto")).toString();
 }
 
+void GlobalSetting::setRustDeskHardwareH264(bool enabled) {
+    m_settings.setValue("rustdesk/hardwareH264", enabled);
+}
+
+bool GlobalSetting::getRustDeskHardwareH264() const {
+    return m_settings.value("rustdesk/hardwareH264", true).toBool();
+}
+
 void GlobalSetting::setRustDeskRelayEnabled(bool enabled) {
     m_settings.setValue("rustdesk/relayEnabled", enabled);
 }

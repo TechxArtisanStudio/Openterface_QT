@@ -171,9 +171,11 @@ struct VideoEncoder::Impl {
 };
 
 VideoEncoder::VideoEncoder(int codecId, int srcWidth, int srcHeight, int maxWidth, int maxHeight,
-                           int fps, int bitrate, int gopSeconds, FrameListener listener)
+                           int fps, int bitrate, int gopSeconds, bool preferHardware,
+                           FrameListener listener)
     : d(new Impl), m_listener(std::move(listener))
 {
+    m_preferHardware = preferHardware;
     m_codec = codecId;
     m_srcWidth = srcWidth > 0 ? srcWidth : 1920;
     m_srcHeight = srcHeight > 0 ? srcHeight : 1080;
@@ -196,7 +198,7 @@ VideoEncoder::~VideoEncoder()
     release();
 }
 
-bool VideoEncoder::isEncoderAvailable(int codecId)
+bool VideoEncoder::isEncoderAvailable(int codecId, bool allowHardware)
 {
 #ifdef HAVE_GSTREAMER
     if (!ensureGstInit()) return false;
@@ -204,7 +206,7 @@ bool VideoEncoder::isEncoderAvailable(int codecId)
         return gstFactoryExists("vp8enc");
     }
     if (codecId == codec::CODEC_H264) {
-        if (hardwareH264DevicePresent() && gstFactoryExists("v4l2h264enc")) return true;
+        if (allowHardware && hardwareH264DevicePresent() && gstFactoryExists("v4l2h264enc")) return true;
         return gstFactoryExists("openh264enc");
     }
     if (codecId == codec::CODEC_H265) {
@@ -213,6 +215,7 @@ bool VideoEncoder::isEncoderAvailable(int codecId)
     return false;
 #else
     Q_UNUSED(codecId);
+    Q_UNUSED(allowHardware);
     return false;
 #endif
 }
@@ -245,7 +248,7 @@ bool VideoEncoder::start(QString* error)
     if (m_codec == codec::CODEC_VP8) {
         if (gstFactoryExists("vp8enc")) candidates << QStringLiteral("vp8enc");
     } else if (m_codec == codec::CODEC_H264) {
-        if (hardwareH264DevicePresent() && gstFactoryExists("v4l2h264enc")) candidates << QStringLiteral("v4l2h264enc");
+        if (m_preferHardware && hardwareH264DevicePresent() && gstFactoryExists("v4l2h264enc")) candidates << QStringLiteral("v4l2h264enc");
         if (gstFactoryExists("openh264enc")) candidates << QStringLiteral("openh264enc");
     } else if (m_codec == codec::CODEC_H265) {
         if (gstFactoryExists("x265enc")) candidates << QStringLiteral("x265enc");

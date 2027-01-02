@@ -493,6 +493,7 @@ bool MainWindow::startRustDeskServer(quint16 portOverride)
     cfg.gopSeconds = s.getRustDeskGopSeconds();
     cfg.quality = s.getRustDeskQuality();
     cfg.codec = s.getRustDeskCodec();
+    cfg.hardwareH264 = s.getRustDeskHardwareH264();
     cfg.relayEnabled = s.getRustDeskRelayEnabled();
     cfg.idServer = s.getRustDeskIdServer();
     cfg.relayServer = s.getRustDeskRelayServer();

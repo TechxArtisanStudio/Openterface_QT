@@ -70,6 +70,7 @@ private:
     QSpinBox  *m_gopSpin;
     QComboBox *m_qualityCombo;
     QComboBox *m_codecCombo;
+    QCheckBox *m_hwH264CheckBox;
     QCheckBox *m_relayCheckBox;
     QLineEdit *m_idServerEdit;
     QLineEdit *m_relayServerEdit;
@@ -85,6 +86,7 @@ private:
     int     m_snap_gop;
     int     m_snap_qualityIndex;
     int     m_snap_codecIndex;
+    bool    m_snap_hwH264;
     bool    m_snap_relay;
     QString m_snap_idServer;
     QString m_snap_relayServer;

@@ -288,6 +288,8 @@ public:
     QString getRustDeskQuality() const;
     void setRustDeskCodec(const QString& codec);
     QString getRustDeskCodec() const;
+    void setRustDeskHardwareH264(bool enabled);
+    bool getRustDeskHardwareH264() const;
     void setRustDeskRelayEnabled(bool enabled);
     bool getRustDeskRelayEnabled() const;
     void setRustDeskIdServer(const QString& server);

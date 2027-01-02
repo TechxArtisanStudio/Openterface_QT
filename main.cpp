@@ -646,6 +646,7 @@ int main(int argc, char *argv[])
             rcfg.gopSeconds = rs.getRustDeskGopSeconds();
             rcfg.quality = rs.getRustDeskQuality();
             rcfg.codec = rs.getRustDeskCodec();
+            rcfg.hardwareH264 = rs.getRustDeskHardwareH264();
             rcfg.relayEnabled = rs.getRustDeskRelayEnabled();
             rcfg.idServer = rs.getRustDeskIdServer();
             rcfg.relayServer = rs.getRustDeskRelayServer();

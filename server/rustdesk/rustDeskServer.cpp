@@ -163,6 +163,7 @@ struct RustDeskServer::Impl : public rd::RendezvousHost {
     int gopSeconds = 3;
     int serverImageQuality = rd::codec::QUALITY_BALANCED;
     int configuredCodec = rd::codec::CODEC_NONE;
+    std::atomic<bool> hardwareH264{true};
     std::atomic<int> sourceWidth{1920};
     std::atomic<int> sourceHeight{1080};
     std::atomic<int> encodedWidth{1920};
@@ -187,8 +188,9 @@ struct RustDeskServer::Impl : public rd::RendezvousHost {
     QTimer* frameTimer = nullptr;
 
     // ---- encoder ----------------------------------------------------------
-    std::mutex encoderMutex;
+    mutable std::mutex encoderMutex;
     std::shared_ptr<rd::VideoEncoder> encoder;
+    QString activeEncoderName;  // guarded by encoderMutex
 
     // ---- sessions ---------------------------------------------------------
     mutable std::mutex sessionsMutex;
@@ -384,6 +386,7 @@ bool RustDeskServer::Impl::start(const RustDeskServerConfig& cfg)
     gopSeconds = rd::codec::clampGop(cfg.gopSeconds);
     serverImageQuality = rd::codec::normalizeQuality(parseQuality(cfg.quality));
     configuredCodec = parseCodecPref(cfg.codec);
+    hardwareH264.store(cfg.hardwareH264);
     const int sw = cfg.width > 0 ? cfg.width : 1920;
     const int sh = cfg.height > 0 ? cfg.height : 1080;
     sourceWidth.store(sw);
@@ -396,7 +399,11 @@ bool RustDeskServer::Impl::start(const RustDeskServerConfig& cfg)
     activeBitrate.store(0);
     activeQuality.store(serverImageQuality);
     activeGopSeconds = gopSeconds;
-    hasH264.store(rd::VideoEncoder::isEncoderAvailable(rd::codec::CODEC_H264));
+    {
+        std::lock_guard<std::mutex> lk(encoderMutex);
+        activeEncoderName.clear();
+    }
+    hasH264.store(rd::VideoEncoder::isEncoderAvailable(rd::codec::CODEC_H264, cfg.hardwareH264));
     hasH265.store(rd::VideoEncoder::isEncoderAvailable(rd::codec::CODEC_H265));
     authorizedCount.store(0);
     liveSessions.store(0);
@@ -1008,6 +1015,7 @@ int RustDeskServer::Impl::ensureEncoderForSessions()
         const int generation = ++encoderGeneration;
         auto enc = std::make_shared<rd::VideoEncoder>(
             c, sw, sh, kVideoWidthLimit, kVideoHeightLimit, fps, bitrate, gopSeconds,
+            hardwareH264.load(),
             [this, generation, c](const QByteArray& data, bool key, qint64 ptsMs) {
                 onEncodedFrame(generation, c, data, key, ptsMs);
             });
@@ -1020,6 +1028,7 @@ int RustDeskServer::Impl::ensureEncoderForSessions()
             continue;
         }
         encoder = enc;
+        activeEncoderName = enc->encoderName();
         activeCodec.store(c);
         activeBitrate.store(bitrate);
         {
@@ -1052,6 +1061,7 @@ void RustDeskServer::Impl::releaseEncoderLocked()
     }
     std::shared_ptr<rd::VideoEncoder> old = std::move(encoder);
     encoder.reset();
+    activeEncoderName.clear();
     activeCodec.store(rd::codec::CODEC_NONE);
     if (old) old->release();
 }
@@ -1248,6 +1258,12 @@ int RustDeskServer::clientCount() const { return d->liveSessions.load(); }
 int RustDeskServer::activeVideoCodec() const { return d->activeCodec.load(); }
 QString RustDeskServer::activeVideoCodecName() const { return rd::codec::codecName(d->activeCodec.load()); }
 
+QString RustDeskServer::activeEncoderName() const
+{
+    std::lock_guard<std::mutex> lk(d->encoderMutex);
+    return d->activeEncoderName;
+}
+
 QString RustDeskServer::supportedVideoCodecs() const
 {
     QString out;
@@ -1338,6 +1354,8 @@ QJsonObject RustDeskServer::statusJson() const
                      ? QStringLiteral("auto") : rd::codec::codecName(d->activeCodec.load());
     o["activeCodec"] = rd::codec::codecName(d->activeCodec.load());
     o["supportedCodecs"] = supportedVideoCodecs();
+    o["hardwareH264"] = d->hardwareH264.load();
+    o["encoder"] = activeEncoderName();
     o["temporaryPassword"] = temporaryPassword();
     o["hasPermanentPassword"] = hasPermanentPassword();
     o["relayActive"] = isRelayActive();

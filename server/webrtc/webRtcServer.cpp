@@ -623,6 +623,7 @@ QJsonObject WebRtcServer::statusJson() const
     o["clientCount"] = clientCount();
     o["codec"] = m_codecName;
     o["encoder"] = m_encoderName;
+    o["hardwareH264"] = m_config.hardwareH264;
     o["width"] = m_config.width;
     o["height"] = m_config.height;
     o["fps"] = m_config.fps;

@@ -114,6 +114,11 @@ void RustDeskPage::setupUI()
     m_codecCombo->addItem(tr("VP8"), "vp8");
     serverForm->addRow(tr("Video Codec:"), m_codecCombo);
 
+    m_hwH264CheckBox = new QCheckBox(tr("Prefer Raspberry Pi hardware H.264 encoder (v4l2h264enc)"));
+    m_hwH264CheckBox->setToolTip(tr("When enabled and the GStreamer V4L2 H.264 encoder is available, H.264 video is encoded in hardware; "
+                                    "otherwise OpenH264 (software) is used."));
+    serverForm->addRow(m_hwH264CheckBox);
+
     QGroupBox *relayGroup = new QGroupBox(tr("Relay / ID Server (hbbs + hbbr)"));
     relayGroup->setStyleSheet("QGroupBox { font-weight: bold; }");
     QFormLayout *relayForm = new QFormLayout(relayGroup);
@@ -162,6 +167,7 @@ void RustDeskPage::setupUI()
     connect(m_gopSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this]{ checkDirtyState(); });
     connect(m_qualityCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]{ checkDirtyState(); });
     connect(m_codecCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]{ checkDirtyState(); });
+    connect(m_hwH264CheckBox, &QCheckBox::toggled, this, [this]{ checkDirtyState(); });
     connect(m_relayCheckBox, &QCheckBox::toggled, this, [this](bool){ checkDirtyState(); });
     connect(m_idServerEdit, &QLineEdit::textChanged, this, [this]{ checkDirtyState(); });
     connect(m_relayServerEdit, &QLineEdit::textChanged, this, [this]{ checkDirtyState(); });
@@ -206,6 +212,8 @@ void RustDeskPage::initRustDeskSettings()
     if (cIdx < 0) cIdx = 0;
     m_codecCombo->setCurrentIndex(cIdx);
 
+    m_hwH264CheckBox->setChecked(s.getRustDeskHardwareH264());
+
     m_relayCheckBox->setChecked(s.getRustDeskRelayEnabled());
     m_idServerEdit->setText(s.getRustDeskIdServer());
     m_relayServerEdit->setText(s.getRustDeskRelayServer());
@@ -237,6 +245,7 @@ void RustDeskPage::applySettings()
     s.setRustDeskGopSeconds(m_gopSpin->value());
     s.setRustDeskQuality(m_qualityCombo->currentData().toString());
     s.setRustDeskCodec(m_codecCombo->currentData().toString());
+    s.setRustDeskHardwareH264(m_hwH264CheckBox->isChecked());
     s.setRustDeskRelayEnabled(m_relayCheckBox->isChecked());
     s.setRustDeskIdServer(m_idServerEdit->text());
     s.setRustDeskRelayServer(m_relayServerEdit->text());
@@ -250,6 +259,7 @@ void RustDeskPage::applySettings()
                                  << "gop:" << m_gopSpin->value()
                                  << "quality:" << m_qualityCombo->currentData().toString()
                                  << "codec:" << m_codecCombo->currentData().toString()
+                                 << "hardwareH264:" << m_hwH264CheckBox->isChecked()
                                  << "relay:" << m_relayCheckBox->isChecked()
                                  << "idServer:" << m_idServerEdit->text();
 
@@ -267,6 +277,7 @@ void RustDeskPage::captureSnapshot()
     m_snap_gop = m_gopSpin->value();
     m_snap_qualityIndex = m_qualityCombo->currentIndex();
     m_snap_codecIndex = m_codecCombo->currentIndex();
+    m_snap_hwH264 = m_hwH264CheckBox->isChecked();
     m_snap_relay = m_relayCheckBox->isChecked();
     m_snap_idServer = m_idServerEdit->text();
     m_snap_relayServer = m_relayServerEdit->text();
@@ -285,6 +296,7 @@ void RustDeskPage::revertToSnapshot()
     m_gopSpin->setValue(m_snap_gop);
     m_qualityCombo->setCurrentIndex(m_snap_qualityIndex);
     m_codecCombo->setCurrentIndex(m_snap_codecIndex);
+    m_hwH264CheckBox->setChecked(m_snap_hwH264);
     m_relayCheckBox->setChecked(m_snap_relay);
     m_idServerEdit->setText(m_snap_idServer);
     m_relayServerEdit->setText(m_snap_relayServer);
@@ -304,6 +316,7 @@ bool RustDeskPage::valuesMatchSnapshot() const
         && m_gopSpin->value() == m_snap_gop
         && m_qualityCombo->currentIndex() == m_snap_qualityIndex
         && m_codecCombo->currentIndex() == m_snap_codecIndex
+        && m_hwH264CheckBox->isChecked() == m_snap_hwH264
         && m_relayCheckBox->isChecked() == m_snap_relay
         && m_idServerEdit->text() == m_snap_idServer
         && m_relayServerEdit->text() == m_snap_relayServer

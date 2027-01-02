@@ -40,6 +40,7 @@ struct RustDeskServerConfig {
     int gopSeconds = 3;                            // 1..10
     QString quality = QStringLiteral("balanced");  // low | balanced | best
     QString codec = QStringLiteral("auto");        // auto | h264 | h265 | vp8
+    bool hardwareH264 = true;                      // prefer V4L2 hardware H.264 encoder (v4l2h264enc)
     bool relayEnabled = false;
     QString idServer;
     QString relayServer;
@@ -84,6 +85,7 @@ public:
     int clientCount() const;
     int activeVideoCodec() const;              // codec id (VP8=1,H264=2,H265=3)
     QString activeVideoCodecName() const;
+    QString activeEncoderName() const;         // GStreamer encoder element in use (e.g. v4l2h264enc, openh264enc)
     QString supportedVideoCodecs() const;      // e.g. "H.264/VP8"
     QString temporaryPassword() const;
     QString permanentPassword() const;
