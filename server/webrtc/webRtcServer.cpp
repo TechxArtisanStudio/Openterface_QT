@@ -440,7 +440,7 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
                     .arg(cfg.width).arg(cfg.height).arg(fps);
         desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ")
                     .arg(qBound(25000, bps, 25000000));
-        desc += QStringLiteral("! video/x-h264,level=(string)%1 ")
+        desc += QStringLiteral("! video/x-h264,profile=(string)high,level=(string)%1 ")
                     .arg(h264LevelForSize(cfg.width, cfg.height, fps));
         desc += QStringLiteral("! h264parse config-interval=-1 ");
         desc += QStringLiteral("! rtph264pay pt=%1 config-interval=-1 aggregate-mode=zero-latency ").arg(payloadType);
