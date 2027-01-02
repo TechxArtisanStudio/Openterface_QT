@@ -74,6 +74,12 @@ public:
     /// Default port for a session type (0 when unknown).
     static quint16 defaultPort(const QString &type);
 
+    /// True while the current thread is inside a RemoteClientForwardBypass
+    /// scope: the forward* helpers then return false so events reach the local
+    /// USB HID path (used by the built-in servers to inject input for their
+    /// own clients without bouncing it back into a co-located client session).
+    bool isForwardingBypassed() const;
+
 signals:
     void sessionChanged();
     void stateChanged(int state);
@@ -95,6 +101,20 @@ private:
     int m_lastX = 2048;
     int m_lastY = 2048;
     int m_lastButtons = 0;
+};
+
+/**
+ * RAII scope guard: while an instance is alive on the current thread, input
+ * sent through HostManager / MouseManager / KeyboardManager goes to the local
+ * USB HID target even if a remote client session is connected.
+ */
+class RemoteClientForwardBypass
+{
+public:
+    RemoteClientForwardBypass();
+    ~RemoteClientForwardBypass();
+    RemoteClientForwardBypass(const RemoteClientForwardBypass &) = delete;
+    RemoteClientForwardBypass &operator=(const RemoteClientForwardBypass &) = delete;
 };
 
 #endif // REMOTE_CLIENT_MANAGER_H

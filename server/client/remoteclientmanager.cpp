@@ -28,6 +28,25 @@
 
 Q_LOGGING_CATEGORY(log_client_manager, "opf.client.manager")
 
+namespace {
+thread_local int t_forwardBypassDepth = 0;
+}
+
+RemoteClientForwardBypass::RemoteClientForwardBypass()
+{
+    ++t_forwardBypassDepth;
+}
+
+RemoteClientForwardBypass::~RemoteClientForwardBypass()
+{
+    --t_forwardBypassDepth;
+}
+
+bool RemoteClientManager::isForwardingBypassed() const
+{
+    return t_forwardBypassDepth > 0;
+}
+
 RemoteClientManager &RemoteClientManager::instance()
 {
     static RemoteClientManager inst;
@@ -171,6 +190,7 @@ QJsonObject RemoteClientManager::statusJson() const
 
 bool RemoteClientManager::forwardMouseAbsolute(int x, int y, int deviceButtons, int wheelDelta)
 {
+    if (t_forwardBypassDepth > 0) return false;
     RemoteClientSession *s = m_session.data();
     if (!s || s->state() != RemoteClientSession::State::Connected) return false;
     m_lastX = qBound(0, x, 4095);
@@ -182,6 +202,7 @@ bool RemoteClientManager::forwardMouseAbsolute(int x, int y, int deviceButtons, 
 
 bool RemoteClientManager::forwardMouseRelative(int dx, int dy, int deviceButtons, int wheelDelta)
 {
+    if (t_forwardBypassDepth > 0) return false;
     RemoteClientSession *s = m_session.data();
     if (!s || s->state() != RemoteClientSession::State::Connected) return false;
     const QSize fs = s->frameSize();
@@ -203,6 +224,7 @@ bool RemoteClientManager::forwardMouseWheelAtCurrent(int wheelDelta)
 
 bool RemoteClientManager::forwardKey(int keyCode, int modifiers, bool down, unsigned int nativeVirtualKey)
 {
+    if (t_forwardBypassDepth > 0) return false;
     RemoteClientSession *s = m_session.data();
     if (!s || s->state() != RemoteClientSession::State::Connected) return false;
     s->handleKey(keyCode, modifiers, down, nativeVirtualKey);
@@ -211,6 +233,7 @@ bool RemoteClientManager::forwardKey(int keyCode, int modifiers, bool down, unsi
 
 bool RemoteClientManager::forwardReleaseAll()
 {
+    if (t_forwardBypassDepth > 0) return false;
     RemoteClientSession *s = m_session.data();
     if (!s || s->state() != RemoteClientSession::State::Connected) return false;
     s->handleReleaseAll();
@@ -219,6 +242,7 @@ bool RemoteClientManager::forwardReleaseAll()
 
 bool RemoteClientManager::forwardCtrlAltDel()
 {
+    if (t_forwardBypassDepth > 0) return false;
     RemoteClientSession *s = m_session.data();
     if (!s || s->state() != RemoteClientSession::State::Connected) return false;
     s->handleCtrlAltDel();
@@ -227,6 +251,7 @@ bool RemoteClientManager::forwardCtrlAltDel()
 
 bool RemoteClientManager::forwardText(const QString &text)
 {
+    if (t_forwardBypassDepth > 0) return false;
     RemoteClientSession *s = m_session.data();
     if (!s || s->state() != RemoteClientSession::State::Connected) return false;
     s->handleText(text);

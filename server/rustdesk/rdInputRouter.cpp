@@ -25,6 +25,7 @@
 
 #include "server/vnc/vncKeyMap.h"
 #include "host/HostManager.h"
+#include "server/client/remoteclientmanager.h"
 #include "target/MouseManager.h"
 
 #include <QDebug>
@@ -306,6 +307,7 @@ void InputRouter::reset()
 
 void InputRouter::sendMouse(int hidX, int hidY, int deviceMask, int wheel)
 {
+    RemoteClientForwardBypass bypass;
     HostManager::getInstance().getMouseManager().handleAbsoluteMouseAction(
         qBound(0, hidX, 4095), qBound(0, hidY, 4095), deviceMask, wheel);
 }
@@ -328,6 +330,7 @@ void InputRouter::sendKey(quint32 keysym, bool down, int rdModifierBits)
         bits &= ~rdBitForKeysym(keysym);
     }
     const int mods = mk.modifiers | qtModsFromRdBits(bits);
+    RemoteClientForwardBypass bypass;
     HostManager::getInstance().handleKeyboardAction(mk.keyCode, mods, down, keysym);
 }
 

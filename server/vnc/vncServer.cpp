@@ -26,6 +26,7 @@
 
 #include "host/cameramanager.h"
 #include "host/HostManager.h"
+#include "server/client/remoteclientmanager.h"
 #include "target/MouseManager.h"
 
 #include <QTcpServer>
@@ -286,6 +287,7 @@ void VncServer::onClientClosed(VncClient* client)
 void VncServer::releaseClientInput(VncClient* client)
 {
     Q_UNUSED(client);
+    RemoteClientForwardBypass bypass;
     HostManager& hm = HostManager::getInstance();
     hm.getMouseManager().releaseAllButtons();
     hm.releaseAllKeys();
@@ -417,6 +419,7 @@ void VncServer::handlePointerEvent(VncClient* client, quint8 buttonMask, quint16
     }
     m_lastHidPos.insert(client, pos);
 
+    RemoteClientForwardBypass bypass;
     HostManager::getInstance().getMouseManager().handleAbsoluteMouseAction(hidX, hidY, deviceMask, wheel);
 }
 
@@ -430,5 +433,6 @@ void VncServer::handleKeyEvent(VncClient* client, bool down, quint32 keysym)
     }
     // The original keysym is forwarded as nativeVirtualKey so that
     // KeyboardManager can resolve left/right modifiers and special keys.
+    RemoteClientForwardBypass bypass;
     HostManager::getInstance().handleKeyboardAction(mk.keyCode, mk.modifiers, down, keysym);
 }

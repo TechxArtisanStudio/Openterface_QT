@@ -33,6 +33,7 @@
 #include "rdVideoEncoder.h"
 
 #include "host/HostManager.h"
+#include "server/client/remoteclientmanager.h"
 #include "host/cameramanager.h"
 #include "target/MouseManager.h"
 
@@ -713,6 +714,7 @@ void RustDeskServer::Impl::removeSession(const Session* session)
 void RustDeskServer::Impl::releaseAllInput()
 {
     if (input) input->reset();
+    RemoteClientForwardBypass bypass;
     HostManager& hm = HostManager::getInstance();
     hm.releaseAllKeys();
     hm.getMouseManager().releaseAllButtons();

@@ -26,6 +26,7 @@
 #include "ui/globalsetting.h"
 #include "host/cameramanager.h"
 #include "host/HostManager.h"
+#include "server/client/remoteclientmanager.h"
 #include "target/MouseManager.h"
 #include "server/vnc/vncKeyMap.h"
 
@@ -1307,6 +1308,7 @@ void WebRtcServer::onFrameTick()
 
 void WebRtcServer::releaseInput()
 {
+    RemoteClientForwardBypass bypass;
     HostManager& hm = HostManager::getInstance();
     hm.getMouseManager().releaseAllButtons();
     hm.releaseAllKeys();
@@ -1350,6 +1352,7 @@ void WebRtcServer::handleMouseJson(const QJsonObject& obj)
     m_lastHidX = x;
     m_lastHidY = y;
 
+    RemoteClientForwardBypass bypass;
     HostManager::getInstance().getMouseManager().handleAbsoluteMouseAction(x, y, deviceMask, 0);
 }
 
@@ -1362,6 +1365,7 @@ void WebRtcServer::handleKeyboardJson(const QJsonObject& obj)
     if (keysym == 0) {
         if (!down) {
             // Release-all frame from the browser WASM keyboard encoder.
+            RemoteClientForwardBypass bypass;
             HostManager::getInstance().releaseAllKeys();
         }
         return;
@@ -1381,5 +1385,6 @@ void WebRtcServer::handleKeyboardJson(const QJsonObject& obj)
     if (modifierByte & 0x44) mods |= Qt::AltModifier;
     if (modifierByte & 0x08) mods |= Qt::MetaModifier;
 
+    RemoteClientForwardBypass bypass;
     HostManager::getInstance().handleKeyboardAction(mk.keyCode, mods, down, static_cast<quint32>(keysym));
 }
