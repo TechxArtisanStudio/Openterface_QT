@@ -605,7 +605,7 @@ QJsonArray McpToolHandler::listTools() const
     {
         QJsonObject tool;
         tool["name"] = MCP_TOOL_VIDEO_BACKEND_SET;
-        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Also accepts mjpeg_decoder for the FFmpeg backend: \"auto\" (default: probe the Raspberry Pi V4L2 M2M hardware MJPEG decoder and fall back to TurboJPEG if it is slower than ~20 fps), \"v4l2m2m\" (force hardware MJPEG decode via /dev/video10) or \"software\" (force TurboJPEG/CPU). Any argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
+        tool["description"] = "Switch the video backend at runtime: \"ffmpeg\" or \"gstreamer\" on Linux/macOS, \"ffmpeg\" (DirectShow) or \"mediafoundation\" on Windows. Persists the choice for the next launch, recreates the backend handler and restarts capture on the same device, so no restart of the app is needed. Also accepts capture_mode: \"auto\" (default, the backend opens the largest mode the device offers, e.g. 1920x1080) or \"signal\" (open the mode the target actually sends, e.g. 1024x768, which avoids decoding the bridge's upscale). Also accepts mjpeg_decoder for the FFmpeg backend: \"auto\" (default: probe the Raspberry Pi V4L2 M2M hardware MJPEG decoder and keep it only while it sustains at least 90% of the incoming frame rate, otherwise fall back to TurboJPEG; the probe re-runs when the stream resolution changes), \"v4l2m2m\" (force hardware MJPEG decode via /dev/video10) or \"software\" (force TurboJPEG/CPU). Any argument may be sent alone; a capture_mode change restarts capture even when the backend stays the same. Values outside the supported list are rejected without touching the running capture, and a switch whose capture does not come back is rolled back to the previous backend. Switching takes a few seconds: poll video_backend_get afterwards to confirm frames are arriving again.";
         QJsonObject schema;
         schema["type"] = "object";
         QJsonObject props;
@@ -622,7 +622,7 @@ QJsonArray McpToolHandler::listTools() const
             {"description", "Capture mode: \"auto\" (backend opens the largest mode the device offers) or \"signal\" (open the mode the target sends, as reported over HID). Optional; omit to leave the persisted setting untouched."},
             {"enum", QJsonArray{"auto", "signal"}}};
         props["mjpeg_decoder"] = QJsonObject{{"type", "string"},
-            {"description", "FFmpeg MJPEG decoder mode: \"auto\" (probe Pi V4L2 M2M hardware decoder, fall back to TurboJPEG when too slow), \"v4l2m2m\" (force hardware /dev/video10 decoder) or \"software\" (force TurboJPEG/CPU). Optional; omit to leave the persisted setting untouched."},
+            {"description", "FFmpeg MJPEG decoder mode: \"auto\" (probe Pi V4L2 M2M hardware decoder and keep it only while it keeps up with the incoming frame rate, otherwise use TurboJPEG; re-probed on resolution change), \"v4l2m2m\" (force hardware /dev/video10 decoder) or \"software\" (force TurboJPEG/CPU). Optional; omit to leave the persisted setting untouched."},
             {"enum", QJsonArray{"auto", "v4l2m2m", "software"}}};
         schema["properties"] = props;
         // Neither argument is mandatory on its own: backend changes the backend,
@@ -1796,8 +1796,8 @@ QJsonObject McpToolHandler::toolVideoBackendGet(const QJsonObject& args)
         out["note"] = "FFmpeg renders through VideoPane (QImage). Hardware acceleration is "
                       "'video/hardwareAcceleration' in the settings file. "
                       "MJPEG decoder mode is 'video/mjpegDecoder' (auto/v4l2m2m/software): "
-                      "auto probes the Raspberry Pi V4L2 M2M decoder and falls back to TurboJPEG "
-                      "when it is slower. "
+                      "auto probes the Raspberry Pi V4L2 M2M decoder, keeps it only while it keeps up "
+                      "with the input frame rate and re-probes when the stream resolution changes. "
                       "capture_width/capture_height is the mode opened on the device; "
                       "with capture_mode=auto that is the largest mode it offers, "
                       "not the target signal mode.";
@@ -1867,7 +1867,8 @@ QJsonObject McpToolHandler::toolVideoBackendSet(const QJsonObject& args)
         out["applied"] = true;
         out["note"] = "FFmpeg MJPEG decoder mode updated and persisted; takes effect on the next "
                       "frame / capture start. In auto mode the hardware decoder is probed for "
-                      "~1.5 s and disabled if slower than 20 fps.";
+                      "~1.5 s and kept only if it delivers at least 90% of the input frame rate; "
+                      "the probe is repeated when the stream resolution changes.";
         return jsonResult(out);
     }
 

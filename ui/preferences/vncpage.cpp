@@ -126,13 +126,15 @@ void VncPage::setupUI()
     m_mjpegDecoderCombo->addItem(tr("Raspberry Pi hardware (V4L2 M2M /dev/video10)"), "v4l2m2m");
     m_mjpegDecoderCombo->addItem(tr("Software (TurboJPEG / CPU)"), "software");
     m_mjpegDecoderCombo->setToolTip(tr("Decoder for the MJPEG frames captured from the target camera.\n"
-                                       "Auto probes the hardware decoder and keeps using it only when it keeps up (>= 20 fps)."));
+                                       "Auto probes the hardware decoder and keeps using it only while it can\n"
+                                       "sustain the incoming frame rate (re-checked when the stream resolution changes)."));
     hwForm->addRow(tr("MJPEG Decode:"), m_mjpegDecoderCombo);
 
     QLabel *hwHintLabel = new QLabel(tr("Note: The hardware JPEG encoder is only used for VNC Tight/JPEG updates "
                                         "when the client supports Tight; otherwise the selected encoding fallback is used. "
                                         "The hardware MJPEG decoder is probed in Auto mode and only used when it keeps up "
-                                        "(>= 20 fps); otherwise frames are decoded by TurboJPEG on the CPU."));
+                                        "with the incoming frame rate (e.g. 720p uses the Pi decoder, 1080p 4:2:2 falls "
+                                        "back to TurboJPEG on the CPU); the probe runs again when the stream resolution changes."));
     hwHintLabel->setStyleSheet("color: #666666; font-style: italic;");
     hwHintLabel->setWordWrap(true);
     hwForm->addRow(hwHintLabel);
