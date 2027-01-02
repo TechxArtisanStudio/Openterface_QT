@@ -57,7 +57,11 @@ typedef struct _WebRtcSdpDesc {
 
 static constexpr gint kSdpOffer = 1;
 static constexpr gint kSdpAnswer = 3;
-static constexpr gint kTransceiverRecvOnly = 2;
+// GstWebRTCRTPTransceiverDirection: NONE=0, INACTIVE=1, SENDONLY=2, RECVONLY=3,
+// SENDRECV=4. The client only receives video from the server, so the offer
+// must carry a=recvonly (an offer with a=sendonly makes webrtcbin create a
+// sink pad instead of a receive src pad and no video pad is ever added).
+static constexpr gint kTransceiverRecvOnly = 3;
 #endif
 
 namespace {
@@ -112,7 +116,11 @@ struct WebRtcClientWorker::Impl {
     GstElement* appsink = nullptr;
     GstElement* depay = nullptr;
     GstElement* vqueue = nullptr;
-    QList<GstPad*> pendingPads; // ref'd webrtc src pads waiting for caps
+    // pad-added is emitted from the GStreamer streaming thread that first
+    // receives RTP, so the pending queue is guarded by padsMutex and drained
+    // from the worker loop.
+    QMutex padsMutex;
+    QList<GstPad*> pendingPads; // ref'd webrtc src pads waiting to be linked
     gpointer datachannel = nullptr;
     bool dcOpen = false;
     bool offerReady = false;
@@ -360,54 +368,110 @@ void WebRtcClientWorker::Impl::onPadAdded(GstElement*, GstPad* pad, gpointer use
 {
     auto* d = static_cast<Impl*>(user);
     if (!d || !d->decodebin) return;
-    // webrtcbin emits pad-added before the pad caps are negotiated; keep a
-    // reference and link once the caps (media=video, encoding-name) appear.
+    // A receive src pad is only added by webrtcbin once the first RTP packets
+    // flow, and pad-added is emitted from that GStreamer thread. Queue the pad
+    // and link it from the worker loop.
     gst_object_ref(pad);
+    GstCaps* cur = gst_pad_get_current_caps(pad);
+    GstCaps* qry = gst_pad_query_caps(pad, nullptr);
+    gchar* curStr = cur ? gst_caps_to_string(cur) : nullptr;
+    gchar* qryStr = qry ? gst_caps_to_string(qry) : nullptr;
+    qCInfo(lcWebRtcClient) << "webrtc pad-added: pad=" << gst_pad_get_name(pad)
+                           << "dir=" << (GST_PAD_DIRECTION(pad) == GST_PAD_SRC ? "src" : "sink")
+                           << "currentCaps=" << (curStr ? curStr : "(none)")
+                           << "queryCaps=" << (qryStr ? qryStr : "(none)");
+    g_free(curStr);
+    g_free(qryStr);
+    if (cur) gst_caps_unref(cur);
+    if (qry) gst_caps_unref(qry);
+    QMutexLocker lock(&d->padsMutex);
     d->pendingPads.append(pad);
-    d->onWebRtcPad(pad);
 }
 
 void WebRtcClientWorker::Impl::onWebRtcPad(GstPad* pad)
 {
     if (!pad || !decodebin) return;
     if (GST_PAD_DIRECTION(pad) != GST_PAD_SRC) return;
+    // The negotiated caps are the best source of truth; before negotiation
+    // completes fall back to the pad's allowed caps (derived from the SDP) so
+    // the pad can be linked without waiting for RTP to flow.
     GstCaps* caps = gst_pad_get_current_caps(pad);
+    const bool current = caps != nullptr;
+    if (!caps) caps = gst_pad_query_caps(pad, nullptr);
     if (!caps) return; // still waiting for caps
-    const GstStructure* st = gst_caps_get_structure(caps, 0);
-    const gchar* media = gst_structure_get_string(st, "media");
-    const gchar* encName = gst_structure_get_string(st, "encoding-name");
     bool isVideo = false;
+    bool sawVideoMedia = false;
     QString enc;
-    if (encName) {
-        const QString e = QString::fromLatin1(encName).toLower();
-        if (e == QLatin1String("h264") || e == QLatin1String("vp8") || e == QLatin1String("h265")) {
-            isVideo = true;
-            enc = e;
+    const guint n = gst_caps_get_size(caps);
+    for (guint i = 0; i < n; ++i) {
+        const GstStructure* st = gst_caps_get_structure(caps, i);
+        const gchar* media = gst_structure_get_string(st, "media");
+        const gchar* encName = gst_structure_get_string(st, "encoding-name");
+        if (media && g_ascii_strcasecmp(media, "video") == 0) sawVideoMedia = true;
+        if (encName) {
+            const QString e = QString::fromLatin1(encName).toLower();
+            if (e == QLatin1String("h264") || e == QLatin1String("vp8") || e == QLatin1String("h265")) {
+                isVideo = true;
+                enc = e;
+                break;
+            }
         }
     }
-    if (!isVideo && media && g_ascii_strcasecmp(media, "video") == 0) {
-        // video m-line but encoding-name not resolved yet: keep waiting
-        if (!encName) {
+    if (!isVideo && sawVideoMedia) {
+        // media=video but no encoding-name yet; we only offer H.264 video.
+        enc = QStringLiteral("h264");
+        isVideo = true;
+    }
+    const bool unresolvedAny = (n > 0
+        && gst_structure_has_name(gst_caps_get_structure(caps, 0), "ANY"));
+    if (!isVideo && unresolvedAny) {
+        // Allowed caps are still unresolved (ANY); we only ever offer a single
+        // H.264 video m-line, so after a short grace period treat this src pad
+        // as that video pad.
+        if (!current && nowMs() - phaseStartMs <= 1500) {
             gst_caps_unref(caps);
-            return;
+            return; // keep the pad pending and retry
         }
+        enc = QStringLiteral("h264");
+        isVideo = true;
+        qCInfo(lcWebRtcClient) << "webrtc pad-added: assuming H.264 video pad for unresolved pad"
+                               << gst_pad_get_name(pad);
     }
     if (!isVideo) {
-        qCDebug(lcWebRtcClient) << "webrtc pad-added: ignoring non-video pad, media="
-                                << (media ? media : "") << "caps=" << gst_caps_to_string(caps);
+        if (current) {
+            gchar* capStr = gst_caps_to_string(caps);
+            qCInfo(lcWebRtcClient) << "webrtc pad-added: ignoring non-video pad, pad="
+                                   << gst_pad_get_name(pad) << "caps=" << (capStr ? capStr : "");
+            g_free(capStr);
+        }
         gst_caps_unref(caps);
-        if (pendingPads.removeOne(pad)) gst_object_unref(pad);
+        bool removed = false;
+        {
+            QMutexLocker lock(&padsMutex);
+            removed = pendingPads.removeOne(pad);
+        }
+        if (removed) gst_object_unref(pad);
         return;
     }
     gst_caps_unref(caps);
     if (linkVideoPad(pad, enc)) {
-        if (pendingPads.removeOne(pad)) gst_object_unref(pad);
+        bool removed = false;
+        {
+            QMutexLocker lock(&padsMutex);
+            removed = pendingPads.removeOne(pad);
+        }
+        if (removed) gst_object_unref(pad);
     }
 }
 
 bool WebRtcClientWorker::Impl::linkVideoPad(GstPad* pad, const QString& enc)
 {
-    if (!pipeline || !decodebin || depay) return false;
+    if (!pipeline || !decodebin) return true;
+    if (depay) {
+        qCInfo(lcWebRtcClient) << "webrtc video pad already linked; dropping extra pad"
+                               << gst_pad_get_name(pad);
+        return true;
+    }
     const char* factory = enc == QLatin1String("vp8") ? "rtpvp8depay"
                         : enc == QLatin1String("h265") ? "rtph265depay"
                                                        : "rtph264depay";
@@ -650,7 +714,11 @@ void WebRtcClientWorker::start()
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
         while (g_main_context_iteration(d->ctx, FALSE)) {
         }
-        const QList<GstPad*> pendingSnapshot = d->pendingPads;
+        QList<GstPad*> pendingSnapshot;
+        {
+            QMutexLocker lock(&d->padsMutex);
+            pendingSnapshot = d->pendingPads;
+        }
         for (GstPad* p : pendingSnapshot) {
             d->onWebRtcPad(p);
         }
@@ -844,10 +912,13 @@ void WebRtcClientWorker::start()
         gst_object_unref(d->datachannel);
         d->datachannel = nullptr;
     }
-    for (GstPad* p : d->pendingPads) {
-        gst_object_unref(p);
+    {
+        QMutexLocker lock(&d->padsMutex);
+        for (GstPad* p : d->pendingPads) {
+            gst_object_unref(p);
+        }
+        d->pendingPads.clear();
     }
-    d->pendingPads.clear();
     if (d->pipeline) {
         gst_element_set_state(d->pipeline, GST_STATE_NULL);
         gst_object_unref(d->pipeline);
