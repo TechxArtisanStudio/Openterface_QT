@@ -110,6 +110,9 @@ struct WebRtcClientWorker::Impl {
     GstElement* conv = nullptr;
     GstElement* capsfilter = nullptr;
     GstElement* appsink = nullptr;
+    GstElement* depay = nullptr;
+    GstElement* vqueue = nullptr;
+    QList<GstPad*> pendingPads; // ref'd webrtc src pads waiting for caps
     gpointer datachannel = nullptr;
     bool dcOpen = false;
     bool offerReady = false;
@@ -143,6 +146,8 @@ struct WebRtcClientWorker::Impl {
     static void onDecodePadAdded(GstElement* dec, GstPad* pad, gpointer user);
 
     void pushSample(GstSample* sample);
+    void onWebRtcPad(GstPad* pad);
+    bool linkVideoPad(GstPad* pad, const QString& enc);
 #endif
 };
 
@@ -354,30 +359,86 @@ void WebRtcClientWorker::Impl::onDataChannelClose(gpointer, gpointer user)
 void WebRtcClientWorker::Impl::onPadAdded(GstElement*, GstPad* pad, gpointer user)
 {
     auto* d = static_cast<Impl*>(user);
-    if (!d->decodebin) return;
+    if (!d || !d->decodebin) return;
+    // webrtcbin emits pad-added before the pad caps are negotiated; keep a
+    // reference and link once the caps (media=video, encoding-name) appear.
+    gst_object_ref(pad);
+    d->pendingPads.append(pad);
+    d->onWebRtcPad(pad);
+}
+
+void WebRtcClientWorker::Impl::onWebRtcPad(GstPad* pad)
+{
+    if (!pad || !decodebin) return;
+    if (GST_PAD_DIRECTION(pad) != GST_PAD_SRC) return;
     GstCaps* caps = gst_pad_get_current_caps(pad);
+    if (!caps) return; // still waiting for caps
+    const GstStructure* st = gst_caps_get_structure(caps, 0);
+    const gchar* media = gst_structure_get_string(st, "media");
+    const gchar* encName = gst_structure_get_string(st, "encoding-name");
     bool isVideo = false;
-    if (caps) {
-        const GstStructure* s = gst_caps_get_structure(caps, 0);
-        const gchar* enc = gst_structure_get_string(s, "encoding-name");
-        if (enc) {
-            isVideo = (g_ascii_strcasecmp(enc, "H264") == 0
-                       || g_ascii_strcasecmp(enc, "VP8") == 0);
+    QString enc;
+    if (encName) {
+        const QString e = QString::fromLatin1(encName).toLower();
+        if (e == QLatin1String("h264") || e == QLatin1String("vp8") || e == QLatin1String("h265")) {
+            isVideo = true;
+            enc = e;
         }
-        gst_caps_unref(caps);
+    }
+    if (!isVideo && media && g_ascii_strcasecmp(media, "video") == 0) {
+        // video m-line but encoding-name not resolved yet: keep waiting
+        if (!encName) {
+            gst_caps_unref(caps);
+            return;
+        }
     }
     if (!isVideo) {
-        qCDebug(lcWebRtcClient) << "webrtc pad-added: ignoring non-video pad";
+        qCDebug(lcWebRtcClient) << "webrtc pad-added: ignoring non-video pad, media="
+                                << (media ? media : "") << "caps=" << gst_caps_to_string(caps);
+        gst_caps_unref(caps);
+        if (pendingPads.removeOne(pad)) gst_object_unref(pad);
         return;
     }
-    GstPad* sink = gst_element_get_static_pad(d->decodebin, "sink");
-    if (sink) {
-        if (!gst_pad_is_linked(sink)) {
-            const GstPadLinkReturn r = gst_pad_link(pad, sink);
-            qCInfo(lcWebRtcClient) << "Linked webrtc video pad to decodebin:" << r;
-        }
-        gst_object_unref(sink);
+    gst_caps_unref(caps);
+    if (linkVideoPad(pad, enc)) {
+        if (pendingPads.removeOne(pad)) gst_object_unref(pad);
     }
+}
+
+bool WebRtcClientWorker::Impl::linkVideoPad(GstPad* pad, const QString& enc)
+{
+    if (!pipeline || !decodebin || depay) return false;
+    const char* factory = enc == QLatin1String("vp8") ? "rtpvp8depay"
+                        : enc == QLatin1String("h265") ? "rtph265depay"
+                                                       : "rtph264depay";
+    GstElement* dep = gst_element_factory_make(factory, "depay");
+    GstElement* q = gst_element_factory_make("queue", "vqueue");
+    if (!dep || !q) {
+        qCWarning(lcWebRtcClient) << "WebRTC client: missing GStreamer element" << factory << "/ queue";
+        if (dep) gst_object_unref(dep);
+        if (q) gst_object_unref(q);
+        return true; // drop the pad; nothing to retry
+    }
+    g_object_set(q, "max-size-buffers", 4, "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0),
+                 "leaky", 2 /* downstream */, nullptr);
+    gst_bin_add_many(GST_BIN(pipeline), dep, q, nullptr);
+    gst_element_sync_state_with_parent(dep);
+    gst_element_sync_state_with_parent(q);
+
+    GstPad* dsink = gst_element_get_static_pad(dep, "sink");
+    const GstPadLinkReturn lr = dsink ? gst_pad_link(pad, dsink) : GST_PAD_LINK_REFUSED;
+    if (dsink) gst_object_unref(dsink);
+    const gboolean chainOk = gst_element_link_many(dep, q, decodebin, nullptr);
+    if (lr != GST_PAD_LINK_OK || !chainOk) {
+        qCWarning(lcWebRtcClient) << "WebRTC client: failed to link video pad" << factory
+                                  << "padLink=" << lr << "chain=" << chainOk;
+        return true; // drop the pad; nothing to retry
+    }
+    depay = dep;
+    vqueue = q;
+    encoding = enc;
+    qCInfo(lcWebRtcClient) << "WebRTC video pad linked:" << factory << "-> queue -> decodebin";
+    return true;
 }
 
 void WebRtcClientWorker::Impl::onDecodePadAdded(GstElement*, GstPad* pad, gpointer user)
@@ -589,6 +650,10 @@ void WebRtcClientWorker::start()
         QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
         while (g_main_context_iteration(d->ctx, FALSE)) {
         }
+        const QList<GstPad*> pendingSnapshot = d->pendingPads;
+        for (GstPad* p : pendingSnapshot) {
+            d->onWebRtcPad(p);
+        }
 
         const qint64 now = nowMs();
 
@@ -779,6 +844,10 @@ void WebRtcClientWorker::start()
         gst_object_unref(d->datachannel);
         d->datachannel = nullptr;
     }
+    for (GstPad* p : d->pendingPads) {
+        gst_object_unref(p);
+    }
+    d->pendingPads.clear();
     if (d->pipeline) {
         gst_element_set_state(d->pipeline, GST_STATE_NULL);
         gst_object_unref(d->pipeline);
@@ -789,6 +858,8 @@ void WebRtcClientWorker::start()
     d->conv = nullptr;
     d->capsfilter = nullptr;
     d->appsink = nullptr;
+    d->depay = nullptr;
+    d->vqueue = nullptr;
     if (d->ctxPushed) {
         g_main_context_pop_thread_default(d->ctx);
         d->ctxPushed = false;
