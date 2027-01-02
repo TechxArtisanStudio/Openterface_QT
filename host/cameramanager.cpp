@@ -988,16 +988,21 @@ bool CameraManager::isMediaFoundationBackend() const
 }
 #endif
 
-QImage CameraManager::getLatestOriginalFrame()
+QImage CameraManager::getLatestScreenFrame()
 {
     // Remote client session active: the remote peer's screen takes over the
-    // display and the capture/MCP tools must see it instead of the local target.
+    // display, so capture/MCP tools must see it instead of the local target.
     if (RemoteClientManager::instance().isConnected()) {
         QImage remoteFrame = RemoteClientManager::instance().latestFrame();
         if (!remoteFrame.isNull()) {
             return remoteFrame;
         }
     }
+    return getLatestOriginalFrame();
+}
+
+QImage CameraManager::getLatestOriginalFrame()
+{
 #ifdef Q_OS_WIN
     // Windows: FFmpeg keeps its own frame buffer; Media Foundation delivers
     // frames as QImage, so ask the handler that owns the capture session.
