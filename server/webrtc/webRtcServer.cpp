@@ -438,6 +438,14 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
     } else if (encoder == QLatin1String("v4l2h264enc")) {
         desc += QStringLiteral("! video/x-raw,format=NV12,width=%1,height=%2,framerate=%3/1 ")
                     .arg(cfg.width).arg(cfg.height).arg(fps);
+        // Keep the encoder's own v4l2 buffer pool private. Without a queue the
+        // ALLOCATION query from videoscale reaches v4l2h264enc while its pool is
+        // still inactive, so the encoder offers that pool to videoscale; when
+        // webrtcbin sends RECONFIGURE upstream on the first RTP caps, videoscale
+        // renegotiates and deactivates the shared pool, which flushes the
+        // encoder's input pool permanently (every later frame returns
+        // GST_FLOW_FLUSHING and the stream stalls after one frame).
+        desc += QStringLiteral("! queue leaky=downstream max-size-buffers=4 max-size-bytes=0 max-size-time=0 ");
         desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ")
                     .arg(qBound(25000, bps, 25000000));
         desc += QStringLiteral("! video/x-h264,profile=(string)high,level=(string)%1 ")
