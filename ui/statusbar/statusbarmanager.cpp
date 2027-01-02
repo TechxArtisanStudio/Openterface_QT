@@ -19,7 +19,7 @@ StatusBarManager::StatusBarManager(QStatusBar *statusBar, QObject *parent)
         m_messageThrottleActive = false;
         if (!m_pendingMessage.isEmpty()) {
             // Show the pending message if there's one waiting
-            statusMessageLabel->setText(m_pendingMessage);
+            statusMessageLabel->setFullText(m_pendingMessage);
             m_lastMessage = m_pendingMessage;
             m_pendingMessage.clear();
         }
@@ -63,9 +63,9 @@ void StatusBarManager::initStatusBar()
 
     QWidget *statusMessageContainer = new QWidget(m_statusBar);
     QHBoxLayout *statusMessageLayout = new QHBoxLayout(statusMessageContainer);
-    statusMessageLabel = new QLabel(m_statusBar);
+    statusMessageLabel = new ElidedLabel(m_statusBar);
 
-    statusMessageLayout->addWidget(statusMessageLabel);
+    statusMessageLayout->addWidget(statusMessageLabel, 1);
     m_statusBar->addWidget(statusMessageContainer);
 
     onLastKeyPressed("");
@@ -75,11 +75,11 @@ void StatusBarManager::initStatusBar()
 void StatusBarManager::factoryReset(bool isStarted)
 {
     if (isStarted) {
-        statusMessageLabel->setText("Factory Reset Started, it may take a few seconds...");
+        statusMessageLabel->setFullText("Factory Reset Started, it may take a few seconds...");
         statusMessageLabel->setStyleSheet("color: red;");
     }else {
-        statusMessageLabel->clear();
-        statusMessageLabel->setText("Factory Reset Ended");
+        statusMessageLabel->setFullText(QString());
+        statusMessageLabel->setFullText("Factory Reset Ended");
         statusMessageLabel->setStyleSheet("color: green;");
     }
 }
@@ -87,14 +87,14 @@ void StatusBarManager::factoryReset(bool isStarted)
 void StatusBarManager::serialPortReset(bool isStarted)
 {
     if (isStarted) {
-        statusMessageLabel->clear();
-        statusMessageLabel->setText("Serial Port Reset Started");
+        statusMessageLabel->setFullText(QString());
+        statusMessageLabel->setFullText("Serial Port Reset Started");
         statusMessageLabel->setStyleSheet("color: red;");
     }else {
-        statusMessageLabel->clear();
-        statusMessageLabel->setText("Serial Port Reset Ended");
+        statusMessageLabel->setFullText(QString());
+        statusMessageLabel->setFullText("Serial Port Reset Ended");
         statusMessageLabel->setStyleSheet("color: green;");
-        QTimer::singleShot(1000, statusMessageLabel, &QLabel::clear);
+        QTimer::singleShot(1000, this, [this]() { statusMessageLabel->setFullText(QString()); });
     }
 }
 
@@ -112,15 +112,15 @@ void StatusBarManager::showThrottledMessage(const QString& message, const QStrin
     }
     
     // Show the message immediately
-    statusMessageLabel->clear();
-    statusMessageLabel->setText(message);
+    statusMessageLabel->setFullText(QString());
+    statusMessageLabel->setFullText(message);
     statusMessageLabel->setStyleSheet(style);
     m_lastMessage = message;
     m_messageThrottleActive = true;
     
     // Clear after duration and allow new messages
     QTimer::singleShot(duration, this, [this]() {
-        statusMessageLabel->clear();
+        statusMessageLabel->setFullText(QString());
         m_messageThrottleActive = false;
         m_lastMessage.clear();
     });

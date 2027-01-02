@@ -237,9 +237,9 @@ void WindowLayoutCoordinator::checkInitSize()
     QScreen *currentScreen = m_mainWindow->screen();
     m_systemScaleFactor = currentScreen->devicePixelRatio();
     
-    // Get screen geometry
-    QRect screenGeometry = currentScreen->geometry();
-    int screenHeight = screenGeometry.height();
+    // Get usable screen geometry
+    QRect availableGeometry = currentScreen->availableGeometry();
+    int screenHeight = availableGeometry.height();
     int titleBarHeight = m_mainWindow->frameGeometry().height() - m_mainWindow->geometry().height();
     int menuBarHeight = m_menuBar->height();
     int statusBarHeight = m_statusBar->height();
@@ -247,6 +247,8 @@ void WindowLayoutCoordinator::checkInitSize()
 
     int windowHeight = int(screenHeight / 3 * 2);
     int windowWidth = int(windowHeight / 9 * 16) + height;
+    windowWidth = qMin(windowWidth, availableGeometry.width());
+    windowHeight = qMin(windowHeight, availableGeometry.height());
 
     // Set window size to 2/3 of screen size with 16:9 aspect ratio
     m_mainWindow->resize(windowWidth, windowHeight);

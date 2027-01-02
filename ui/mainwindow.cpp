@@ -2309,11 +2309,23 @@ void MainWindow::onVideoSettingsChanged() {
         newWidth = static_cast<int>(newWidth / 1.2);
         newHeight = static_cast<int>(newHeight / 1.2);
     }
+
+    // Never request a window larger than the usable screen area. Without this
+    // clamp Qt keeps the (possibly larger) minimum size hint and the window can
+    // extend past the screen edge, pushing the centered video and its left
+    // letterbox bar into the visible area.
+    const int maxWidth = qMax(1, availableGeometry.width());
+    const int maxHeight = qMax(1, availableGeometry.height());
+    newWidth = qBound(1, newWidth, maxWidth);
+    newHeight = qBound(1, newHeight, maxHeight);
     resize(newWidth, newHeight);
 
-    // Optionally, you might want to center the window on the screen
-    int x = (availableGeometry.width() - this->width()) / 2;
-    int y = (availableGeometry.height() - this->height()) / 2;
+    // Center within the usable screen area, but keep the visible part on screen
+    // if the minimum size still exceeds the requested size.
+    const int actualWidth = qMin(this->width(), maxWidth);
+    const int actualHeight = qMin(this->height(), maxHeight);
+    int x = availableGeometry.x() + qMax(0, (availableGeometry.width() - actualWidth) / 2);
+    int y = availableGeometry.y() + qMax(0, (availableGeometry.height() - actualHeight) / 2);
     move(x, y);
     double screenRatio =  GlobalSetting::instance().getScreenRatio();
     if (captureAspectRatio != screenRatio) configScreenScale();
