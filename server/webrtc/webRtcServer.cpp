@@ -438,14 +438,6 @@ QString buildChainDescription(const WebRtcServerConfig& cfg, const QString& code
     } else if (encoder == QLatin1String("v4l2h264enc")) {
         desc += QStringLiteral("! video/x-raw,format=NV12,width=%1,height=%2,framerate=%3/1 ")
                     .arg(cfg.width).arg(cfg.height).arg(fps);
-        // Keep the encoder's own v4l2 buffer pool private. Without a queue the
-        // ALLOCATION query from videoscale reaches v4l2h264enc while its pool is
-        // still inactive, so the encoder offers that pool to videoscale; when
-        // webrtcbin sends RECONFIGURE upstream on the first RTP caps, videoscale
-        // renegotiates and deactivates the shared pool, which flushes the
-        // encoder's input pool permanently (every later frame returns
-        // GST_FLOW_FLUSHING and the stream stalls after one frame).
-        desc += QStringLiteral("! queue leaky=downstream max-size-buffers=4 max-size-bytes=0 max-size-time=0 ");
         desc += QStringLiteral("! v4l2h264enc extra-controls=\"controls,video_bitrate=(int)%1\" ")
                     .arg(qBound(25000, bps, 25000000));
         desc += QStringLiteral("! video/x-h264,profile=(string)high,level=(string)%1 ")
@@ -937,6 +929,44 @@ void WebRtcServer::stopGstPipeline()
     g.codec.clear();
 }
 
+// webrtcbin sends RECONFIGURE upstream when it sees the first RTP caps. If
+// that event is forwarded into the raw-video elements, videoscale renegotiates
+// and redoes buffer pool allocation: it deactivates the pool it adopted from
+// v4l2h264enc (the encoder offers its own pool to upstream while that pool is
+// still inactive). Deactivating the encoder's input pool puts it into the
+// flushing state for good, so every later frame returns GST_FLOW_FLUSHING and
+// the stream stalls after the first frame. The raw-video caps are fixed by the
+// capsfilter in front of the encoder, so the encoder never has to renegotiate
+// its upstream side; drop RECONFIGURE before it reaches the encoder.
+static GstPadProbeReturn dropReconfigureUpstreamProbe(GstPad*, GstPadProbeInfo* info, gpointer)
+{
+    GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (event && GST_EVENT_TYPE(event) == GST_EVENT_RECONFIGURE) {
+        return GST_PAD_PROBE_DROP;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+static GstElement* findElementByFactory(GstBin* bin, const char* factoryName)
+{
+    GstElement* found = nullptr;
+    GstIterator* it = gst_bin_iterate_elements(bin);
+    GValue item = G_VALUE_INIT;
+    while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+        GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
+        GstElementFactory* factory = gst_element_get_factory(elem);
+        if (factory && g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), factoryName) == 0) {
+            found = GST_ELEMENT(gst_object_ref(elem));
+            g_value_reset(&item);
+            break;
+        }
+        g_value_reset(&item);
+    }
+    g_value_unset(&item);
+    gst_iterator_free(it);
+    return found;
+}
+
 bool WebRtcServer::buildGstPipeline(const QString& codec, int payloadType, int videoMline)
 {
     WebRtcGstState& g = d->gst;
@@ -974,6 +1004,18 @@ bool WebRtcServer::buildGstPipeline(const QString& codec, int payloadType, int v
                                 .arg(enc, err ? QString::fromUtf8(err->message) : QStringLiteral("?")));
             if (err) g_error_free(err);
             continue;
+        }
+        if (enc == QLatin1String("v4l2h264enc")) {
+            GstElement* encElem = findElementByFactory(GST_BIN(chain), "v4l2h264enc");
+            if (encElem) {
+                GstPad* encSrc = gst_element_get_static_pad(encElem, "src");
+                if (encSrc) {
+                    gst_pad_add_probe(encSrc, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM,
+                                      dropReconfigureUpstreamProbe, nullptr, nullptr);
+                    gst_object_unref(encSrc);
+                }
+                gst_object_unref(encElem);
+            }
         }
         GstElement* pipeline = gst_pipeline_new("webrtc-pipeline");
         GstElement* webrtc = gst_element_factory_make("webrtcbin", "webrtc");
