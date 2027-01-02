@@ -22,10 +22,10 @@
 
 #include "rdclientworker.h"
 
-#include "rdCrypto.h"
-#include "rdMessages.h"
-#include "rdProtobuf.h"
-#include "rdTransport.h"
+#include "../rustdesk/rdCrypto.h"
+#include "../rustdesk/rdMessages.h"
+#include "../rustdesk/rdProtobuf.h"
+#include "../rustdesk/rdTransport.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
