@@ -855,9 +855,13 @@ QImage FFmpegFrameProcessor::DecodeMJPEGWithV4l2(AVPacket* packet)
                 const double inFps = inputs * 1000.0 / static_cast<double>(elapsed);
                 // Judge the hardware against the stream it actually has to
                 // sustain, not against a fixed number: keep v4l2m2m only if it
-                // delivers at least 90% of the input frame rate (otherwise the
-                // capture loop visibly drops frames and latency grows).
-                if (hwFps < inFps * 0.9) {
+                // delivers essentially the input frame rate (>= 90% of it,
+                // otherwise the capture loop visibly drops frames and latency
+                // grows). One frame is allowed to still be in flight in the
+                // VPU pipeline at the end of the window, which matters for
+                // low frame rate streams.
+                const bool keepsUp = (m_hwDecProbeFrames + 1) >= static_cast<int>(inputs * 0.9);
+                if (!keepsUp) {
                     int jw = 0, jh = 0;
                     const bool haveSize = PiV4l2MjpegDecoder::parseJpegSize(packet->data, packet->size, &jw, &jh);
                     rejectSlow(QStringLiteral("v4l2m2m %1 fps vs %2 fps input%3")
