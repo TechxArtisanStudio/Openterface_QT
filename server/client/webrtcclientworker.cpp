@@ -131,6 +131,8 @@ struct WebRtcClientWorker::Impl {
     QSet<QString> addedRemoteIce;
 
     static void onOfferPromise(GstPromise* pr, gpointer user);
+    static bool setDescription(GstElement* webrtc, const QByteArray& sdp, gint type,
+                               GstPromiseChangeFunc cb, Impl* impl);
     static void onLocalDescPromise(GstPromise* pr, gpointer user);
     static void onRemoteDescPromise(GstPromise* pr, gpointer user);
     static void onIceCandidate(GstElement* webrtc, guint mline, gchar* cand, gpointer user);
@@ -257,8 +259,10 @@ bool extractPromiseSdp(GstPromise* pr, const char* field, QByteArray* out)
     return true;
 }
 
-bool setWebRtcDescription(GstElement* webrtc, const QByteArray& sdp, gint type,
-                          GstPromiseChangeFunc cb, Impl* impl)
+} // namespace
+
+bool WebRtcClientWorker::Impl::setDescription(GstElement* webrtc, const QByteArray& sdp, gint type,
+                                               GstPromiseChangeFunc cb, Impl* impl)
 {
     GstSDPMessage* msg = nullptr;
     gst_sdp_message_new(&msg);
@@ -278,8 +282,6 @@ bool setWebRtcDescription(GstElement* webrtc, const QByteArray& sdp, gint type,
     gst_sdp_message_free(msg);
     return true;
 }
-
-} // namespace
 
 void WebRtcClientWorker::Impl::onOfferPromise(GstPromise* pr, gpointer user)
 {
@@ -612,8 +614,8 @@ void WebRtcClientWorker::start()
             if (d->offerFailed) {
                 d->fail(QStringLiteral("WebRTC: create-offer failed"));
             } else if (d->offerReady) {
-                if (!setWebRtcDescription(d->webrtc, d->offerSdp, kSdpOffer,
-                                          Impl::onLocalDescPromise, d.get())) {
+                if (!Impl::setDescription(d->webrtc, d->offerSdp, kSdpOffer,
+                                             Impl::onLocalDescPromise, d.get())) {
                     d->fail(QStringLiteral("WebRTC: unable to parse local offer SDP"));
                 } else {
                     d->phase = Impl::Phase::SettingLocal;
@@ -695,8 +697,8 @@ void WebRtcClientWorker::start()
                                 d->deferredRemoteIce.append(Impl::Ice{
                                     co.value(QStringLiteral("sdpMLineIndex")).toInt(0), cand});
                             }
-                            if (!setWebRtcDescription(d->webrtc, d->answerSdp, kSdpAnswer,
-                                                      Impl::onRemoteDescPromise, d.get())) {
+                            if (!Impl::setDescription(d->webrtc, d->answerSdp, kSdpAnswer,
+                                                         Impl::onRemoteDescPromise, d.get())) {
                                 d->fail(QStringLiteral("WebRTC: unable to parse answer SDP"));
                             } else {
                                 qCInfo(lcWebRtcClient) << "WebRTC answer received";
