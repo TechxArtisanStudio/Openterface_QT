@@ -185,6 +185,11 @@ private:
     // Direct FFmpeg mode support
     bool m_directFFmpegMode;
     bool m_remoteClientMode = false;
+    // Latest frame received from a remote client session, painted directly in
+    // paintEvent (letterboxed fit into the viewport) instead of going through
+    // the QGraphicsScene pixmap pipeline.
+    QImage m_remoteFrame;
+    QRectF remoteFrameTargetRect() const;
     QSize m_lastViewportSize;
     bool m_frameIsViewportSized;
 
