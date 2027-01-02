@@ -81,7 +81,7 @@ public:
      *   "software" - TurboJPEG / FFmpeg software decode only.
      */
     void SetMjpegDecoderMode(const QString& mode);
-    QString mjpegDecoderMode() const { return m_mjpegMode; }
+    QString mjpegDecoderMode() const;
     QString mjpegDecoderStatus() const;
     
 #ifdef HAVE_LIBJPEG_TURBO
@@ -156,7 +156,10 @@ private:
     // Thread control
     bool stop_requested_;
 
-    // Pi hardware MJPEG decoder state
+    // Pi hardware MJPEG decoder state. The mode can be changed at runtime from
+    // the GUI/MCP thread while the capture thread is decoding, so everything
+    // below is guarded by m_mjpegMutex.
+    mutable QMutex m_mjpegMutex;
     QString m_mjpegMode = QStringLiteral("auto");
     std::unique_ptr<PiV4l2MjpegDecoder> m_hwDec;
     bool m_hwDecDisabled = false;   // permanently disabled after an error / slow probe

@@ -665,6 +665,7 @@ QImage FFmpegFrameProcessor::DecodeMJPEGWithTurboJPEG(AVPacket* packet, const QS
 
 void FFmpegFrameProcessor::SetMjpegDecoderMode(const QString& mode)
 {
+    QMutexLocker locker(&m_mjpegMutex);
     const QString m = mode.trimmed().toLower();
     const QString norm = (m == QLatin1String("v4l2m2m") || m == QLatin1String("hardware"))
         ? QStringLiteral("v4l2m2m")
@@ -685,8 +686,15 @@ void FFmpegFrameProcessor::SetMjpegDecoderMode(const QString& mode)
     qCInfo(log_ffmpeg_backend) << "MJPEG decoder mode set to:" << norm;
 }
 
+QString FFmpegFrameProcessor::mjpegDecoderMode() const
+{
+    QMutexLocker locker(&m_mjpegMutex);
+    return m_mjpegMode;
+}
+
 QString FFmpegFrameProcessor::mjpegDecoderStatus() const
 {
+    QMutexLocker locker(&m_mjpegMutex);
     if (m_mjpegMode == QLatin1String("software")) {
         return QStringLiteral("software (TurboJPEG)");
     }
@@ -705,6 +713,9 @@ QImage FFmpegFrameProcessor::DecodeMJPEGWithV4l2(AVPacket* packet)
     if (!packet || !packet->data || packet->size <= 0) {
         return QImage();
     }
+    // Serialise against SetMjpegDecoderMode()/mjpegDecoderStatus() on other
+    // threads: the decoder object can be closed and replaced at any time.
+    QMutexLocker locker(&m_mjpegMutex);
     if (m_mjpegMode == QLatin1String("software") || m_hwDecDisabled) {
         return QImage();
     }
