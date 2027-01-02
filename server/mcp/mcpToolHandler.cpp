@@ -2238,7 +2238,11 @@ QJsonObject McpToolHandler::toolServerStart(const QJsonObject& args)
         // SSE server's default port. When no explicit port was requested and the saved
         // port is already taken (typically by MCP itself), move to the next free port
         // so "server_start all" works without the caller knowing about the conflict.
-        if (!explicitPort && !tcpPortAvailable(static_cast<quint16>(port))) {
+        // A restart of our own running server is not a conflict: its listener stays
+        // open until start() stops it, so keep the current port in that case.
+        const bool ownPort = m_webRtcServer->isRunning()
+                             && static_cast<int>(m_webRtcServer->port()) == port;
+        if (!explicitPort && !ownPort && !tcpPortAvailable(static_cast<quint16>(port))) {
             const int fallback = nextAvailableTcpPort(qMax(port + 1, 8090));
             if (fallback > 0) {
                 qWarning() << "MCP server_start: WebRTC port" << port << "is in use, using"
