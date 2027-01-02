@@ -50,6 +50,7 @@ public:
     bool connectTo(const QString &type, const QString &host, quint16 port,
                    const QString &password, const QString &token = QString());
     bool connectToVnc(const QString &host, quint16 port, const QString &password);
+    bool connectToWebRtc(const QString &host, quint16 port, const QString &token);
     void disconnectSession();
 
     bool isConnected() const;

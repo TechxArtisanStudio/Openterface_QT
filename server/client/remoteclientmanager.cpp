@@ -22,6 +22,7 @@
 
 #include "remoteclientmanager.h"
 #include "vncclientsession.h"
+#include "webrtclientsession.h"
 
 #include <QLoggingCategory>
 #include <QMutexLocker>
@@ -80,7 +81,6 @@ void RemoteClientManager::destroySession()
 bool RemoteClientManager::connectTo(const QString &type, const QString &host, quint16 port,
                                     const QString &password, const QString &token)
 {
-    Q_UNUSED(token);
     const QString t = type.trimmed().toLower();
     if (host.trimmed().isEmpty()) {
         emit errorOccurred(QStringLiteral("Remote host is empty"));
@@ -89,6 +89,9 @@ bool RemoteClientManager::connectTo(const QString &type, const QString &host, qu
     if (port == 0) port = defaultPort(t);
     if (t == QLatin1String("vnc")) {
         return connectToVnc(host.trimmed(), port, password);
+    }
+    if (t == QLatin1String("webrtc")) {
+        return connectToWebRtc(host.trimmed(), port, token);
     }
     emit errorOccurred(QStringLiteral("Client type '%1' is not implemented yet").arg(t));
     return false;
@@ -103,6 +106,30 @@ bool RemoteClientManager::connectToVnc(const QString &host, quint16 port, const 
     m_lastButtons = 0;
 
     auto *session = new VncClientSession(host, port, password, this);
+    m_session = session;
+    connect(session, &RemoteClientSession::stateChanged,
+            this, &RemoteClientManager::onSessionStateChanged);
+    connect(session, &RemoteClientSession::frameReady,
+            this, &RemoteClientManager::onSessionFrame);
+    connect(session, &RemoteClientSession::errorOccurred,
+            this, &RemoteClientManager::errorOccurred);
+    connect(session, &RemoteClientSession::statusTextChanged,
+            this, &RemoteClientManager::statusTextChanged);
+
+    emit sessionChanged();
+    session->start();
+    return true;
+}
+
+bool RemoteClientManager::connectToWebRtc(const QString &host, quint16 port, const QString &token)
+{
+    destroySession();
+    clearFrame();
+    m_lastX = 2048;
+    m_lastY = 2048;
+    m_lastButtons = 0;
+
+    auto *session = new WebRtcClientSession(host, port, token, this);
     m_session = session;
     connect(session, &RemoteClientSession::stateChanged,
             this, &RemoteClientManager::onSessionStateChanged);
