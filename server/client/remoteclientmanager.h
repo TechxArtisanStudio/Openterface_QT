@@ -51,6 +51,7 @@ public:
                    const QString &password, const QString &token = QString());
     bool connectToVnc(const QString &host, quint16 port, const QString &password);
     bool connectToWebRtc(const QString &host, quint16 port, const QString &token);
+    bool connectToRustDesk(const QString &host, quint16 port, const QString &password);
     void disconnectSession();
 
     bool isConnected() const;

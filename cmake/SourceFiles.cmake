@@ -203,6 +203,8 @@ set(SERVER_SOURCES
     server/client/vncclientsession.cpp server/client/vncclientsession.h
     server/client/webrtcclientworker.cpp server/client/webrtcclientworker.h
     server/client/webrtclientsession.cpp server/client/webrtclientsession.h
+    server/client/rdclientworker.cpp server/client/rdclientworker.h
+    server/client/rdclientsession.cpp server/client/rdclientsession.h
 )
 
 # Target sources

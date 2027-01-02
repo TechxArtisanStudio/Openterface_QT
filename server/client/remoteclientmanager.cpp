@@ -23,6 +23,7 @@
 #include "remoteclientmanager.h"
 #include "vncclientsession.h"
 #include "webrtclientsession.h"
+#include "rdclientsession.h"
 
 #include <QLoggingCategory>
 #include <QMutexLocker>
@@ -93,6 +94,9 @@ bool RemoteClientManager::connectTo(const QString &type, const QString &host, qu
     if (t == QLatin1String("webrtc")) {
         return connectToWebRtc(host.trimmed(), port, token);
     }
+    if (t == QLatin1String("rustdesk")) {
+        return connectToRustDesk(host.trimmed(), port, password);
+    }
     emit errorOccurred(QStringLiteral("Client type '%1' is not implemented yet").arg(t));
     return false;
 }
@@ -130,6 +134,30 @@ bool RemoteClientManager::connectToWebRtc(const QString &host, quint16 port, con
     m_lastButtons = 0;
 
     auto *session = new WebRtcClientSession(host, port, token, this);
+    m_session = session;
+    connect(session, &RemoteClientSession::stateChanged,
+            this, &RemoteClientManager::onSessionStateChanged);
+    connect(session, &RemoteClientSession::frameReady,
+            this, &RemoteClientManager::onSessionFrame);
+    connect(session, &RemoteClientSession::errorOccurred,
+            this, &RemoteClientManager::errorOccurred);
+    connect(session, &RemoteClientSession::statusTextChanged,
+            this, &RemoteClientManager::statusTextChanged);
+
+    emit sessionChanged();
+    session->start();
+    return true;
+}
+
+bool RemoteClientManager::connectToRustDesk(const QString &host, quint16 port, const QString &password)
+{
+    destroySession();
+    clearFrame();
+    m_lastX = 2048;
+    m_lastY = 2048;
+    m_lastButtons = 0;
+
+    auto *session = new RdClientSession(host, port, password, this);
     m_session = session;
     connect(session, &RemoteClientSession::stateChanged,
             this, &RemoteClientManager::onSessionStateChanged);
