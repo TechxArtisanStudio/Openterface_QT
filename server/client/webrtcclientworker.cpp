@@ -77,6 +77,26 @@ constexpr qint64 kOfferDelayMs = 150;
 constexpr qint64 kSignalingTimeoutMs = 20000;
 constexpr qint64 kConnectTimeoutMs = 25000;
 
+#ifdef HAVE_GSTREAMER
+// GStreamer >= 1.26 regression in webrtcbin: when a remote answer is applied,
+// _create_and_associate_transceivers_from_sdp() already assigns the
+// transceiver's current-direction (gstwebrtcbin.c: trans->current_direction =
+// direction). For an offerer, _update_transceiver_from_sdp_media() then sees
+// new_dir == prev_dir and skips the block that creates the receive src pad,
+// so pad-added never fires and no video is ever delivered. Our own offer is
+// a=recvonly, so feeding webrtcbin an answer that says a=sendrecv instead of
+// the server's a=sendonly leaves the negotiated direction at recvonly while
+// making prev_dir (sendrecv) differ from new_dir (recvonly), which restores
+// create of the receive pad on every GStreamer version.
+QByteArray adjustAnswerSdpForReceive(const QByteArray& sdp)
+{
+    QByteArray out = sdp;
+    out.replace("\r\na=sendonly\r\n", "\r\na=sendrecv\r\n");
+    out.replace("\na=sendonly\n", "\na=sendrecv\n");
+    return out;
+}
+#endif
+
 } // namespace
 
 struct WebRtcClientWorker::Impl {
@@ -822,7 +842,9 @@ void WebRtcClientWorker::start()
                         if (d->phase == Impl::Phase::WaitingAnswer
                             && jo.value(QStringLiteral("type")).toString() == QLatin1String("answer")
                             && !jo.value(QStringLiteral("sdp")).toString().isEmpty()) {
-                            d->answerSdp = jo.value(QStringLiteral("sdp")).toString().toUtf8();
+                            const QByteArray rawAnswer =
+                                jo.value(QStringLiteral("sdp")).toString().toUtf8();
+                            d->answerSdp = adjustAnswerSdpForReceive(rawAnswer);
                             d->deferredRemoteIce.clear();
                             for (const QJsonValue& v : jo.value(QStringLiteral("candidates")).toArray()) {
                                 const QJsonObject co = v.toObject();
