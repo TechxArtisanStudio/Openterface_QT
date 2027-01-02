@@ -68,6 +68,9 @@ public:
      */
     Result submit(const uchar* jpeg, int size, QImage& outFrame, quint64* newFrames = nullptr);
 
+    /** Parse the frame dimensions from a JPEG header (SOF marker). */
+    static bool parseJpegSize(const uchar* data, int size, int* w, int* h);
+
     quint64 framesDecoded() const { return m_decoded; }
     QSize frameSize() const { return QSize(m_frameW, m_frameH); }
 
@@ -75,7 +78,6 @@ private:
     bool configure(int width, int height);
     void releaseBuffers();
     void drain(int* decodedCount);
-    static bool parseJpegSize(const uchar* data, int size, int* w, int* h);
 
     int m_fd = -1;
     QString m_device;

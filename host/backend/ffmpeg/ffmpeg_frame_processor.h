@@ -74,9 +74,12 @@ public:
 
     /**
      * MJPEG decoder selection:
-     *   "auto"     - try the Raspberry Pi hardware decoder (V4L2 M2M,
-     *                /dev/video10) and keep it only if it keeps up with the
-     *                stream; otherwise transparently use TurboJPEG.
+     *   "auto"     - probe the Raspberry Pi hardware decoder (V4L2 M2M,
+     *                /dev/video10) and keep it only while it keeps up with the
+     *                actual input frame rate (>= 90% of it); otherwise
+     *                transparently use TurboJPEG. The probe runs again when
+     *                the stream geometry changes or capture is restarted, so
+     *                e.g. 1080p falls back to TurboJPEG while 720p uses the VPU.
      *   "v4l2m2m"  - always use the hardware decoder when available.
      *   "software" - TurboJPEG / FFmpeg software decode only.
      */
@@ -112,6 +115,7 @@ private:
     // Raspberry Pi hardware MJPEG decode (V4L2 M2M). Returns a null image when
     // the hardware path is disabled, unavailable, or still warming up.
     QImage DecodeMJPEGWithV4l2(AVPacket* packet);
+    void ResetMjpegProbeLocked();   // caller must hold m_mjpegMutex
     
     // Frame dropping logic
     bool ShouldDropFrame(bool is_recording);
@@ -162,11 +166,16 @@ private:
     mutable QMutex m_mjpegMutex;
     QString m_mjpegMode = QStringLiteral("auto");
     std::unique_ptr<PiV4l2MjpegDecoder> m_hwDec;
-    bool m_hwDecDisabled = false;   // permanently disabled after an error / slow probe
+    bool m_hwDecDisabled = false;      // disabled after an error, or by the auto probe
+    bool m_hwDecRejectedSlow = false;  // auto: disabled because v4l2m2m could not keep up
+    QSize m_hwDecProbeSize;            // stream size the current probe/decision applies to
+    QString m_hwDecRejectReason;       // human-readable reason when v4l2m2m is not used
     bool m_hwDecProbeDone = false;
-    bool m_hwDecProbeStarted = false;
+    bool m_hwDecProbeStarted = false;  // first frame produced; measuring throughput now
     QElapsedTimer m_hwDecProbeTimer;
-    int m_hwDecProbeFrames = 0;
+    int m_hwDecProbeFrames = 0;        // hardware frames produced in the probe window
+    int m_hwDecProbeInputs = 0;        // input frames submitted while probing
+    int m_hwDecProbeInputBase = 0;     // input count at the start of the measuring window
     QImage m_hwDecLastFrame;
 
 #ifdef HAVE_LIBJPEG_TURBO
