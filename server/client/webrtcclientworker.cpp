@@ -136,6 +136,7 @@ struct WebRtcClientWorker::Impl {
     GstElement* appsink = nullptr;
     GstElement* depay = nullptr;
     GstElement* vqueue = nullptr;
+    GstBus* bus = nullptr;
     // pad-added is emitted from the GStreamer streaming thread that first
     // receives RTP, so the pending queue is guarded by padsMutex and drained
     // from the worker loop.
@@ -175,7 +176,6 @@ struct WebRtcClientWorker::Impl {
 
     void pushSample(GstSample* sample);
     void onWebRtcPad(GstPad* pad);
-    bool linkVideoPad(GstPad* pad, const QString& enc);
 #endif
 };
 
@@ -410,49 +410,31 @@ void WebRtcClientWorker::Impl::onPadAdded(GstElement*, GstPad* pad, gpointer use
 
 void WebRtcClientWorker::Impl::onWebRtcPad(GstPad* pad)
 {
-    if (!pad || !decodebin) return;
+    if (!pad || !decodebin || !depay) return;
     if (GST_PAD_DIRECTION(pad) != GST_PAD_SRC) return;
-    // The negotiated caps are the best source of truth; before negotiation
-    // completes fall back to the pad's allowed caps (derived from the SDP) so
-    // the pad can be linked without waiting for RTP to flow.
     GstCaps* caps = gst_pad_get_current_caps(pad);
     const bool current = caps != nullptr;
     if (!caps) caps = gst_pad_query_caps(pad, nullptr);
     if (!caps) return; // still waiting for caps
     bool isVideo = false;
-    bool sawVideoMedia = false;
-    QString enc;
+    bool unresolvedAny = false;
     const guint n = gst_caps_get_size(caps);
     for (guint i = 0; i < n; ++i) {
         const GstStructure* st = gst_caps_get_structure(caps, i);
+        if (gst_structure_has_name(st, "ANY")) unresolvedAny = true;
         const gchar* media = gst_structure_get_string(st, "media");
         const gchar* encName = gst_structure_get_string(st, "encoding-name");
-        if (media && g_ascii_strcasecmp(media, "video") == 0) sawVideoMedia = true;
-        if (encName) {
-            const QString e = QString::fromLatin1(encName).toLower();
-            if (e == QLatin1String("h264") || e == QLatin1String("vp8") || e == QLatin1String("h265")) {
-                isVideo = true;
-                enc = e;
-                break;
-            }
-        }
+        if (media && g_ascii_strcasecmp(media, "video") == 0) isVideo = true;
+        if (encName && g_ascii_strcasecmp(encName, "H264") == 0) isVideo = true;
     }
-    if (!isVideo && sawVideoMedia) {
-        // media=video but no encoding-name yet; we only offer H.264 video.
-        enc = QStringLiteral("h264");
-        isVideo = true;
-    }
-    const bool unresolvedAny = (n > 0
-        && gst_structure_has_name(gst_caps_get_structure(caps, 0), "ANY"));
     if (!isVideo && unresolvedAny) {
-        // Allowed caps are still unresolved (ANY); we only ever offer a single
+        // Allowed caps are still unresolved (ANY): we only offer a single
         // H.264 video m-line, so after a short grace period treat this src pad
         // as that video pad.
         if (!current && nowMs() - phaseStartMs <= 1500) {
             gst_caps_unref(caps);
             return; // keep the pad pending and retry
         }
-        enc = QStringLiteral("h264");
         isVideo = true;
         qCInfo(lcWebRtcClient) << "webrtc pad-added: assuming H.264 video pad for unresolved pad"
                                << gst_pad_get_name(pad);
@@ -474,77 +456,59 @@ void WebRtcClientWorker::Impl::onWebRtcPad(GstPad* pad)
         return;
     }
     gst_caps_unref(caps);
-    if (linkVideoPad(pad, enc)) {
-        bool removed = false;
-        {
-            QMutexLocker lock(&padsMutex);
-            removed = pendingPads.removeOne(pad);
-        }
-        if (removed) gst_object_unref(pad);
+    // The decode chain (rtph264depay ! queue ! decodebin ! videoconvert) is
+    // already linked and playing; only the webrtcbin src pad is dynamic.
+    GstPad* sink = gst_element_get_static_pad(depay, "sink");
+    GstPadLinkReturn lr = GST_PAD_LINK_OK;
+    if (!sink) {
+        lr = GST_PAD_LINK_REFUSED;
+    } else if (!gst_pad_is_linked(sink)) {
+        lr = gst_pad_link(pad, sink);
     }
-}
-
-bool WebRtcClientWorker::Impl::linkVideoPad(GstPad* pad, const QString& enc)
-{
-    if (!pipeline || !decodebin) return true;
-    if (depay) {
-        qCInfo(lcWebRtcClient) << "webrtc video pad already linked; dropping extra pad"
-                               << gst_pad_get_name(pad);
-        return true;
+    if (sink) gst_object_unref(sink);
+    if (lr != GST_PAD_LINK_OK) {
+        qCWarning(lcWebRtcClient) << "WebRTC client: failed to link video pad to rtph264depay"
+                                  << lr;
+    } else {
+        qCInfo(lcWebRtcClient) << "WebRTC video pad linked: webrtc src_0 -> rtph264depay";
     }
-    const char* factory = enc == QLatin1String("vp8") ? "rtpvp8depay"
-                        : enc == QLatin1String("h265") ? "rtph265depay"
-                                                       : "rtph264depay";
-    GstElement* dep = gst_element_factory_make(factory, "depay");
-    GstElement* q = gst_element_factory_make("queue", "vqueue");
-    if (!dep || !q) {
-        qCWarning(lcWebRtcClient) << "WebRTC client: missing GStreamer element" << factory << "/ queue";
-        if (dep) gst_object_unref(dep);
-        if (q) gst_object_unref(q);
-        return true; // drop the pad; nothing to retry
+    bool removed = false;
+    {
+        QMutexLocker lock(&padsMutex);
+        removed = pendingPads.removeOne(pad);
     }
-    g_object_set(q, "max-size-buffers", 4, "max-size-bytes", 0, "max-size-time", static_cast<guint64>(0),
-                 "leaky", 2 /* downstream */, nullptr);
-    gst_bin_add_many(GST_BIN(pipeline), dep, q, nullptr);
-    gst_element_sync_state_with_parent(dep);
-    gst_element_sync_state_with_parent(q);
-
-    GstPad* dsink = gst_element_get_static_pad(dep, "sink");
-    const GstPadLinkReturn lr = dsink ? gst_pad_link(pad, dsink) : GST_PAD_LINK_REFUSED;
-    if (dsink) gst_object_unref(dsink);
-    const gboolean chainOk = gst_element_link_many(dep, q, decodebin, nullptr);
-    if (lr != GST_PAD_LINK_OK || !chainOk) {
-        qCWarning(lcWebRtcClient) << "WebRTC client: failed to link video pad" << factory
-                                  << "padLink=" << lr << "chain=" << chainOk;
-        return true; // drop the pad; nothing to retry
-    }
-    depay = dep;
-    vqueue = q;
-    encoding = enc;
-    qCInfo(lcWebRtcClient) << "WebRTC video pad linked:" << factory << "-> queue -> decodebin";
-    return true;
+    if (removed) gst_object_unref(pad);
 }
 
 void WebRtcClientWorker::Impl::onDecodePadAdded(GstElement*, GstPad* pad, gpointer user)
 {
     auto* d = static_cast<Impl*>(user);
-    if (!d->conv) return;
+    if (!d || !d->conv) return;
     GstCaps* caps = gst_pad_get_current_caps(pad);
+    if (!caps) caps = gst_pad_query_caps(pad, nullptr);
+    gchar* capStr = caps ? gst_caps_to_string(caps) : nullptr;
+    bool rawVideo = true;
     if (caps) {
-        const GstStructure* s = gst_caps_get_structure(caps, 0);
-        const gchar* name = gst_structure_get_name(s);
-        const bool isRawVideo = name && g_str_has_prefix(name, "video/x-raw");
-        gst_caps_unref(caps);
-        if (!isRawVideo) return;
+        const gchar* name = gst_structure_get_name(gst_caps_get_structure(caps, 0));
+        rawVideo = (name && (g_str_has_prefix(name, "video/x-raw") || g_strcmp0(name, "ANY") == 0));
     }
+    if (!rawVideo) {
+        qCInfo(lcWebRtcClient) << "decodebin exposed non-raw pad, ignoring:" << (capStr ? capStr : "");
+        if (caps) gst_caps_unref(caps);
+        g_free(capStr);
+        return;
+    }
+    if (caps) gst_caps_unref(caps);
     GstPad* sink = gst_element_get_static_pad(d->conv, "sink");
     if (sink) {
         if (!gst_pad_is_linked(sink)) {
             const GstPadLinkReturn r = gst_pad_link(pad, sink);
-            qCInfo(lcWebRtcClient) << "Linked decodebin to videoconvert:" << r;
+            qCInfo(lcWebRtcClient) << "Linked decodebin to videoconvert:" << r
+                                   << "caps=" << (capStr ? capStr : "(none)");
         }
         gst_object_unref(sink);
     }
+    g_free(capStr);
 }
 
 void WebRtcClientWorker::Impl::pushSample(GstSample* sample)
@@ -666,13 +630,16 @@ void WebRtcClientWorker::start()
 
     d->pipeline = gst_pipeline_new("webrtc-client");
     d->webrtc = gst_element_factory_make("webrtcbin", "webrtc");
+    d->depay = gst_element_factory_make("rtph264depay", "depay");
+    d->vqueue = gst_element_factory_make("queue", "vqueue");
     d->decodebin = gst_element_factory_make("decodebin", "dec");
     d->conv = gst_element_factory_make("videoconvert", "conv");
     d->capsfilter = gst_element_factory_make("capsfilter", "capf");
     d->appsink = gst_element_factory_make("appsink", "sink");
-    if (!d->pipeline || !d->webrtc || !d->decodebin || !d->conv || !d->capsfilter || !d->appsink) {
+    if (!d->pipeline || !d->webrtc || !d->depay || !d->vqueue || !d->decodebin
+        || !d->conv || !d->capsfilter || !d->appsink) {
         d->fail(QStringLiteral("WebRTC client: failed to create GStreamer elements "
-                               "(need webrtcbin/decodebin/videoconvert/appsink)"));
+                               "(need webrtcbin/rtph264depay/queue/decodebin/videoconvert/appsink)"));
     }
 
     if (d->phase != Impl::Phase::Failed) {
@@ -681,15 +648,26 @@ void WebRtcClientWorker::start()
         g_object_set(d->appsink, "emit-signals", FALSE, "sync", FALSE,
                      "max-buffers", 2, "drop", TRUE, "caps", rawCaps, nullptr);
         gst_caps_unref(rawCaps);
+        g_object_set(d->vqueue, "max-size-buffers", 4, "max-size-bytes", 0,
+                     "max-size-time", static_cast<guint64>(0),
+                     "leaky", 2 /* downstream */, nullptr);
 
         g_object_set(d->webrtc, "bundle-policy", 3 /* max-bundle */, nullptr);
 
-        gst_bin_add_many(GST_BIN(d->pipeline), d->webrtc, d->decodebin,
-                         d->conv, d->capsfilter, d->appsink, nullptr);
-        if (!gst_element_link_many(d->conv, d->capsfilter, d->appsink, nullptr)) {
+        gst_bin_add_many(GST_BIN(d->pipeline), d->webrtc, d->depay, d->vqueue,
+                         d->decodebin, d->conv, d->capsfilter, d->appsink, nullptr);
+        // Link the whole decode chain statically at construction time (the same
+        // layout the RustDesk client decoder uses); only the webrtcbin src pad
+        // is linked dynamically once RTP starts flowing. Linking decodebin's
+        // input into an already-PLAYING pipeline left it unable to autoplug on
+        // the bundled GStreamer.
+        if (!gst_element_link_many(d->depay, d->vqueue, d->decodebin, nullptr)) {
+            d->fail(QStringLiteral("WebRTC client: failed to link depayloader chain"));
+        } else if (!gst_element_link_many(d->conv, d->capsfilter, d->appsink, nullptr)) {
             d->fail(QStringLiteral("WebRTC client: failed to link decode chain"));
         }
 
+        d->bus = gst_element_get_bus(d->pipeline);
         g_signal_connect(d->webrtc, "pad-added", G_CALLBACK(Impl::onPadAdded), d.get());
         g_signal_connect(d->webrtc, "on-ice-candidate", G_CALLBACK(Impl::onIceCandidate), d.get());
         g_signal_connect(d->webrtc, "notify::ice-connection-state",
@@ -898,6 +876,40 @@ void WebRtcClientWorker::start()
                 }
             }
 
+            // Surface pipeline errors/warnings from GStreamer on the log.
+            if (d->bus) {
+                GstMessage* msg = nullptr;
+                while ((msg = gst_bus_pop_filtered(
+                            d->bus, static_cast<GstMessageType>(GST_MESSAGE_ERROR
+                                                                    | GST_MESSAGE_WARNING
+                                                                    | GST_MESSAGE_EOS)))) {
+                    const GstMessageType mt = GST_MESSAGE_TYPE(msg);
+                    GstObject* src = GST_MESSAGE_SRC(msg);
+                    const QString srcName = (src && GST_IS_OBJECT(src))
+                                                ? QString::fromLatin1(GST_OBJECT_NAME(src))
+                                                : QStringLiteral("?");
+                    if (mt == GST_MESSAGE_ERROR) {
+                        GError* gerr = nullptr;
+                        gchar* dbg = nullptr;
+                        gst_message_parse_error(msg, &gerr, &dbg);
+                        qCWarning(lcWebRtcClient) << "GStreamer error from" << srcName << ":"
+                                                  << (gerr ? QString::fromUtf8(gerr->message) : QString())
+                                                  << (dbg ? QString::fromUtf8(dbg) : QString());
+                        if (gerr) g_error_free(gerr);
+                        if (dbg) g_free(dbg);
+                    } else if (mt == GST_MESSAGE_WARNING) {
+                        GError* gerr = nullptr;
+                        gst_message_parse_warning(msg, &gerr, nullptr);
+                        qCDebug(lcWebRtcClient) << "GStreamer warning from" << srcName << ":"
+                                                << (gerr ? QString::fromUtf8(gerr->message) : QString());
+                        if (gerr) g_error_free(gerr);
+                    } else {
+                        qCInfo(lcWebRtcClient) << "GStreamer EOS from" << srcName;
+                    }
+                    gst_message_unref(msg);
+                }
+            }
+
             // Drain decoded video frames.
             if (d->appsink) {
                 for (int i = 0; i < 3; ++i) {
@@ -940,6 +952,10 @@ void WebRtcClientWorker::start()
             gst_object_unref(p);
         }
         d->pendingPads.clear();
+    }
+    if (d->bus) {
+        gst_object_unref(d->bus);
+        d->bus = nullptr;
     }
     if (d->pipeline) {
         gst_element_set_state(d->pipeline, GST_STATE_NULL);
